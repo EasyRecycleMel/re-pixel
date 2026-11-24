@@ -5,7 +5,6 @@
 //! reduced to the GPU's limit and a detail texture of the part in view when zoomed in, so images larger than
 //! one texture still show their own pixels at 100%. RePixel supplies the pixels through [`ImageSource`].
 
-use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PixelSize};
 use craft::egui::{Color32, ColorImage, Rect, Ui};
@@ -80,22 +79,16 @@ pub(crate) struct Viewport {
     hand: HandTool,
     requests: Vec<ViewRequest>,
     shown: Option<ImageId>,
-    zoom_percent: Option<f64>,
 }
 
 impl Viewport {
     pub(crate) fn new() -> Self {
-        Viewport { view: fresh_view(), hand: HandTool::new(NavigationOptions::default()), requests: Vec::new(), shown: None, zoom_percent: None }
+        Viewport { view: fresh_view(), hand: HandTool::new(NavigationOptions::default()), requests: Vec::new(), shown: None }
     }
 
     /// Queues a view command (Fit on Screen, 100%, zoom in or out) for the next pass.
     pub(crate) fn request(&mut self, command: ViewCommands) {
         self.requests.push(ViewRequest::Command(command));
-    }
-
-    /// The zoom of the last pass, in percent of device pixels per image pixel.
-    pub(crate) fn zoom_percent(&self) -> Option<f64> {
-        self.zoom_percent
     }
 
     /// Shows `image` filling the room `ui` offers. A different image than last time opens fitted.
@@ -118,13 +111,16 @@ impl Viewport {
         if let Some(next) = hosted.and_then(|h| h.view).or(shown.output.view) {
             self.view = next;
         }
-        self.zoom_percent = Some(zoom::device(&self.view, ui.ctx().pixels_per_point()) * 100.0);
+    }
+
+    /// The view, for readouts that show and set the zoom (the status bar's).
+    pub(crate) fn view_mut(&mut self) -> &mut CanvasView {
+        &mut self.view
     }
 
     /// Forgets the shown image (none is selected).
     pub(crate) fn clear(&mut self) {
         self.shown = None;
-        self.zoom_percent = None;
     }
 }
 

@@ -4,9 +4,12 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// `repixel [FILE|FOLDER]...`: the window opens with these images in its queue.
 fn main() -> ExitCode {
+    let open: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // The shared AI client is optional: without it `models.status` reports why, and images still open.
     let inference = match repixel_inference::Inference::standard() {
         Ok(i) => Some(i),
@@ -16,7 +19,7 @@ fn main() -> ExitCode {
         }
     };
     let services = repixel_engine::Services::standard(inference);
-    match repixel_ui_egui::run(services) {
+    match repixel_ui_egui::run(services, open) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("repixel: {error}");

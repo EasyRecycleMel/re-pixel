@@ -17,6 +17,7 @@
 
 mod app;
 mod commands;
+mod dock;
 mod loader;
 mod panels;
 mod tr;

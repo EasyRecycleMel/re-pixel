@@ -1,19 +1,24 @@
 //! The desktop app: the engine, the framework shell and host around it, and the run entry point.
 
 use crate::commands::AppCommands;
+use crate::dock::{self, DockPanel, Specs};
 use crate::loader::Loader;
 use crate::panels;
 use crate::tr::Tr;
 use crate::viewport::Viewport;
+use craft::behavior::dock::Workspace;
 use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::egui::{Context, Ui};
 use craft::host::{AppInfo, Files, Host, Jobs, PickId, PickRequest, Picked, ThreadJobs, Wake};
+use craft::theme::ModeChoice;
+use craft::ui::bars::StatusItem;
 use craft::ui::contract::CommandSet as _;
+use craft::ui::contract::Tracked;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+use craft::ui::shell::AppShell;
 use craft::ui::shell::app::{AppSpec, ShellApp};
-use craft::ui::shell::{AppShell, Slot, SlotSize};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use repixel_engine::{Availability, Command, Engine, EngineError, Outcome, Services};
 use std::path::PathBuf;
@@ -46,6 +51,12 @@ pub struct RePixelApp {
     picks: Vec<(PickId, Pick)>,
     pub(crate) loader: Option<Loader>,
     pub(crate) viewport: Viewport,
+    /// Where the dock's panels sit; the dock writes people's moves and resizes back.
+    pub(crate) workspace: Arc<Workspace<DockPanel>>,
+    /// The dock's panel descriptions (taken out while the dock shows, so the panels can borrow the app).
+    pub(crate) specs: Option<Tracked<Specs>>,
+    /// The readout the status bar shows next to the zoom.
+    pub(crate) status_item: StatusItem,
     /// The last command error, shown in the status bar until the next command succeeds.
     last_error: Option<String>,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
@@ -63,12 +74,15 @@ impl RePixelApp {
         RePixelApp {
             engine,
             tr,
-            env: RootEnv::default(),
+            env: dark_env(),
             host: None,
             files: None,
             picks: Vec::new(),
             loader: None,
             viewport: Viewport::new(),
+            workspace: dock::workspace(),
+            specs: Some(Tracked::new(Specs)),
+            status_item: StatusItem::DocumentDimensions,
             last_error: None,
             upscale,
         }
@@ -205,18 +219,22 @@ impl RePixelApp {
         if let Some(loader) = self.loader.as_mut() {
             loader.update(ui.ctx(), self.engine.state());
         }
-        let body_label = self.tr.t("Image");
-        let queue_visible = !self.engine.state().images.is_empty();
+        let body_label = self.tr.t("Workspace");
         AppShell::new(WindowKey::main())
             .window_title("RePixel")
             .body_label(body_label)
             .options_bar(true, |ui, _, app: &mut RePixelApp| panels::options_bar(ui, app))
-            .end(Slot::new("enhancement").size(SlotSize::RailWidth), |ui, _, app: &mut RePixelApp| panels::enhancement(ui, app))
             .status(true, |ui, _, app: &mut RePixelApp| panels::status(ui, app))
-            .bottom(Slot::new("queue").size(SlotSize::Content).visible(queue_visible), |ui, _, app: &mut RePixelApp| panels::queue(ui, app))
             .body(|ui, _, app: &mut RePixelApp| panels::body(ui, app))
             .show(ui, self);
     }
+}
+
+/// The root environment: dark by default, as image tools are, so the picture is what stands out.
+fn dark_env() -> RootEnv {
+    let mut env = RootEnv::default();
+    env.mode = ModeChoice::Dark;
+    env
 }
 
 /// The parent window the dialogs are given: none. `ShellApp::ui` gets no native window, so Open shows as a
@@ -264,9 +282,17 @@ impl ShellApp for RePixelApp {
 }
 
 /// Opens the RePixel window and runs until it closes. `services` are the engine's lower-layer services; the
-/// desktop binary installs what this build has.
-pub fn run(services: Services) -> Result<(), String> {
+/// desktop binary installs what this build has. `open` are files or folders to open at start (the command line),
+/// opened as drops are: each on its own, folders as folders.
+pub fn run(services: Services, open: Vec<PathBuf>) -> Result<(), String> {
     let tr = Tr::english();
     let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN));
-    craft::ui::shell::app::run(spec, move |ctx: &Context| RePixelApp::new(Engine::new(services), tr).with_host(ctx)).map_err(|e| e.to_string())
+    craft::ui::shell::app::run(spec, move |ctx: &Context| {
+        let mut app = RePixelApp::new(Engine::new(services), tr).with_host(ctx);
+        if !open.is_empty() {
+            app.open_dropped(open);
+        }
+        app
+    })
+    .map_err(|e| e.to_string())
 }

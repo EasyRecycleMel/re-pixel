@@ -93,8 +93,10 @@ cancellation from it. RePixel adds no downloader, model registry or provider abs
 
 `apps/repixel` builds the engine's services and calls `repixel_ui_egui::run`, which opens the root window through
 the framework's `shell::app::run` (`ShellApp`), installs the framework host (dialog service, job threads) and
-builds an `AppShell`: options bar (Open Images, Open Folder, Fit, 100%, comparison mode), the viewport body under a
-drop target, the queue at the bottom, the image and enhancement panel at the end edge, and a status bar. Nothing
+builds an `AppShell` in dark mode: an options bar (`Bar`: Open Images and Open Folder; Fit, 100% and the comparison
+mode), a status bar (`Bar` with the framework's zoom and document readout, the queue position, AI availability) and,
+under a drop target, a `DockArea`: the canvas with the queue under it, and the Enhancement and Image Info panels in
+a resizable column at the end edge (`crates/ui-egui/src/dock.rs`). Panels are framework `Section`s and `Field`s. Nothing
 expensive runs at startup: no model loads and no network request is made. `models.status` reads the shared store
 file once.
 

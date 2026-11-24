@@ -7,7 +7,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 |---|---|---|
 | Workspace | Native window on the Craft framework, options bar, enhancement panel, status bar | ✅ |
 | Workspace | Open images (dialog, drag and drop, folder) | ✅ PNG, JPEG, WebP, TIFF |
-| Workspace | Queue with thumbnails and per-image status | 🟡 thumbnails and selection; wraps in rows (no horizontal strip component); no per-image processing status yet |
+| Workspace | Queue with thumbnails and per-image status | 🟡 docked queue with thumbnails and selection; no per-image processing status yet |
 | Workspace | Image information (size, format, depth, colour model, file size, colour handling) | ✅ |
 | Viewport | Zoom, pan, fit, actual pixels, large images beyond one texture | ✅ framework canvas |
 | Viewport | Original / enhanced / split / side by side | 🟡 original shown; the other modes state that no result exists |

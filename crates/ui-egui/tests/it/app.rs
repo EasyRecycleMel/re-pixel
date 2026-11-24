@@ -74,11 +74,14 @@ fn an_opened_image_is_decoded_in_the_background_and_shown_with_its_zoom() {
     let (mut fixture, app) = window();
     fixture.settle();
     dispatch(&app, Command::FileOpen { paths: vec![path] });
-    // The status bar names the image at once (from its header) and shows a zoom once the canvas has the pixels.
-    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.ends_with('%')));
-    assert!(shown.iter().any(|t| t.starts_with("photo-t.png") && t.contains("64 \u{d7} 48")), "{shown:?}");
-    assert!(shown.iter().any(|t| t.ends_with('%')), "the canvas shows the image and its zoom: {shown:?}");
-    assert!(shown.iter().any(|t| t == "Colour: sRGB profile"), "decoded colour handling is reported: {shown:?}");
+    // The status bar's readout (zoom and document size) appears only once the canvas has the decoded pixels, so it
+    // proves the background decode reached the canvas. The "100%" button also ends in '%', so the zoom alone would not.
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "64 px x 48 px"));
+    assert!(shown.iter().any(|t| t == "64 px x 48 px"), "the canvas shows the image and its readout: {shown:?}");
+    assert!(shown.iter().filter(|t| t.ends_with('%')).count() >= 2, "a zoom readout beside the 100% button: {shown:?}");
+    assert!(shown.iter().any(|t| t == "photo-t.png \u{b7} 1 / 1"), "the status bar names the image: {shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("64 \u{d7} 48")), "Image Info shows the dimensions: {shown:?}");
+    assert!(shown.iter().any(|t| t == "sRGB"), "decoded colour handling is reported: {shown:?}");
     assert!(!shown.iter().any(|t| t == "Open an image to begin"));
 }
 
