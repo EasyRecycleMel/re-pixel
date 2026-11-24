@@ -68,3 +68,21 @@ pub enum PanelCommands {
     #[command(label = "Reset Panels")]
     Reset,
 }
+
+/// Enhancing the selected image and saving the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "enhance")]
+pub enum EnhanceCommands {
+    /// Enlarge the selected image with the AI model at the chosen size.
+    #[command(label = "Enhance", default = "Cmd+R")]
+    Run,
+    /// Stop enhancing the selected image.
+    #[command(label = "Stop Enhancing", default = "Cmd+Period")]
+    Cancel,
+    /// Write the selected image's result beside its source, never over an existing file.
+    #[command(label = "Export Result", default = "Cmd+E")]
+    Export,
+    /// Choose the model's weights file and install it through the shared AI layer.
+    #[command(label = "Install Model…")]
+    InstallModel,
+}

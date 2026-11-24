@@ -2,7 +2,9 @@
 //! the shared Craft codecs; tests implement it with fixtures.
 
 use repixel_core::Dimensions;
+use repixel_enhancement::TileRunner;
 use std::path::Path;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// What reading an image's header tells the engine.
@@ -68,8 +70,10 @@ impl ImageProbe for CodecProbe {
 pub struct Services {
     /// Reads image headers for `file.open`.
     pub probe: Option<Box<dyn ImageProbe>>,
-    /// The shared Craft AI client, for `models.status` and, later, enhancement.
-    pub inference: Option<repixel_inference::Inference>,
+    /// The shared Craft AI client, for `models.status` and `models.install`.
+    pub inference: Option<Arc<repixel_inference::Inference>>,
+    /// What runs the model's tiles for `enhance.run`: the shared client in the app, a stand-in in tests.
+    pub upscaler: Option<Arc<dyn TileRunner>>,
 }
 
 impl Services {
@@ -81,12 +85,24 @@ impl Services {
     /// The services this build has: the shared codecs for images, and the shared AI client when it could be set
     /// up (its absence is reported by `models.status`, not an error).
     pub fn standard(inference: Option<repixel_inference::Inference>) -> Self {
-        Services { probe: Some(Box::new(CodecProbe::default())), inference }
+        let services = Services { probe: Some(Box::new(CodecProbe::default())), ..Services::default() };
+        match inference {
+            Some(inference) => services.with_inference(inference),
+            None => services,
+        }
     }
 
-    /// With the shared AI client.
+    /// With the shared AI client, which also runs the upscaler's tiles.
     pub fn with_inference(mut self, inference: repixel_inference::Inference) -> Self {
+        let inference = Arc::new(inference);
+        self.upscaler = Some(inference.clone());
         self.inference = Some(inference);
+        self
+    }
+
+    /// With `runner` for `enhance.run` (tests use a stand-in model).
+    pub fn with_upscaler(mut self, runner: Arc<dyn TileRunner>) -> Self {
+        self.upscaler = Some(runner);
         self
     }
 

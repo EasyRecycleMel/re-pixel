@@ -12,13 +12,13 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true }
+repixel-core = { workspace = true }
 repixel-engine = { workspace = true }
 repixel-inference = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-repixel-core = { workspace = true }
 repixel-image-io = { workspace = true }
 serde_json = { workspace = true }
 repixel-engine = { workspace = true }

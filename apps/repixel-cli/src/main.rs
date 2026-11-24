@@ -10,11 +10,14 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use clap::{Parser, Subcommand};
-use repixel_engine::{COMMANDS, Command, Engine, Services};
+use clap::{Parser, Subcommand, ValueEnum};
+use repixel_core::{ExportFormat, ExportSpec, JobId, JobState, JpegQuality, ScaleRequest};
+use repixel_engine::{COMMANDS, Command, Engine, JobEntry, Outcome, Services};
 use repixel_inference::Inference;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(name = "repixel-cli", version, about = "RePixel without a window: the desktop app's engine and commands from the command line")]
@@ -43,7 +46,35 @@ enum Cmd {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
-    /// Run engine commands, given in their JSON form, in order in one session.
+    /// Enlarge images with the AI model and write each result beside its source (or into --out). Never replaces
+    /// a file: an existing name gets a number.
+    Upscale {
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Enlarge by this factor (the default is 4).
+        #[arg(long, conflicts_with_all = ["width", "height"])]
+        scale: Option<f64>,
+        /// Make the result this wide, keeping the proportions.
+        #[arg(long, conflicts_with = "height")]
+        width: Option<u32>,
+        /// Make the result this tall, keeping the proportions.
+        #[arg(long)]
+        height: Option<u32>,
+        /// Write the results into this folder instead of beside their sources.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// The file format.
+        #[arg(long, value_enum, default_value_t = Format::Png)]
+        format: Format,
+        /// JPEG quality, 1 to 100.
+        #[arg(long, default_value_t = 92)]
+        quality: u8,
+        /// Added to each source's name.
+        #[arg(long, default_value = "-repixel")]
+        suffix: String,
+    },
+    /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
+    /// job (enhance.run, export.run) is waited for before the next one runs.
     Run {
         /// Commands such as '{"command":"enhance.set_scale","args":{"request":{"kind":"factor","factor":2}}}'.
         #[arg(required = true, value_name = "JSON")]
@@ -55,6 +86,18 @@ enum Cmd {
 enum ModelsCmd {
     /// Whether AI upscaling can run, and why not when it cannot.
     Status,
+    /// Make a weights file the upscale model: the publisher's .pth checkpoint (converted to safetensors in the
+    /// shared models folder, never executed) or a converted .safetensors.
+    Install {
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Png,
+    Jpeg,
 }
 
 fn main() -> ExitCode {
@@ -73,10 +116,45 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
+        Cmd::Models { command: ModelsCmd::Install { file } } => vec![Ok(Command::ModelsInstall { path: file })],
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
+        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix } => {
+            let request = match (scale, width, height) {
+                (_, Some(width), _) => ScaleRequest::Width { width },
+                (_, _, Some(height)) => ScaleRequest::Height { height },
+                (Some(factor), ..) => ScaleRequest::Factor { factor },
+                _ => ScaleRequest::default(),
+            };
+            let format = match format {
+                Format::Png => ExportFormat::Png,
+                Format::Jpeg => match JpegQuality::new(quality) {
+                    Ok(quality) => ExportFormat::Jpeg { quality },
+                    Err(e) => {
+                        eprintln!("repixel-cli: {e}");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            return upscale(&mut engine, files, request, ExportSpec { format, suffix }, out, cli.json);
+        }
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
     };
     run_all(&mut engine, commands, cli.json)
+}
+
+/// Opens `files`, then enlarges and exports each in turn, stopping at the first failure.
+fn upscale(engine: &mut Engine, files: Vec<PathBuf>, request: ScaleRequest, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
+    let mut commands = vec![Ok(Command::FileOpen { paths: files }), Ok(Command::EnhanceSetScale { request })];
+    let status = run_all(engine, std::mem::take(&mut commands), json);
+    if status != ExitCode::SUCCESS {
+        return status;
+    }
+    let ids: Vec<_> = engine.state().images.iter().map(|i| i.id).collect();
+    for id in ids {
+        commands.push(Ok(Command::EnhanceRun { id: Some(id) }));
+        commands.push(Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() }));
+    }
+    run_all(engine, commands, json)
 }
 
 /// The services this build has: the shared codecs and the shared AI client, as the desktop app has them.
@@ -89,10 +167,26 @@ fn services(ai_store: Option<&std::path::Path>) -> Result<Services, String> {
     Ok(Services::standard(Some(inference)))
 }
 
-/// Runs each command in order and stops at the first that fails.
+/// Runs each command in order and stops at the first that fails. A job a command starts is waited for, with its
+/// progress on standard error, and reported when it ends.
 fn run_all(engine: &mut Engine, commands: Vec<Result<Command, repixel_engine::EngineError>>, json: bool) -> ExitCode {
     for command in commands {
         let result = command.and_then(|c| engine.execute(c));
+        let result = match result {
+            Ok(Outcome::Started { job }) => match follow(engine, job.id, json) {
+                Some(entry) if entry.state == JobState::Finished => Ok(Outcome::Jobs { jobs: vec![entry] }),
+                Some(entry) => {
+                    let ended = Outcome::Jobs { jobs: vec![entry] };
+                    if json {
+                        println!("{}", serde_json::to_string(&ended).unwrap_or_default());
+                    }
+                    eprintln!("repixel-cli: {}", text(&ended));
+                    return ExitCode::FAILURE;
+                }
+                None => Err(repixel_engine::EngineError::UnknownJob(job.id)),
+            },
+            other => other,
+        };
         match result {
             Ok(outcome) => {
                 if json {
@@ -111,6 +205,31 @@ fn run_all(engine: &mut Engine, commands: Vec<Result<Command, repixel_engine::En
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Waits for `job` to end, showing its progress on standard error (not with `--json`).
+fn follow(engine: &mut Engine, job: JobId, json: bool) -> Option<JobEntry> {
+    let mut shown = None;
+    loop {
+        engine.poll();
+        let entry = engine.state().job(job)?.clone();
+        if entry.state.is_final() {
+            if shown.is_some() && !json {
+                eprintln!();
+            }
+            return Some(entry);
+        }
+        if let JobState::Running { done, total } = entry.state
+            && total > 0
+            && shown != Some(done)
+            && !json
+        {
+            eprint!("\r{} {}: tile {done} of {total}", entry.id, entry.name);
+            let _ = std::io::stderr().flush();
+            shown = Some(done);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn print_commands(json: bool) {
@@ -165,7 +284,36 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
+        Outcome::ModelsStatus { upscale: Availability::Ready { connection, model } } if connection == model => format!("upscale: ready ({model})"),
         Outcome::ModelsStatus { upscale: Availability::Ready { connection, model } } => format!("upscale: ready ({model} on {connection})"),
         Outcome::ModelsStatus { upscale: Availability::Unavailable { reason } } => format!("upscale: unavailable: {reason}"),
+        Outcome::Started { job } => describe_job(job),
+        Outcome::Jobs { jobs } if jobs.is_empty() => "no jobs".to_owned(),
+        Outcome::Jobs { jobs } => jobs.iter().map(describe_job).collect::<Vec<_>>().join("\n"),
+        Outcome::Installed { model, bound: true } => format!("installed {model}; upscaling uses it"),
+        Outcome::Installed { model, bound: false } => format!("installed {model}; upscaling keeps the model already chosen"),
     }
+}
+
+/// One line about a job: id, kind, image, state, and what an export wrote.
+fn describe_job(job: &JobEntry) -> String {
+    let kind = match job.kind {
+        repixel_engine::JobKind::Enhance => "enhance",
+        repixel_engine::JobKind::Export => "export",
+    };
+    let state = match &job.state {
+        JobState::Queued => "queued".to_owned(),
+        JobState::Running { done, total } => format!("running, tile {done} of {total}"),
+        JobState::Finished => match (&job.output, job.output_bytes) {
+            (Some(name), Some(bytes)) => format!("wrote {name} ({bytes} bytes)"),
+            _ => "finished".to_owned(),
+        },
+        JobState::Failed { message } => format!("failed: {message}"),
+        JobState::Cancelled => "cancelled".to_owned(),
+    };
+    let mut line = format!("{} {kind} {}: {state}", job.id, job.name);
+    for warning in &job.warnings {
+        line.push_str(&format!("\n  note: {warning}"));
+    }
+    line
 }

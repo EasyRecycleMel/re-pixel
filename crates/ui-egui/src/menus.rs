@@ -4,7 +4,7 @@
 //! elsewhere, and if AppKit refuses them, the framework's in-window bar shows them under the title bar, with F10 and
 //! Alt mnemonics. Every item runs a registered command, so a menu item, its key and a button do the same thing.
 
-use crate::commands::{AppCommands, CompareCommands, FileCommands, PanelCommands};
+use crate::commands::{AppCommands, CompareCommands, EnhanceCommands, FileCommands, PanelCommands};
 use crate::tr::Tr;
 use craft::egui::{Context, Ui};
 use craft::menu::{CommandRef, Gate, ItemKind, ItemRole, ItemState, LayoutOptions, MenuBar, MenuBarUi, MenuRole, NativeMenu, Row, Target, from_items};
@@ -88,7 +88,7 @@ fn shell_target(ui: &Ui) -> Target {
 /// The menu model: File, Edit, View, Window and Help, in the app's words. The layouts move About, Preferences and
 /// Quit to where each platform keeps them.
 fn model(ctx: &Context, tr: &Tr) -> MenuBar {
-    let (file, edit, view, window, help) = (tr.t("File"), tr.t("Edit"), tr.t("View"), tr.t("Window"), tr.t("Help"));
+    let (file, edit, view, image, window, help) = (tr.t("File"), tr.t("Edit"), tr.t("View"), tr.t("Image"), tr.t("Window"), tr.t("Help"));
     let row = |menu: &str, command: CommandRef, label: &str| {
         let row = Row::new(&[menu], command.clone(), tr.t(label)).english(label);
         match commands::chord(ctx, &command) {
@@ -99,6 +99,8 @@ fn model(ctx: &Context, tr: &Tr) -> MenuBar {
     let rows = vec![
         row(&file, FileCommands::OpenImages.into(), "Open Images…"),
         row(&file, FileCommands::OpenFolder.into(), "Open Folder…"),
+        Row::separator(&[&file]),
+        row(&file, EnhanceCommands::Export.into(), "Export Result"),
         Row::separator(&[&file]),
         row(&file, FileCommands::RemoveImage.into(), "Remove from Queue"),
         Row::separator(&[&file]),
@@ -113,6 +115,10 @@ fn model(ctx: &Context, tr: &Tr) -> MenuBar {
         row(&view, CompareCommands::Enhanced.into(), "Enhanced").kind(ItemKind::Radio(false)),
         row(&view, CompareCommands::Split.into(), "Split").kind(ItemKind::Radio(false)),
         row(&view, CompareCommands::SideBySide.into(), "Side by Side").kind(ItemKind::Radio(false)),
+        row(&image, EnhanceCommands::Run.into(), "Enhance"),
+        row(&image, EnhanceCommands::Cancel.into(), "Stop Enhancing"),
+        Row::separator(&[&image]),
+        row(&image, EnhanceCommands::InstallModel.into(), "Install Model…"),
         row(&window, PanelCommands::Enhancement.into(), "Enhancement").kind(ItemKind::Check(true)),
         row(&window, PanelCommands::ImageInfo.into(), "Image Info").kind(ItemKind::Check(true)),
         row(&window, PanelCommands::Queue.into(), "Queue").kind(ItemKind::Check(true)),
@@ -120,7 +126,7 @@ fn model(ctx: &Context, tr: &Tr) -> MenuBar {
         row(&window, PanelCommands::Reset.into(), "Reset Panels"),
         row(&help, AppCommands::About.into(), "About RePixel"),
     ];
-    let mut bar = from_items(&[&file, &edit, &view, &window, &help], &rows);
+    let mut bar = from_items(&[&file, &edit, &view, &image, &window, &help], &rows);
     bar.tag_menu(&file, MenuRole::File);
     bar.tag_menu(&edit, MenuRole::Edit);
     bar.tag_menu(&view, MenuRole::View);

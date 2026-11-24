@@ -13,9 +13,11 @@ workspace crate missing from the table in `xtask/src/layers.rs` fails the check.
 |---|---|---|---|
 | L0 | `repixel-core` | Ids, validated `Dimensions`, `ScaleRequest`/`ScalePlan` (native AI scale vs. conventional resampling), comparison modes, export settings, job states | built |
 | L1 | `repixel-image-io` | Import/export over craft-image-codecs, craft-cms and craft-atomic: bounded reads, header probes, upright decode, sRGB display buffers, thumbnails, never-overwrite exports | built |
-| L2 | `repixel-inference` | The `AiClient` holder and RePixel's `upscale-image` role (`image.upscale`) | built (status only) |
-| L2 | `repixel-tiling` | Tile plans, overlap, reconstruction — only if no shared implementation lands first | Phase 4 |
-| L3 | `repixel-enhancement`, `repixel-jobs` | Pipelines, presets, previews; batch queue over the AI layer's jobs | Phase 3–4 |
+| L1 | `repixel-tiling` | Overlapped tile plans, extraction and exact reassembly at a model's scale; model-independent, for upstream extraction | built |
+| L1 | `repixel-upscale-candle` | Real-ESRGAN's SRVGGNetCompact on Candle (Metal / CPU) as a `craft-ai-engine` runner, and the `.pth` → safetensors converter; for upstream extraction | built |
+| L2 | `repixel-inference` | The `AiClient` (with the Candle runner registered), RePixel's `upscale-image` role and tool, model install through the shared tool desk, one tile as one client job | built |
+| L3 | `repixel-enhancement` | The upscale pipeline: tiles through a `TileRunner`, reassembly, resampling to the size asked for (craft-develop), alpha, progress and cancellation | built |
+| L3 | `repixel-jobs` | Batch queue, presets, previews | Phase 4 |
 | L4 | `repixel-engine` | Authoritative state, the command registry, events, services | built |
 | L5 | `repixel-ui-egui` | The desktop interface on the Craft framework: shell, viewport (framework canvas), queue, dialogs, drops, background decoding | built |
 | L5 | `repixel-automation` | MCP over craft-mcp-server | Phase 6 |
@@ -58,26 +60,30 @@ and the `Command` enum match one to one.
 Reports never carry file paths, only file names, so automation output and logs do not leak where the user keeps
 their images.
 
-## Image-processing flow (target)
+## Image-processing flow (built for one model)
 
 1. **Import** (L1): sniff the signature, decode through craft-image-codecs, read orientation, ICC and metadata,
    check `Dimensions` limits (`MAX_EDGE` 65 535, `MAX_PIXELS` 1 Gpx), keep the original untouched.
 2. **Plan** (L0/L3): `ScalePlan` splits the request into the model's native factor and a conventional resample
    (`None`/`Down`/`Up`/`Mixed`), so a 6× request on a 4× model is shown as "4× AI + 1.5× resampling".
-3. **Tile** (L2): overlap and padding per model, a memory budget, cancellation between tiles.
-4. **Infer** (shared AI layer): one job per tile or image through `craft-ai-client`, progress and cancel from the
-   client.
-5. **Reconstruct and post-process** (L2/L3): crop padding, blend overlaps, restore alpha, resample to target.
-6. **Export** (L1): encode, embed the colour profile, write atomically next to — never over — the source.
+3. **Tile** (L1/L3): cores of at most 512 px, each with the model's receptive radius (34 px) of real context, so
+   the kept parts are exactly a whole-picture run's and need no blending; cancellation between tiles and during one.
+4. **Infer** (shared AI layer): one client job per tile through `craft-ai-client` (an inline PNG each way),
+   progress per tile. The engine runs the whole pipeline on its background worker, one job at a time.
+5. **Reconstruct and post-process** (L3): place the kept parts at the model's scale, resample to the target
+   (Lanczos, craft-develop) when it differs, enlarge alpha from the source (Mitchell) and put it back.
+6. **Export** (L1): encode (RGB when opaque), embed the sRGB profile, write atomically next to — never over — the
+   source, on the worker. Memory budgets for very large results are still to come (Phase 4).
 
 ## AI execution flow
 
 `repixel-inference` holds an `AiClient` (`AiClient::standard(AppId "repixel")`, or an isolated store in tests and
 with `repixel-cli --ai-store`). It declares one role, `upscale-image`, with capability `image.upscale` and one
 `Source` input. `models.status` asks the client whether the role resolves to a runnable model and relays its
-reason when it does not. When an upscaling runner exists in the shared engines, RePixel registers it with the
-client (`ProviderFactory::register_engines`), plans and starts jobs through the client, and reads progress and
-cancellation from it. RePixel adds no downloader, model registry or provider abstraction of its own.
+reason when it does not. RePixel registers its Candle runner with the client (`ProviderFactory::register_engines`),
+installs weights through the shared `ToolDesk` (the binding is in the shared store, as the launcher would make it),
+plans and starts one job per tile through the client, and reads progress and cancellation from it. RePixel adds no
+downloader, model registry or provider abstraction of its own.
 
 ## Viewing flow (built)
 

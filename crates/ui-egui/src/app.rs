@@ -1,7 +1,7 @@
 //! The desktop app: the engine, the framework shell and host around it, the menus and settings, and the run entry
 //! point.
 
-use crate::commands::{AppCommands, CompareCommands, FileCommands, PanelCommands};
+use crate::commands::{AppCommands, CompareCommands, EnhanceCommands, FileCommands, PanelCommands};
 use crate::dock::{self, DockPanel, Specs};
 use crate::loader::Loader;
 use crate::menus::Menus;
@@ -22,6 +22,7 @@ use craft::ui::contract::{Bind, CommandSet as _, Tracked};
 use craft::ui::docking::PanelSpecs as _;
 use craft::ui::patterns::form_dialogs::{AboutDialog, AboutInfo, Credits};
 use craft::ui::patterns::preferences::{PreferencesState, PreferencesWindow, SettingsDocument};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandInput, CommandState, CommandStates};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
@@ -31,7 +32,7 @@ use craft::ui::shell::{AppShell, Slot, SlotSize};
 use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use repixel_core::{ComparisonMode, ScaleRequest};
-use repixel_engine::{Availability, Command, Engine, EngineError, Outcome, Services};
+use repixel_engine::{Availability, Command, Engine, EngineError, Event, JobKind, Outcome, Services};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
@@ -46,11 +47,15 @@ const WINDOW_MIN: [f32; 2] = [960.0, 600.0];
 /// The image types the Open dialog offers: the formats `repixel-image-io` opens.
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff"];
 
+/// The weights files Install Model offers: the publisher's checkpoint and its converted form.
+const MODEL_EXTENSIONS: &[&str] = &["pth", "safetensors"];
+
 /// Which Open dialog an answer belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Images,
     Folder,
+    Model,
 }
 
 /// The open Preferences window: the settings model it edits and its own state.
@@ -85,6 +90,8 @@ pub struct RePixelApp {
     pub(crate) status_item: StatusItem,
     /// The last command error, shown in the status bar until the next command succeeds.
     last_error: Option<String>,
+    /// The last thing that finished in the background ("Saved as …"), shown when there is no error.
+    notice: Option<String>,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
     upscale: Availability,
 }
@@ -120,6 +127,7 @@ impl RePixelApp {
             specs: Some(Tracked::new(Specs)),
             status_item: StatusItem::DocumentDimensions,
             last_error: None,
+            notice: None,
             upscale,
         };
         app.apply_settings(true);
@@ -144,6 +152,11 @@ impl RePixelApp {
         let jobs: Arc<dyn Jobs> = Arc::new(ThreadJobs);
         let info = AppInfo { id: APP_ID, name: "RePixel", version: env!("CARGO_PKG_VERSION") };
         let host = Arc::new(Host::builder(info).files(service.clone()).jobs(jobs.clone()).build());
+        {
+            // The engine's background jobs repaint the window when they have news.
+            let ctx = ctx.clone();
+            self.engine.set_waker(Arc::new(move || ctx.request_repaint()));
+        }
         (*host).clone().install(ctx);
         self.loader = Some(Loader::new(jobs, wake));
         self.files = Some((service, panels));
@@ -186,9 +199,81 @@ impl RePixelApp {
         self.last_error.as_deref()
     }
 
-    /// Whether AI upscaling can run, as the engine reported at start.
+    /// Whether AI upscaling can run, as the engine last reported (at start and after an install).
     pub fn upscale(&self) -> &Availability {
         &self.upscale
+    }
+
+    /// The last thing that finished in the background, when there is no error to show.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Asks the engine again whether upscaling can run.
+    fn refresh_upscale(&mut self) {
+        self.upscale = match self.engine.execute(Command::ModelsStatus) {
+            Ok(Outcome::ModelsStatus { upscale }) => upscale,
+            Ok(_) => Availability::Unavailable { reason: String::new() },
+            Err(e) => Availability::Unavailable { reason: e.to_string() },
+        };
+    }
+
+    /// Takes in the engine's news (background progress and results, installs) and answers it: a fresh model
+    /// status, the comparison shown when a result arrives, and the result of an export.
+    fn take_events(&mut self) {
+        let events = self.engine.drain_events();
+        let mut show_result = false;
+        for event in events {
+            match event {
+                Event::ModelsChanged => self.refresh_upscale(),
+                Event::ResultReady { image } if self.engine.state().selected == Some(image) => show_result = true,
+                Event::JobChanged { job } => {
+                    let Some(entry) = self.engine.state().job(job).cloned() else { continue };
+                    match (&entry.kind, &entry.state) {
+                        (JobKind::Export, repixel_core::JobState::Finished) => {
+                            let text = format!("{} {}", self.tr.t("Saved as"), entry.output.clone().unwrap_or_default());
+                            self.say(&text);
+                            self.notice = Some(text);
+                        }
+                        (_, repixel_core::JobState::Failed { message }) => {
+                            self.say(message);
+                            self.last_error = Some(message.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if show_result {
+            let text = self.tr.t("Enhanced result ready");
+            self.say(&text);
+            if self.engine.state().comparison == ComparisonMode::Original {
+                let _ = self.engine.execute(Command::ViewSetComparison { mode: ComparisonMode::Split });
+                let _ = self.engine.drain_events();
+            }
+        }
+    }
+
+    /// Announces `text` to assistive technology (a change away from where the focus is).
+    fn say(&self, text: &str) {
+        if let Some(ctx) = &self.ctx {
+            announce(ctx, text.to_owned(), Politeness::Polite);
+        }
+    }
+
+    /// Whether the window command `command` can run now (the menus and buttons grey out the rest).
+    pub(crate) fn command_enabled(&self, command: EnhanceCommands) -> bool {
+        let reference: CommandRef = command.into();
+        self.command_states().iter().any(|(c, enabled, _)| *c == reference && *enabled)
+    }
+
+    /// Why Enhance cannot run for the selected image, when it cannot.
+    pub(crate) fn run_refusal(&self) -> Option<String> {
+        if let Availability::Unavailable { reason } = &self.upscale {
+            return Some(reason.clone());
+        }
+        self.unavailable(&Command::EnhanceRun { id: None })
     }
 
     /// The stored settings.
@@ -203,11 +288,21 @@ impl RePixelApp {
                 let names: Vec<String> = skipped.iter().map(|s| s.name.clone()).collect();
                 self.last_error = Some(format!("{} {}", self.tr.t("Not opened:"), names.join(", ")));
             }
+            Ok(Outcome::Installed { model, bound }) => {
+                self.last_error = None;
+                let text = if bound {
+                    format!("{} {model}", self.tr.t("Installed"))
+                } else {
+                    format!("{} {model}; {}", self.tr.t("Installed"), self.tr.t("upscaling keeps the model already chosen"))
+                };
+                self.say(&text);
+                self.notice = Some(text);
+            }
             Ok(_) => self.last_error = None,
             Err(e) => self.last_error = Some(e.to_string()),
         }
-        // The panels redraw from the state every pass; the events matter to automation, not to this window.
-        let _ = self.engine.drain_events();
+        // The panels redraw from the state every pass; the events that need an answer get one.
+        self.take_events();
     }
 
     /// Runs a query command (one that reads state only) and returns its outcome or the error text. Refuses a
@@ -256,6 +351,19 @@ impl RePixelApp {
             if !mode.needs_result() || self.has_result() {
                 self.dispatch(Command::ViewSetComparison { mode });
             }
+        } else if let Some(c) = EnhanceCommands::from_ref(command) {
+            match c {
+                EnhanceCommands::Run => self.dispatch(Command::EnhanceRun { id: None }),
+                EnhanceCommands::Cancel => {
+                    let state = self.engine.state();
+                    let job = state.selected.and_then(|id| state.active_job(id, JobKind::Enhance)).map(|j| j.id);
+                    if let Some(id) = job {
+                        self.dispatch(Command::JobCancel { id });
+                    }
+                }
+                EnhanceCommands::Export => self.dispatch(Command::ExportRun { id: None, spec: repixel_core::ExportSpec::default(), folder: None }),
+                EnhanceCommands::InstallModel => self.pick_model(),
+            }
         } else if let Some(c) = PanelCommands::from_ref(command) {
             match c {
                 PanelCommands::Enhancement => self.toggle_panel(DockPanel::Enhancement),
@@ -268,9 +376,9 @@ impl RePixelApp {
         }
     }
 
-    /// Whether an enhanced result exists to compare with. None can until a model runs.
+    /// Whether the selected image has an enhanced result to compare with.
     pub(crate) fn has_result(&self) -> bool {
-        false
+        self.engine.state().selected.is_some_and(|id| self.engine.result(id).is_some())
     }
 
     fn panel_shown(&self, panel: DockPanel) -> bool {
@@ -301,6 +409,15 @@ impl RePixelApp {
         {
             states.push((command.into(), true, Some(self.panel_shown(panel))));
         }
+        let ready = matches!(self.upscale, Availability::Ready { .. });
+        let active = |kind| state.selected.and_then(|id| state.active_job(id, kind)).is_some();
+        let run = ready && self.engine.check(&Command::EnhanceRun { id: None }).is_ok();
+        let export = self.has_result() && !active(JobKind::Export);
+        let install = self.can_pick() && self.engine.check(&Command::ModelsInstall { path: PathBuf::new() }).is_ok();
+        states.push((EnhanceCommands::Run.into(), run, None));
+        states.push((EnhanceCommands::Cancel.into(), active(JobKind::Enhance), None));
+        states.push((EnhanceCommands::Export.into(), export, None));
+        states.push((EnhanceCommands::InstallModel.into(), install, None));
         states
     }
 
@@ -328,6 +445,14 @@ impl RePixelApp {
         };
         let id = service.pick(request);
         self.picks.push((id, if folder { Pick::Folder } else { Pick::Images }));
+    }
+
+    /// Shows the Open dialog for the model's weights file. The answer is taken on a later pass.
+    fn pick_model(&mut self) {
+        let Some((service, _)) = &self.files else { return };
+        let request = PickRequest::open("models").title(self.tr.t("Install Model")).filter(self.tr.t("Model weights"), MODEL_EXTENSIONS);
+        let id = service.pick(request);
+        self.picks.push((id, Pick::Model));
     }
 
     /// Opens dropped files: folders as folders, everything else as image files, each on its own so one bad file
@@ -369,6 +494,11 @@ impl RePixelApp {
                         self.dispatch(Command::FileOpenFolder { path });
                     }
                 }
+                (Pick::Model, _) => {
+                    if let Some(path) = answer.first_path() {
+                        self.dispatch(Command::ModelsInstall { path });
+                    }
+                }
             }
         }
     }
@@ -386,6 +516,9 @@ impl RePixelApp {
 
     /// Shows the window's shell and its contents, then the Preferences and About windows when open.
     pub fn show(&mut self, ui: &mut Ui) {
+        if self.engine.poll() {
+            self.take_events();
+        }
         if let Some(loader) = self.loader.as_mut() {
             loader.update(ui.ctx(), self.engine.state());
         }

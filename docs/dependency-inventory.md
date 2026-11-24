@@ -13,11 +13,14 @@ the pin, not yet added), **future** (later phases or optional), **unavailable** 
 | `craft-i18n` | craft-libs | MIT OR Apache-2.0 | via facade | Interface text (English as key) | transitive (`craft::i18n`) | **in use** (English only until `repixel.tsv` exists in craft-i18n) |
 | `craft-theme`, `craft-behavior`, `craft-host` | craft-libs | MIT OR Apache-2.0 | always on in facade | Tokens, behaviour cores, host services | transitive | **in use** |
 | `craft-xtask` | craft-libs (`crates/xtask`) | MIT OR Apache-2.0 | — | Gate step runner | direct (xtask) | **in use** |
-| `craft-ai-client` | craft-ai-integrations (`crates/app/ai-client`) | MIT OR Apache-2.0 | none yet (engines off) | Shared AI client: role resolution, jobs, consent | direct (inference) | **in use** (status only) |
+| `craft-ai-client` | craft-ai-integrations (`crates/app/ai-client`) | MIT OR Apache-2.0 | default (no engine features: RePixel registers its own runner through `register_engines`) | Shared AI client: role resolution, the shared tool desk (model install), jobs, consent | direct (inference) | **in use** |
+| `craft-ai-engine` | craft-ai-integrations (`crates/local/ai-engine`) | MIT OR Apache-2.0 | — | The runner contract (`ModelRunner`, `LoadedModel`, `RunContext`) and its conformance suite | direct (upscale-candle) | **in use** |
+| `craft-ai-features` | craft-ai-integrations (`crates/foundation/ai-features`) | MIT OR Apache-2.0 | — | The tool description (`Feature`, `LocalRecipe`, `NativeRoute`, `ModelFile`) the desk installs from | direct (inference, upscale-candle) | **in use** |
 | `craft-ai-core` | craft-ai-integrations (`crates/foundation/ai-core`) | MIT OR Apache-2.0 | — | Roles, capabilities, ids | direct (inference) | **in use** |
 | `craft-ai-native` | craft-ai-integrations | MIT OR Apache-2.0 | — | Shared store and secret store paths | direct (inference) | **in use** |
 | `craft-ai-egui` | craft-ai-integrations (`crates/app/ai-egui`) | MIT OR Apache-2.0 | — | Shared model picker, status, consent, job progress widgets | dev (smoke test) | **in use in tests**; in the UI once a runner exists |
-| `craft-ai-engine` + `-rten` / `-burn` / `-candle` | craft-ai-integrations | MIT OR Apache-2.0 (candle: Apache-2.0) | client features `rten`, `burn`, `candle` | Local inference | via client features | **planned**: no upscaling runner exists ([model-integration.md](model-integration.md)) |
+| `craft-ai-engine-rten` / `-burn` / `-candle` | craft-ai-integrations | MIT OR Apache-2.0 | client features `rten`, `burn`, `candle` | The shared engines' own runners (masks today) | — | **future**: RePixel's upscaler is its own crate on the contract until it moves upstream ([model-integration.md](model-integration.md)) |
+| `craft-develop` (`raster::resample`) | craft-libs | MIT OR Apache-2.0 | facade `develop` | Lanczos and Mitchell resampling from the model's 4× to the size asked for, and of alpha | facade (enhancement) | **in use** |
 | `craft-image-codecs` | craft-libs | MIT OR Apache-2.0 | facade `image-codecs` | Signature detection, header probes, decode with EXIF orientation, encode | facade (image-io) | **in use** |
 | `craft-cms` | craft-libs | MIT OR Apache-2.0 | facade `cms` | Embedded ICC profiles to sRGB for display; sRGB profile in exports | facade (image-io) | **in use** |
 | `craft-atomic` | craft-libs | MIT OR Apache-2.0 | facade `atomic` | Exclusive-create export writes | facade (image-io) | **in use** |
@@ -30,8 +33,8 @@ the pin, not yet added), **future** (later phases or optional), **unavailable** 
 | `craft-gpu`, `craft-texture` | craft-libs | MIT OR Apache-2.0 | — | Viewport textures, large-image pyramids (Phase 2/4) | — | **future** (evaluate against `craft-imaging`) |
 | `craft-update`, `craft-suite-account` | craft-libs | MIT OR Apache-2.0 | — | Updates; never required for local processing | — | **future** |
 | `craft-testkit`, `craft-media-testkit` | craft-libs | MIT OR Apache-2.0 | — | Test fixtures | — | **future** (with `repixel-testkit`) |
-| Shared tiled image inference | — | — | — | Overlapping tiles and reconstruction for image-to-image models | — | **unavailable**: crate-private copies in `craft-ai-engine-rten` (`matte/plane.rs`) and LightCraft; candidate for upstream extraction |
-| Upscaling runner (Real-ESRGAN / SRVGG) | — | — | — | `image.upscale` | — | **unavailable**: see [model-integration.md](model-integration.md) |
+| Shared tiled image inference | — | — | — | Overlapping tiles and reconstruction for image-to-image models | — | **unavailable upstream**; RePixel's `repixel-tiling` is written for extraction |
+| Upscaling runner (Real-ESRGAN / SRVGG) | — | — | — | `image.upscale` | — | **unavailable upstream**; RePixel's `repixel-upscale-candle` is written to the contract for extraction |
 
 Fonts come from storytold/craft-fonts through `CRAFT_FONTS_DIR` at build time (not a Cargo dependency); RePixel
 uses the framework's default faces and has no font pin yet.
@@ -47,6 +50,12 @@ uses the framework's default faces and has no font pin yet.
 | `proptest` (dev) | MIT OR Apache-2.0 | core | Property tests for overflow and validation |
 | `tempfile` (dev) | MIT OR Apache-2.0 | image-io, engine, inference, CLI, UI tests | Isolated stores and generated fixtures |
 | `raw-window-handle` 0.6 | MIT OR Apache-2.0 OR Zlib | ui-egui | Names the "no parent window" type craft-dialogs' `pump` takes (already in the graph through craft-dialogs) |
+| `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal or the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
+| `rten`, `rten-tensor` `=0.28.0` (dev) | MIT OR Apache-2.0 | upscale-candle tests | An independent ONNX runtime (the shared rten engine's) to cross-check the network against an ONNX export of the same weights |
 
 The licence policy for the whole graph is `deny.toml` (the Craft allowlist). `cargo deny check licenses` has not
-been run in this environment (cargo-deny is not installed here); run it before a release.
+been run in this environment (cargo-deny is not installed here); run it before a release. A manual check on
+2026-11-24 (every resolved package's `license` field from `cargo metadata` against the allowlist, 907 packages)
+found two outside it, both already in the graph before the AI runner and both pulled in by the shared
+`craft-ai-client`: `option-ext` 0.2.0 (MPL-2.0, through `dirs`) and `libbz2-rs-sys` 0.2.7 (`bzip2-1.0.6`, through
+`craft-ai-comfy-env`'s archive support). They are for the shared layer's maintainers to clear or replace.

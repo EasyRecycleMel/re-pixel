@@ -7,12 +7,13 @@ use craft::ui::testing::Fixture;
 use repixel_core::{ComparisonMode, Dimensions, ExportFormat, ExportSpec};
 use repixel_engine::{Command, Engine, Services};
 use repixel_image_io::{DisplayImage, write_export};
-use repixel_ui_egui::commands::{AppCommands, PanelCommands};
+use repixel_ui_egui::commands::{AppCommands, EnhanceCommands, PanelCommands};
 use repixel_ui_egui::settings::Prefs;
 use repixel_ui_egui::{RePixelApp, Tr};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A real `w × h` PNG named `photo-t.png` in `dir`, written through the shared encoder.
@@ -31,6 +32,11 @@ fn window() -> (Fixture, Shared) {
 
 /// As [`window`], over `settings` when given (settings in memory otherwise).
 fn window_with(settings: Option<SettingsStore<Prefs>>) -> (Fixture, Shared) {
+    window_over(Services::standard(None), settings)
+}
+
+/// As [`window`], over these engine services.
+fn window_over(services: Services, settings: Option<SettingsStore<Prefs>>) -> (Fixture, Shared) {
     let app: Shared = Rc::new(RefCell::new(None));
     let shown = app.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -40,7 +46,7 @@ fn window_with(settings: Option<SettingsStore<Prefs>>) -> (Fixture, Shared) {
     });
     fixture.room(craft::egui::Vec2::new(1440.0, 900.0));
     let ctx = fixture.ctx().clone();
-    let mut built = RePixelApp::new(Engine::new(Services::standard(None)), Tr::english());
+    let mut built = RePixelApp::new(Engine::new(services), Tr::english());
     if let Some(settings) = settings {
         built = built.with_settings(settings);
     }
@@ -197,4 +203,72 @@ fn macos_draws_no_in_window_menu_bar() {
     fixture.settle();
     let shown = texts(&fixture);
     assert!(!shown.iter().any(|t| t == "Help"), "{shown:?}");
+}
+
+/// A stand-in model: nearest neighbour at 4×, each tile done at once.
+struct Nearest;
+
+struct Done(Option<(Vec<u8>, u32, u32)>);
+
+impl repixel_enhancement::RunningTile for Done {
+    fn poll(&mut self) -> repixel_enhancement::TilePoll {
+        match self.0.take() {
+            Some((rgb, width, height)) => repixel_enhancement::TilePoll::Done { rgb, width, height },
+            None => repixel_enhancement::TilePoll::Failed("polled twice".into()),
+        }
+    }
+
+    fn cancel(&self) {}
+}
+
+impl repixel_enhancement::TileRunner for Nearest {
+    fn ready(&self) -> Result<String, String> {
+        Ok("Stand-in model".into())
+    }
+
+    fn context(&self) -> u32 {
+        0
+    }
+
+    fn max_tile_pixels(&self) -> u64 {
+        256 * 256
+    }
+
+    fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+        let mut out = Vec::with_capacity(rgb.len() * 16);
+        for y in 0..h * 4 {
+            for x in 0..w * 4 {
+                let i = (((y / 4) * w + x / 4) * 3) as usize;
+                out.extend_from_slice(&rgb[i..i + 3]);
+            }
+        }
+        Ok(Box::new(Done(Some((out, w * 4, h * 4)))))
+    }
+}
+
+#[test]
+fn an_enhanced_result_is_compared_split_and_exported_beside_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    assert!(shown.iter().any(|t| t.starts_with("Stand-in model")), "the panel names the model: {shown:?}");
+    run(&app, EnhanceCommands::Run);
+    // The canvas's document becomes the result (4×), and the comparison opens split.
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "160 px x 120 px"));
+    assert!(shown.iter().any(|t| t == "160 px x 120 px"), "the result is on the canvas: {shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("160 \u{d7} 120")), "the panel reports the result: {shown:?}");
+    let mode = app.borrow().as_ref().map(|a| a.engine().state().comparison);
+    assert_eq!(mode, Some(ComparisonMode::Split));
+    // The divider is a named slider that the keyboard moves once it has focus.
+    let divider = fixture.by_label("Split position").expect("the split divider is in the accessibility tree");
+    fixture.click(&divider).settle();
+    fixture.key(craft::egui::Key::ArrowRight, craft::egui::Modifiers::NONE).settle();
+    let moved = fixture.by_label("Split position").expect("still there");
+    assert!(moved.center().x > divider.center().x, "the right arrow moves the divider right");
+    run(&app, EnhanceCommands::Export);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Saved as")));
+    assert!(shown.iter().any(|t| t == "Saved as photo-t-repixel.png"), "{shown:?}");
+    assert!(dir.path().join("photo-t-repixel.png").is_file());
 }

@@ -41,13 +41,24 @@ pub fn write_export(image: &DisplayImage, spec: &ExportSpec, source: &Path, dir:
         return Err(ExportError::NotAFolder);
     }
     let (w, h) = (image.dimensions.width(), image.dimensions.height());
-    let pixels = Image::from_u8(w, h, ChannelLayout::Rgba, image.rgba.clone()).map_err(|e| ExportError::Encode(e.to_string()))?;
+    // An opaque picture is written without an alpha channel: smaller, and what every viewer expects.
+    let pixels = if image.has_alpha {
+        Image::from_u8(w, h, ChannelLayout::Rgba, image.rgba.clone())
+    } else {
+        Image::from_u8(w, h, ChannelLayout::Rgb, image.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect())
+    }
+    .map_err(|e| ExportError::Encode(e.to_string()))?;
     let pixels = pixels.with_icc(Some(color::srgb_icc()));
     let (format, options) = match spec.format {
         ExportFormat::Png => (Format::Png, EncodeOptions::default()),
         ExportFormat::Jpeg { quality } => (Format::Jpeg, EncodeOptions { jpeg_quality: quality.get(), ..EncodeOptions::default() }),
     };
-    let warnings = codecs::fidelity_warnings(&pixels, format).iter().map(|w| format!("{w:?}")).collect();
+    // What the format cannot keep, in the codec's words. Lossy compression is what choosing JPEG means, not news.
+    let warnings = codecs::fidelity_warnings(&pixels, format)
+        .iter()
+        .filter(|w| !matches!(w, codecs::FidelityWarning::LossyCompression))
+        .map(ToString::to_string)
+        .collect();
     let bytes = codecs::encode(&pixels, format, &options).map_err(|e| ExportError::Encode(e.to_string()))?;
     let source_canon = source.canonicalize().ok();
     for n in 1..=MAX_NUMBERED {

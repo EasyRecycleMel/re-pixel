@@ -1,6 +1,6 @@
 //! What changed. The interface redraws from these; automation can stream them.
 
-use repixel_core::ImageId;
+use repixel_core::{ImageId, JobId};
 use serde::{Deserialize, Serialize};
 
 /// One change to the engine's state, in the order it happened.
@@ -15,4 +15,10 @@ pub enum Event {
     SettingsChanged,
     /// The comparison mode changed.
     ViewChanged,
+    /// A job was queued, advanced, finished, failed or stopped.
+    JobChanged { job: JobId },
+    /// An image's enhanced result is ready to show and export.
+    ResultReady { image: ImageId },
+    /// A model was installed, so whether upscaling can run may have changed.
+    ModelsChanged,
 }

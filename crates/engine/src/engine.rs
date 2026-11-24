@@ -3,15 +3,23 @@
 use crate::commands::{Availability, Command, Outcome, Skipped};
 use crate::error::EngineError;
 use crate::events::Event;
+use crate::jobs::{EnhanceTask, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
-use crate::state::{ImageEntry, State};
-use repixel_core::{ComparisonMode, ImageId, ScaleRequest};
+use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
+use repixel_core::{ComparisonMode, ExportSpec, ImageId, JobId, JobState, ScaleRequest};
+use repixel_image_io::DisplayImage;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The most entries `file.open_folder` looks at, so a huge folder cannot stall the session.
 const MAX_FOLDER_ENTRIES: usize = 10_000;
 
 const NO_DECODER: &str = "this build has no image decoder installed";
+const NO_UPSCALER: &str = "this build has no upscaler installed";
+const NO_AI: &str = "the shared AI layer is not set up in this session";
 
 /// The application engine. One per session (one desktop window, one CLI invocation, one MCP server).
 pub struct Engine {
@@ -19,17 +27,57 @@ pub struct Engine {
     services: Services,
     events: Vec<Event>,
     next_image: u64,
+    next_job: u64,
+    worker: Worker,
+    /// The stop flag of each unfinished job.
+    cancels: HashMap<JobId, Arc<AtomicBool>>,
+    /// Each image's enhanced pixels.
+    results: HashMap<ImageId, Arc<DisplayImage>>,
 }
 
 impl Engine {
     /// An engine with an empty queue and default settings.
     pub fn new(services: Services) -> Self {
-        Engine { state: State::default(), services, events: Vec::new(), next_image: 1 }
+        let worker = Worker::new(services.upscaler.clone());
+        Engine { state: State::default(), services, events: Vec::new(), next_image: 1, next_job: 1, worker, cancels: HashMap::new(), results: HashMap::new() }
+    }
+
+    /// Calls `waker` (from the worker thread) whenever a background job has news for [`Engine::poll`].
+    pub fn set_waker(&mut self, waker: crate::jobs::Waker) {
+        self.worker.set_waker(waker);
     }
 
     /// The current state.
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The enhanced pixels of `image`, once its result is ready.
+    pub fn result(&self, image: ImageId) -> Option<Arc<DisplayImage>> {
+        self.results.get(&image).cloned()
+    }
+
+    /// Takes in the background worker's news: progress, results, failures. Returns whether anything changed.
+    pub fn poll(&mut self) -> bool {
+        let updates = self.worker.drain();
+        let changed = !updates.is_empty();
+        for update in updates {
+            self.apply(update);
+        }
+        changed
+    }
+
+    /// Polls until `job` ends or `timeout` passes, and returns where it stands (`None` for an unknown job).
+    pub fn wait(&mut self, job: JobId, timeout: Duration) -> Option<&JobEntry> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.poll();
+            match self.state.job(job) {
+                Some(j) if !j.state.is_final() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                _ => break,
+            }
+        }
+        self.state.job(job)
     }
 
     /// Whether `command` can run now; `Err` says why not. The interface greys out what this refuses.
@@ -40,7 +88,36 @@ impl Engine {
         if matches!(command, Command::FileOpen { .. } | Command::FileOpenFolder { .. }) && self.services.probe.is_none() {
             return Err(EngineError::Unavailable { command: command.id(), reason: NO_DECODER });
         }
+        match command {
+            Command::EnhanceRun { id } => {
+                let image = self.target_image(*id)?;
+                if self.services.upscaler.is_none() {
+                    return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
+                }
+                if self.state.active_job(image.id, JobKind::Enhance).is_some() {
+                    return Err(EngineError::Busy(image.id));
+                }
+            }
+            Command::ExportRun { id, .. } => {
+                let image = self.target_image(*id)?;
+                if !self.results.contains_key(&image.id) {
+                    return Err(EngineError::NoResult(image.id));
+                }
+            }
+            Command::ModelsInstall { .. } if self.services.inference.is_none() => {
+                return Err(EngineError::Unavailable { command: command.id(), reason: NO_AI });
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    /// The image `id` names, or the selected one.
+    fn target_image(&self, id: Option<ImageId>) -> Result<&ImageEntry, EngineError> {
+        match id {
+            Some(id) => self.state.image(id).ok_or(EngineError::UnknownImage(id)),
+            None => self.state.selected_image().ok_or(EngineError::NoSelection),
+        }
     }
 
     /// Runs `command`. On `Err` the state is unchanged and no event is emitted.
@@ -55,7 +132,12 @@ impl Engine {
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceOutputSize => self.output_size(),
+            Command::EnhanceRun { id } => self.enhance(id),
+            Command::JobCancel { id } => self.cancel(id),
+            Command::JobList => Ok(Outcome::Jobs { jobs: self.state.jobs.clone() }),
+            Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
+            Command::ModelsInstall { path } => self.install(&path),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
         }
     }
@@ -117,6 +199,7 @@ impl Engine {
                 bits_per_sample: info.bits_per_sample,
                 color_model: info.color_model,
                 has_alpha: info.has_alpha,
+                result: None,
             };
             opened.push(entry.summary());
             self.state.images.push(entry);
@@ -148,6 +231,14 @@ impl Engine {
             return Err(EngineError::UnknownImage(id));
         };
         self.state.images.remove(index);
+        self.results.remove(&id);
+        // Its unfinished jobs have nothing left to work for.
+        for job in self.state.jobs.iter_mut().filter(|j| j.image == id && !j.state.is_final()) {
+            if let Some(flag) = self.cancels.get(&job.id) {
+                flag.store(true, Ordering::Release);
+                job.cancel_requested = true;
+            }
+        }
         self.events.push(Event::ImagesChanged);
         if self.state.selected == Some(id) {
             let next = self.state.images.get(index).or_else(|| index.checked_sub(1).and_then(|i| self.state.images.get(i)));
@@ -174,12 +265,108 @@ impl Engine {
 
     fn models_status(&self) -> Outcome {
         use repixel_inference::UpscaleStatus;
-        let upscale = match self.services.inference.as_ref().map(repixel_inference::Inference::upscale_status) {
+        let upscale = match self.services.inference.as_ref().map(|i| i.upscale_status()) {
             Some(UpscaleStatus::Ready { connection, model }) => Availability::Ready { connection, model },
             Some(UpscaleStatus::Unavailable { reason }) => Availability::Unavailable { reason },
-            None => Availability::Unavailable { reason: "the shared AI layer is not set up in this session".to_owned() },
+            None => match self.services.upscaler.as_ref().map(|u| u.ready()) {
+                Some(Ok(model)) => Availability::Ready { connection: "this session".to_owned(), model },
+                Some(Err(reason)) => Availability::Unavailable { reason },
+                None => Availability::Unavailable { reason: NO_AI.to_owned() },
+            },
         };
         Outcome::ModelsStatus { upscale }
+    }
+
+    fn install(&mut self, path: &Path) -> Result<Outcome, EngineError> {
+        let inference = self.services.inference.as_ref().ok_or(EngineError::Unavailable { command: "models.install", reason: NO_AI })?;
+        // The file name only: errors and reports carry no paths.
+        let installed = inference.install_upscaler(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
+        self.events.push(Event::ModelsChanged);
+        Ok(Outcome::Installed { model: installed.model, bound: installed.bound })
+    }
+
+    /// Queues a job for the worker and records it.
+    fn queue(&mut self, kind: JobKind, image: ImageId, name: String, task: Task) -> Result<Outcome, EngineError> {
+        let id = JobId::new(self.next_job);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.worker.send(Work { job: id, image, task, cancel: cancel.clone() }).map_err(EngineError::NotReady)?;
+        self.next_job += 1;
+        self.cancels.insert(id, cancel);
+        let entry =
+            JobEntry { id, kind, image, name, state: JobState::Queued, cancel_requested: false, output: None, output_bytes: None, warnings: Vec::new() };
+        self.state.jobs.push(entry.clone());
+        self.events.push(Event::JobChanged { job: id });
+        Ok(Outcome::Started { job: entry })
+    }
+
+    fn enhance(&mut self, id: Option<ImageId>) -> Result<Outcome, EngineError> {
+        let image = self.target_image(id)?.clone();
+        // Refused now, not after a decode: a malformed request or a model that cannot run.
+        let _ = self.state.scale.target_for(image.dimensions)?;
+        if let Some(Err(reason)) = self.services.upscaler.as_ref().map(|u| u.ready()) {
+            return Err(EngineError::NotReady(reason));
+        }
+        let limits = repixel_image_io::ImportLimits::default();
+        let task = Task::Enhance(EnhanceTask { path: image.path.clone(), request: self.state.scale, limits });
+        self.queue(JobKind::Enhance, image.id, image.file_name(), task)
+    }
+
+    fn export(&mut self, id: Option<ImageId>, spec: ExportSpec, folder: Option<PathBuf>) -> Result<Outcome, EngineError> {
+        let image = self.target_image(id)?.clone();
+        let result = self.results.get(&image.id).cloned().ok_or(EngineError::NoResult(image.id))?;
+        let folder = match folder {
+            Some(folder) => folder,
+            None => image.path.parent().map(Path::to_path_buf).ok_or(EngineError::NotReady("the source has no folder to export beside".to_owned()))?,
+        };
+        let task = Task::Export { image: result, spec, source: image.path.clone(), folder };
+        self.queue(JobKind::Export, image.id, image.file_name(), task)
+    }
+
+    fn cancel(&mut self, id: JobId) -> Result<Outcome, EngineError> {
+        let job = self.state.jobs.iter_mut().find(|j| j.id == id).ok_or(EngineError::UnknownJob(id))?;
+        if job.state.is_final() || job.cancel_requested {
+            return Ok(Outcome::Done);
+        }
+        if let Some(flag) = self.cancels.get(&id) {
+            flag.store(true, Ordering::Release);
+        }
+        job.cancel_requested = true;
+        self.events.push(Event::JobChanged { job: id });
+        Ok(Outcome::Done)
+    }
+
+    /// One update from the worker.
+    fn apply(&mut self, update: Update) {
+        let (id, state) = match &update {
+            Update::Progress { job, done, total } => (*job, JobState::Running { done: *done, total: *total }),
+            Update::Enhanced { job, .. } | Update::Exported { job, .. } => (*job, JobState::Finished),
+            Update::Failed { job, message } => (*job, JobState::Failed { message: message.clone() }),
+            Update::Cancelled { job } => (*job, JobState::Cancelled),
+        };
+        let Some(job) = self.state.jobs.iter_mut().find(|j| j.id == id) else { return };
+        job.state = state;
+        let finished = job.state.is_final();
+        match update {
+            Update::Enhanced { image, result, model, seconds, .. } => {
+                // An image removed while its job ran keeps no result.
+                if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
+                    let (width, height) = (result.dimensions.width(), result.dimensions.height());
+                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds });
+                    self.results.insert(image, result);
+                    self.events.push(Event::ResultReady { image });
+                }
+            }
+            Update::Exported { name, bytes, warnings, .. } => {
+                job.output = Some(name);
+                job.output_bytes = Some(bytes);
+                job.warnings = warnings;
+            }
+            _ => {}
+        }
+        if finished {
+            self.cancels.remove(&id);
+        }
+        self.events.push(Event::JobChanged { job: id });
     }
 
     fn set_comparison(&mut self, mode: ComparisonMode) -> Result<Outcome, EngineError> {
@@ -356,6 +543,144 @@ mod tests {
             panic!("an empty store cannot be ready")
         };
         assert!(!reason.contains("not set up in this session"), "{reason}");
+    }
+
+    /// A stand-in model: nearest neighbour at `scale`. Tiles finish at once, or with `hold`, never until cancelled.
+    struct Nearest {
+        scale: u32,
+        hold: bool,
+        ready: Result<String, String>,
+    }
+
+    impl Nearest {
+        fn new(scale: u32) -> Arc<Self> {
+            Arc::new(Nearest { scale, hold: false, ready: Ok("Stand-in".into()) })
+        }
+    }
+
+    struct Tile {
+        out: Option<(Vec<u8>, u32, u32)>,
+        hold: bool,
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl repixel_enhancement::RunningTile for Tile {
+        fn poll(&mut self) -> repixel_enhancement::TilePoll {
+            use repixel_enhancement::TilePoll;
+            if self.cancelled.load(Ordering::Acquire) {
+                return TilePoll::Cancelled;
+            }
+            match (self.hold, self.out.take()) {
+                (false, Some((rgb, width, height))) => TilePoll::Done { rgb, width, height },
+                _ => TilePoll::Running(None),
+            }
+        }
+
+        fn cancel(&self) {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    impl repixel_enhancement::TileRunner for Nearest {
+        fn ready(&self) -> Result<String, String> {
+            self.ready.clone()
+        }
+
+        fn context(&self) -> u32 {
+            0
+        }
+
+        fn max_tile_pixels(&self) -> u64 {
+            64 * 64
+        }
+
+        fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+            let s = self.scale;
+            let mut out = Vec::with_capacity(rgb.len() * (s * s) as usize);
+            for y in 0..h * s {
+                for x in 0..w * s {
+                    let i = (((y / s) * w + x / s) * 3) as usize;
+                    out.extend_from_slice(&rgb[i..i + 3]);
+                }
+            }
+            Ok(Box::new(Tile { out: Some((out, w * s, h * s)), hold: self.hold, cancelled: Arc::new(AtomicBool::new(false)) }))
+        }
+    }
+
+    fn started(outcome: Result<Outcome, EngineError>) -> JobId {
+        match outcome {
+            Ok(Outcome::Started { job }) => job.id,
+            other => panic!("not started: {other:?}"),
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn an_enhancement_runs_in_the_background_and_its_result_exports_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 30, 20);
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        e.drain_events();
+        let job = started(e.execute(Command::EnhanceRun { id: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        let image = e.state().selected.unwrap();
+        let result = e.result(image).expect("the result is kept");
+        assert_eq!((result.dimensions.width(), result.dimensions.height()), (60, 40), "the size asked for, not the model's 4×");
+        assert!(e.state().image(image).unwrap().result.is_some());
+        assert!(e.drain_events().contains(&Event::ResultReady { image }));
+
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let job = started(e.execute(Command::ExportRun { id: None, spec: ExportSpec::default(), folder: None }));
+            let done = e.wait(job, WAIT).unwrap();
+            assert_eq!(done.state, JobState::Finished);
+            names.push(done.output.clone().unwrap());
+        }
+        assert_ne!(names[0], names[1], "a second export takes a new name");
+        assert!(names.iter().all(|n| dir.path().join(n).is_file() && !n.contains(&*dir.path().to_string_lossy())));
+    }
+
+    #[test]
+    fn without_an_upscaler_or_a_ready_model_nothing_starts() {
+        let mut none = engine_with(&["10x10.png"]);
+        assert!(matches!(none.execute(Command::EnhanceRun { id: None }), Err(EngineError::Unavailable { command: "enhance.run", .. })));
+        let unready = Arc::new(Nearest { scale: 4, hold: false, ready: Err("No model is installed.".into()) });
+        let mut e = Engine::new(Services::none().with_probe(NameProbe).with_upscaler(unready));
+        e.execute(Command::FileOpen { paths: vec!["/p/10x10.png".into()] }).unwrap();
+        assert_eq!(e.execute(Command::EnhanceRun { id: None }), Err(EngineError::NotReady("No model is installed.".into())));
+        assert!(e.state().jobs.is_empty());
+        assert!(matches!(e.execute(Command::ExportRun { id: None, spec: ExportSpec::default(), folder: None }), Err(EngineError::NoResult(_))));
+    }
+
+    #[test]
+    fn a_cancelled_job_ends_cancelled_keeps_no_result_and_frees_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 8, 8);
+        let held = Arc::new(Nearest { scale: 4, hold: true, ready: Ok("Stand-in".into()) });
+        let mut e = Engine::new(Services::standard(None).with_upscaler(held));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None }));
+        assert!(matches!(e.execute(Command::EnhanceRun { id: None }), Err(EngineError::Busy(_))), "one enhancement per image at a time");
+        e.execute(Command::JobCancel { id: job }).unwrap();
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Cancelled));
+        assert!(e.result(e.state().selected.unwrap()).is_none());
+        assert!(e.execute(Command::EnhanceRun { id: None }).is_ok(), "a stopped job no longer holds the image");
+        assert!(matches!(e.execute(Command::JobCancel { id: JobId::new(99) }), Err(EngineError::UnknownJob(_))));
+    }
+
+    #[test]
+    fn removing_an_image_stops_its_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 8, 8);
+        let held = Arc::new(Nearest { scale: 4, hold: true, ready: Ok("Stand-in".into()) });
+        let mut e = Engine::new(Services::standard(None).with_upscaler(held));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None }));
+        e.execute(Command::ImageRemove { id: e.state().selected.unwrap() }).unwrap();
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Cancelled));
     }
 
     #[test]

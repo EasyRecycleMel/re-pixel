@@ -5,9 +5,10 @@
 //! reduced to the GPU's limit and a detail texture of the part in view when zoomed in, so images larger than
 //! one texture still show their own pixels at 100%. RePixel supplies the pixels through [`ImageSource`].
 
+use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PixelSize};
-use craft::egui::{Color32, ColorImage, Rect, Ui};
+use craft::egui::{Align2, Color32, ColorImage, CursorIcon, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextStyle, Ui, WidgetInfo, pos2, vec2};
 use craft::ui::canvas::{
     Canvas, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ViewCommands, ViewRequest, ViewTarget, tool_pass,
 };
@@ -73,17 +74,49 @@ fn average(rgba: &[u8], w: i64, h: i64, x0: i64, y0: i64, f: i64) -> Color32 {
     Color32::from_rgba_premultiplied(channel(r), channel(g), channel(b), ((a + n / 2) / n).min(255) as u8)
 }
 
-/// The viewport's presentation state: where the view is, the hand tool, and requests from buttons.
+/// One picture for the canvas: its name (also its texture cache), pixels and revision.
+pub(crate) struct Layer<'a> {
+    pub label: String,
+    pub image: &'a DisplayImage,
+    pub revision: u64,
+}
+
+/// What the canvas shows.
+pub(crate) enum Scene<'a> {
+    /// One picture at its own pixels.
+    Single(Layer<'a>),
+    /// The source stretched over the result's frame, with the result over it right of a divider.
+    Split { source: Layer<'a>, result: Layer<'a> },
+    /// The source and the result in two panes that pan and zoom together.
+    SideBySide { source: Layer<'a>, result: Layer<'a> },
+}
+
+/// One canvas: its name, where it goes, and the view it starts the pass with.
+struct Pane<'a> {
+    label: &'a str,
+    room: Rect,
+    view: CanvasView,
+}
+
+/// How far the split divider moves for one arrow key.
+const SPLIT_STEP: f32 = 0.05;
+/// The gap between the side-by-side panes, in points.
+const PANE_GAP: f32 = 2.0;
+
+/// The viewport's presentation state: where the view is, the hand tool, the split, and requests from buttons.
 pub(crate) struct Viewport {
     view: CanvasView,
     hand: HandTool,
     requests: Vec<ViewRequest>,
-    shown: Option<ImageId>,
+    /// The image shown and the document size it was shown at.
+    shown: Option<(ImageId, Size)>,
+    /// Where the split divider is, from 0 (left edge) to 1 (right edge).
+    split: f32,
 }
 
 impl Viewport {
     pub(crate) fn new() -> Self {
-        Viewport { view: fresh_view(), hand: HandTool::new(NavigationOptions::default()), requests: Vec::new(), shown: None }
+        Viewport { view: fresh_view(), hand: HandTool::new(NavigationOptions::default()), requests: Vec::new(), shown: None, split: 0.5 }
     }
 
     /// Queues a view command (Fit on Screen, 100%, zoom in or out) for the next pass.
@@ -91,26 +124,144 @@ impl Viewport {
         self.requests.push(ViewRequest::Command(command));
     }
 
-    /// Shows `image` filling the room `ui` offers. A different image than last time opens fitted.
-    pub(crate) fn show(&mut self, ui: &mut Ui, label: &str, id: ImageId, image: &DisplayImage, revision: u64) {
-        if self.shown != Some(id) {
-            self.view = fresh_view();
-            self.shown = Some(id);
-        }
-        let source = ImageSource { image, revision };
-        let document = Size::new(f64::from(image.dimensions.width()), f64::from(image.dimensions.height()));
+    /// Shows `scene` for image `id`, filling the room `ui` offers. A different image than last time opens fitted;
+    /// the same image at another document size (its result is shown, or no longer) keeps the part in view.
+    pub(crate) fn show(&mut self, ui: &mut Ui, id: ImageId, scene: Scene<'_>) {
+        let document = match &scene {
+            Scene::Single(layer) => size_of(layer.image),
+            Scene::Split { result, .. } | Scene::SideBySide { result, .. } => size_of(result.image),
+        };
+        self.settle(id, document);
         let requests = std::mem::take(&mut self.requests);
+        match scene {
+            Scene::Single(layer) => {
+                let source = ImageSource { image: layer.image, revision: layer.revision };
+                let label = layer.label.clone();
+                let room = ui.available_rect_before_wrap();
+                self.pane(ui, Pane { label: &label, room, view: self.view }, document, &requests, |ui, rect| {
+                    let _ = RasterDisplay::new(label.clone(), &source).checkerboard(Checker::new()).picture().show_at(ui, rect);
+                });
+                ui.advance_cursor_after_rect(room);
+            }
+            Scene::Split { source, result } => self.split_view(ui, &source, &result, document, &requests),
+            Scene::SideBySide { source, result } => self.side_by_side(ui, &source, &result, document, &requests),
+        }
+    }
+
+    /// One canvas as `pane` says; `draw` paints the document into the canvas rect. The view the canvas or the hand
+    /// tool moved to becomes the viewport's.
+    fn pane(&mut self, ui: &mut Ui, pane: Pane<'_>, document: Size, requests: &[ViewRequest], mut draw: impl FnMut(&mut Ui, Rect)) {
+        let Pane { label, room, view } = pane;
         let hand = &mut self.hand;
         let mut hosted = None;
-        let shown = Canvas::new(label.to_owned()).view(self.view).document(ViewTarget::new(document)).queued(&requests).show(ui, |ui, body| {
+        let shown = Canvas::new(label.to_owned()).view(view).document(ViewTarget::new(document)).queued(requests).show_at(ui, room, |ui, body| {
             if let Some(pass) = tool_pass(&body.env) {
                 hosted = Some(ToolHost::new().run(ui, &pass, &mut *hand));
             }
-            let _ = RasterDisplay::new(label.to_owned(), &source).checkerboard(Checker::new()).picture().show_at(ui, body.rect);
+            draw(ui, body.rect);
         });
         if let Some(next) = hosted.and_then(|h| h.view).or(shown.output.view) {
             self.view = next;
         }
+    }
+
+    fn split_view(&mut self, ui: &mut Ui, source: &Layer<'_>, result: &Layer<'_>, document: Size, requests: &[ViewRequest]) {
+        let room = ui.available_rect_before_wrap();
+        let x = room.left() + self.split * room.width();
+        let under = ImageSource { image: source.image, revision: source.revision };
+        let over = ImageSource { image: result.image, revision: result.revision };
+        let frame = whole(document);
+        let (under_label, over_label) = (source.label.clone(), result.label.clone());
+        let label = format!("{under_label} | {over_label}");
+        self.pane(ui, Pane { label: &label, room, view: self.view }, document, requests, |ui, rect| {
+            if let Some(frame) = frame {
+                let _ = RasterDisplay::new(under_label.clone(), &under).checkerboard(Checker::new()).picture().mapped(frame, 1).show_at(ui, rect);
+            }
+            ui.scope(|ui| {
+                ui.set_clip_rect(Rect::from_min_max(pos2(x, rect.top()), rect.max).intersect(ui.clip_rect()));
+                let _ = RasterDisplay::new(over_label.clone(), &over).checkerboard(Checker::new()).picture().show_at(ui, rect);
+            });
+        });
+        self.divider(ui, room, x, &source.label, &result.label);
+        ui.advance_cursor_after_rect(room);
+    }
+
+    /// The split divider: dragged, or moved with the arrow keys once focused; it reads as a slider.
+    fn divider(&mut self, ui: &mut Ui, room: Rect, x: f32, left: &str, right: &str) {
+        let grip = Rect::from_center_size(pos2(x, room.center().y), vec2(12.0, room.height()));
+        let response = ui.interact(grip, Id::unique("repixel-split-divider"), Sense::click_and_drag());
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+        if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.dragged()) {
+            self.split = ((pointer.x - room.left()) / room.width().max(1.0)).clamp(0.0, 1.0);
+        }
+        if response.has_focus() {
+            let (l, r) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
+            if l {
+                self.split = (self.split - SPLIT_STEP).max(0.0);
+            }
+            if r {
+                self.split = (self.split + SPLIT_STEP).min(1.0);
+            }
+        }
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let value = f64::from(self.split);
+        response.widget_info(|| WidgetInfo::slider(true, value, "Split position"));
+        let visuals = ui.visuals();
+        let stroke = if response.has_focus() || response.dragged() { visuals.selection.stroke } else { visuals.widgets.active.fg_stroke };
+        let painter = ui.painter_at(room);
+        painter.line_segment([pos2(x, room.top()), pos2(x, room.bottom())], Stroke::new(2.0, stroke.color));
+        tag(&painter, ui, pos2(room.left() + 8.0, room.top() + 8.0), Align2::LEFT_TOP, left);
+        tag(&painter, ui, pos2(room.right() - 8.0, room.top() + 8.0), Align2::RIGHT_TOP, right);
+    }
+
+    fn side_by_side(&mut self, ui: &mut Ui, source: &Layer<'_>, result: &Layer<'_>, document: Size, requests: &[ViewRequest]) {
+        let room = ui.available_rect_before_wrap();
+        let half = (room.width() - PANE_GAP).max(0.0) / 2.0;
+        let left = Rect::from_min_size(room.min, vec2(half, room.height()));
+        let right = Rect::from_min_size(pos2(room.right() - half, room.top()), vec2(half, room.height()));
+        // Both panes show the same document point at their centres at the same zoom; whichever moves leads.
+        let fresh = self.view.rect == Rect::NOTHING;
+        let view_at = |rect: Rect, view: CanvasView| if fresh { fresh_view() } else { CanvasView::new(rect, view.center, view.zoom) };
+        let under = ImageSource { image: source.image, revision: source.revision };
+        let over = ImageSource { image: result.image, revision: result.revision };
+        let frame = whole(document);
+        let before = self.view;
+        let source_label = source.label.clone();
+        self.pane(ui, Pane { label: &source.label, room: left, view: view_at(left, before) }, document, requests, |ui, rect| {
+            if let Some(frame) = frame {
+                let _ = RasterDisplay::new(source_label.clone(), &under).checkerboard(Checker::new()).picture().mapped(frame, 1).show_at(ui, rect);
+            }
+        });
+        let led = self.view;
+        let result_label = result.label.clone();
+        self.pane(ui, Pane { label: &result.label, room: right, view: view_at(right, led) }, document, requests, |ui, rect| {
+            let _ = RasterDisplay::new(result_label.clone(), &over).checkerboard(Checker::new()).picture().show_at(ui, rect);
+        });
+        // Keep the left pane's rect so the status bar's zoom readout and the next pass agree.
+        self.view = CanvasView::new(left, self.view.center, self.view.zoom);
+        let painter = ui.painter_at(room);
+        tag(&painter, ui, pos2(left.left() + 8.0, left.top() + 8.0), Align2::LEFT_TOP, &source.label);
+        tag(&painter, ui, pos2(right.left() + 8.0, right.top() + 8.0), Align2::LEFT_TOP, &result.label);
+        ui.advance_cursor_after_rect(room);
+    }
+
+    /// Resets the view for a new image; rescales it when the same image is shown at another document size.
+    fn settle(&mut self, id: ImageId, document: Size) {
+        match self.shown {
+            Some((shown, size)) if shown == id => {
+                if size != document && self.view.rect != Rect::NOTHING && size.width > 0.0 && size.height > 0.0 {
+                    let (kx, ky) = (document.width / size.width, document.height / size.height);
+                    let center = Point::new(self.view.center.x * kx, self.view.center.y * ky);
+                    self.view = CanvasView::new(self.view.rect, center, self.view.zoom / kx);
+                }
+            }
+            _ => self.view = fresh_view(),
+        }
+        self.shown = Some((id, document));
     }
 
     /// The view, for readouts that show and set the zoom (the status bar's).
@@ -122,6 +273,25 @@ impl Viewport {
     pub(crate) fn clear(&mut self) {
         self.shown = None;
     }
+}
+
+/// A picture's size as a document size.
+fn size_of(image: &DisplayImage) -> Size {
+    Size::new(f64::from(image.dimensions.width()), f64::from(image.dimensions.height()))
+}
+
+/// The map from the unit square onto the whole document, to stretch a smaller picture over it.
+fn whole(document: Size) -> Option<Homography> {
+    Homography::unit_to_quad([Point::ZERO, Point::new(document.width, 0.0), Point::new(document.width, document.height), Point::new(0.0, document.height)])
+}
+
+/// A small name tag over the canvas, in the theme's colours.
+fn tag(painter: &Painter, ui: &Ui, at: Pos2, align: Align2, text: &str) {
+    let visuals = ui.visuals();
+    let galley = painter.layout_no_wrap(text.to_owned(), TextStyle::Small.resolve(ui.style()), visuals.strong_text_color());
+    let rect = align.anchor_size(at, galley.size()).expand2(vec2(6.0, 3.0));
+    painter.rect_filled(rect, 4.0, visuals.extreme_bg_color.gamma_multiply(0.85));
+    painter.galley(rect.min + vec2(6.0, 3.0), galley, visuals.strong_text_color());
 }
 
 /// A view with no room yet: the canvas fits the document into it on its first pass.

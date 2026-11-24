@@ -5,18 +5,19 @@
 //! writes state itself.
 
 use crate::app::RePixelApp;
-use crate::commands::FileCommands;
+use crate::commands::{EnhanceCommands, FileCommands};
 use crate::dock::Panels;
+use crate::viewport::{Layer, Scene};
 use craft::behavior::kurbo::Size;
 use craft::behavior::{DisplayOrder, ItemSource, PixelSize, Selection};
 use craft::egui::{Rect, Ui, pos2};
 use craft::theme::TypeRole;
-use craft::ui::bars::{Bar, BarKind, StatusReadout, StatusValues};
+use craft::ui::bars::{Bar, BarKind, StatusProgress, StatusReadout, StatusValues};
 use craft::ui::buttons::Button;
 use craft::ui::canvas::ViewCommands;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::display::{Divider, Shade, Spinner, Text};
+use craft::ui::display::{Divider, Progress, Shade, Spinner, Text};
 use craft::ui::docking::DockConfig;
 use craft::ui::form::Field;
 use craft::ui::list::{ThumbAspect, ThumbSize};
@@ -24,8 +25,8 @@ use craft::ui::patterns::dock::DockArea;
 use craft::ui::popover::DropVeil;
 use craft::ui::sections::Section;
 use craft::ui::tile_grid::{Tile, TileGrid};
-use repixel_core::{ComparisonMode, ImageId, ScaleRequest};
-use repixel_engine::{Availability, Command, Outcome};
+use repixel_core::{ComparisonMode, ImageId, JobState, ScaleRequest};
+use repixel_engine::{Availability, Command, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
 
@@ -98,7 +99,15 @@ fn comparison_label(mode: ComparisonMode) -> &'static str {
 pub(crate) fn status(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
-    let selected = state.selected_image().map(|i| (i.id, i.dimensions, i.file_name()));
+    // The canvas's document: the result when the comparison shows it, the source otherwise.
+    let shows_result = state.comparison != ComparisonMode::Original;
+    let selected = state.selected_image().map(|i| {
+        let document = match (&i.result, shows_result) {
+            (Some(r), true) => repixel_core::Dimensions::new(r.width, r.height).unwrap_or(i.dimensions),
+            _ => i.dimensions,
+        };
+        (i.id, document, i.file_name())
+    });
     let count = state.images.len();
     let selected_id = selected.as_ref().map(|(id, ..)| *id);
     let position = selected_id.and_then(|id| state.images.iter().position(|i| i.id == id)).map_or(0, |i| i + 1);
@@ -108,9 +117,24 @@ pub(crate) fn status(ui: &mut Ui, app: &mut RePixelApp) {
         Availability::Ready { model, .. } => format!("{} {model}", tr.t("Model:")),
         Availability::Unavailable { .. } => tr.t("AI upscaling unavailable"),
     };
+    let notice = app.notice().map(str::to_owned);
+    let working = app.engine().state().jobs.iter().find(|j| !j.state.is_final()).cloned();
+    let mut cancel = None;
     let mut item = app.status_item;
     let _ = Bar::new(tr.t("Status"), BarKind::Status)
         .trailing(|ui, _| {
+            if let Some(job) = &working {
+                let output = StatusProgress::new(
+                    job_label(&tr, job),
+                    job.state.fraction().filter(|_| matches!(job.state, JobState::Running { total, .. } if total > 0)),
+                )
+                .cancel(tr.t("Cancel"))
+                .show(ui);
+                if output.cancelled {
+                    cancel = Some(job.id);
+                }
+                Divider::vertical().show(ui);
+            }
             // Never claim acceleration that is not running (docs/hardware-support.md).
             let _ = Text::new(ai.clone()).shade(Shade::Muted).show(ui);
         })
@@ -136,9 +160,31 @@ pub(crate) fn status(ui: &mut Ui, app: &mut RePixelApp) {
             if let Some(error) = &error {
                 Divider::vertical().show(ui);
                 let _ = Text::new(error.clone()).show(ui);
+            } else if let Some(notice) = &notice {
+                Divider::vertical().show(ui);
+                let _ = Text::new(notice.clone()).shade(Shade::Muted).show(ui);
             }
         });
     app.status_item = item;
+    if let Some(id) = cancel {
+        app.dispatch(Command::JobCancel { id });
+    }
+}
+
+/// What a running job is doing, in words: "Enhancing photo.png · tile 3 of 12".
+fn job_label(tr: &crate::tr::Tr, job: &JobEntry) -> String {
+    let verb = match job.kind {
+        JobKind::Enhance => tr.t("Enhancing"),
+        JobKind::Export => tr.t("Exporting"),
+    };
+    match job.state {
+        _ if job.cancel_requested => format!("{} {}", tr.t("Stopping"), job.name),
+        JobState::Running { done, total } if total > 0 && job.kind == JobKind::Enhance => {
+            format!("{verb} {} \u{b7} {} {} / {total}", job.name, tr.t("tile"), done.min(total))
+        }
+        JobState::Queued => format!("{verb} {} \u{b7} {}", job.name, tr.t("waiting")),
+        _ => format!("{verb} {}", job.name),
+    }
 }
 
 /// The body: the dock under a drop target for files and folders.
@@ -169,16 +215,54 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         empty_state(ui, app);
         return;
     };
+    let mode = state.comparison;
+    let result = app.engine().result(id).zip(state.image(id).and_then(|i| i.result.as_ref()).map(|r| r.job));
     // Modes that show a result say there is none (automation can still set them).
-    if state.comparison.needs_result() {
+    if mode.needs_result() && result.is_none() {
         centered(ui, |ui| {
             let _ = Text::new(tr.t("No enhanced result")).role(TypeRole::Title).show(ui);
-            let _ = Text::new(tr.t("AI upscaling is not available in this build, so there is nothing to compare yet.")).shade(Shade::Muted).show(ui);
+            let _ = Text::new(tr.t("Enhance this image to compare it with its original.")).shade(Shade::Muted).show(ui);
         });
         return;
     }
-    original(ui, app, id);
+    let Some(loader) = app.loader.as_ref() else {
+        centered(ui, |ui| {
+            let _ = Text::new(tr.t("Images cannot be shown in this session.")).shade(Shade::Muted).show(ui);
+        });
+        return;
+    };
+    if let Some(error) = loader.error(id) {
+        let error = error.to_owned();
+        centered(ui, |ui| {
+            let _ = Text::new(tr.t("This image could not be shown")).role(TypeRole::BodyStrong).show(ui);
+            let _ = Text::new(error).shade(Shade::Muted).show(ui);
+        });
+        return;
+    }
+    let Some(shown) = loader.shown(id) else {
+        centered(ui, |ui| {
+            let _ = Spinner::new().label(tr.t("Loading image")).show(ui);
+        });
+        return;
+    };
+    let source_image = shown.image.clone();
+    let source = Layer { label: tr.t("Original"), image: &source_image, revision: shown.revision };
+    let scene = match (mode, &result) {
+        (ComparisonMode::Original, _) | (_, None) => Scene::Single(source),
+        (ComparisonMode::Enhanced, Some((image, job))) => Scene::Single(enhanced(&tr, image, *job)),
+        (ComparisonMode::Split, Some((image, job))) => Scene::Split { source, result: enhanced(&tr, image, *job) },
+        (ComparisonMode::SideBySide, Some((image, job))) => Scene::SideBySide { source, result: enhanced(&tr, image, *job) },
+    };
+    app.viewport.show(ui, id, scene);
 }
+
+/// The result as a canvas layer. Its revision follows the job that made it, so a new result is read anew.
+fn enhanced<'a>(tr: &crate::tr::Tr, image: &'a repixel_image_io::DisplayImage, job: repixel_core::JobId) -> Layer<'a> {
+    Layer { label: tr.t("Enhanced"), image, revision: RESULT_REVISIONS + job.get() }
+}
+
+/// Result revisions start here, far from the loader's, so the two never meet in one texture cache.
+const RESULT_REVISIONS: u64 = 1 << 40;
 
 fn empty_state(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
@@ -207,35 +291,6 @@ fn centered(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.add_space((room.height() * 0.38).max(0.0));
         add(ui);
     });
-}
-
-/// The source image on the canvas, or its loading or error state.
-fn original(ui: &mut Ui, app: &mut RePixelApp, id: ImageId) {
-    let tr = app.tr().clone();
-    let Some(loader) = app.loader.as_ref() else {
-        centered(ui, |ui| {
-            let _ = Text::new(tr.t("Images cannot be shown in this session.")).shade(Shade::Muted).show(ui);
-        });
-        return;
-    };
-    if let Some(error) = loader.error(id) {
-        let error = error.to_owned();
-        centered(ui, |ui| {
-            let _ = Text::new(tr.t("This image could not be shown")).role(TypeRole::BodyStrong).show(ui);
-            let _ = Text::new(error).shade(Shade::Muted).show(ui);
-        });
-        return;
-    }
-    match loader.shown(id) {
-        Some(shown) => {
-            let image = shown.image.clone();
-            let revision = shown.revision;
-            app.viewport.show(ui, &tr.t("Original"), id, &image, revision);
-        }
-        None => centered(ui, |ui| {
-            let _ = Spinner::new().label(tr.t("Loading image")).show(ui);
-        }),
-    }
 }
 
 /// The queue: one tile per open image, its thumbnail once decoded. Picking a tile selects the image.
@@ -315,36 +370,102 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {}
 
-/// The Enhancement panel: the model, the scale and the output size.
+/// The Enhancement panel: the model, the scale and the output size, and enhancing and exporting the selected image.
 pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let model = match app.upscale() {
+        Availability::Ready { connection, model } if connection == model => (model.clone(), None),
         Availability::Ready { connection, model } => (format!("{model} \u{b7} {connection}"), None),
         Availability::Unavailable { reason } => (tr.t("No model available"), Some(reason.clone())),
     };
+    let can_install = app.command_enabled(EnhanceCommands::InstallModel);
     let current = match app.engine().state().scale {
         ScaleRequest::Factor { factor } => FACTORS.iter().copied().find(|&f| f64::from(f) == factor).unwrap_or(0),
         _ => 0,
     };
     let output = output_line(app);
+    let state = app.engine().state();
+    let selected = state.selected_image().cloned();
+    let jobs: Vec<JobEntry> = selected.as_ref().map(|i| state.jobs.iter().filter(|j| j.image == i.id).cloned().collect()).unwrap_or_default();
+    let active = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance && !j.state.is_final()).cloned();
+    let last_enhance = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance).cloned();
+    let last_export = jobs.iter().rev().find(|j| j.kind == JobKind::Export).cloned();
+    let (can_run, can_cancel, can_export) =
+        (app.command_enabled(EnhanceCommands::Run), app.command_enabled(EnhanceCommands::Cancel), app.command_enabled(EnhanceCommands::Export));
+    let run_reason = app.run_refusal();
     let mut picked = None;
+    let mut clicked = Vec::new();
     let _ = Section::new(tr.t("AI Model")).show(ui, |ui, _| {
         let _ = Text::new(model.0.clone()).role(TypeRole::BodyStrong).show(ui);
         if let Some(reason) = &model.1 {
             let _ = Text::new(reason.clone()).shade(Shade::Muted).show(ui);
         }
+        if model.1.is_some() && Button::command(EnhanceCommands::InstallModel).enabled(can_install).show(ui).clicked() {
+            clicked.push(EnhanceCommands::InstallModel);
+        }
     });
     let _ = Section::new(tr.t("Size")).show(ui, |ui, _| {
         let entries: Vec<Entry<u32>> = FACTORS.iter().map(|&f| Entry::new(f, format!("{f}\u{d7}"))).collect();
         Field::new(tr.t("Scale")).show(ui, |ui, _| {
-            picked = Segmented::new(tr.t("Scale"), Bind::given(current), &entries).show(ui).events.committed().copied();
+            picked = Segmented::new(tr.t("Scale"), Bind::given(current), &entries).enabled(active.is_none()).show(ui).events.committed().copied();
         });
         Field::new(tr.t("Output")).show(ui, |ui, _| {
             let _ = Text::new(output.clone()).shade(Shade::Muted).show(ui);
         });
     });
+    let _ = Section::new(tr.t("Enhance")).show(ui, |ui, _| {
+        match &active {
+            Some(job) => {
+                let fraction = match job.state {
+                    JobState::Running { total, .. } if total > 0 => job.state.fraction(),
+                    _ => None,
+                };
+                let _ = match fraction {
+                    Some(f) => Progress::new(f).show(ui),
+                    None => Progress::indeterminate().show(ui),
+                };
+                let _ = Text::new(job_label(&tr, job)).shade(Shade::Muted).show(ui);
+                if Button::command(EnhanceCommands::Cancel).enabled(can_cancel).show(ui).clicked() {
+                    clicked.push(EnhanceCommands::Cancel);
+                }
+            }
+            None => {
+                if Button::command(EnhanceCommands::Run).enabled(can_run).show(ui).clicked() {
+                    clicked.push(EnhanceCommands::Run);
+                }
+                if let Some(reason) = run_reason.as_ref().filter(|_| selected.is_some()) {
+                    let _ = Text::new(reason.clone()).shade(Shade::Muted).show(ui);
+                }
+                if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &last_enhance {
+                    let _ = Text::new(format!("{} {message}", tr.t("Last attempt failed:"))).show(ui);
+                }
+            }
+        }
+        if let Some(result) = selected.as_ref().and_then(|i| i.result.clone()) {
+            ui.add_space(ui.spacing().item_spacing.y);
+            Field::new(tr.t("Result")).show(ui, |ui, _| {
+                let line = format!("{} \u{d7} {} \u{b7} {:.1} s", result.width, result.height, result.seconds);
+                let _ = Text::new(line).shade(Shade::Muted).show(ui);
+            });
+            if Button::command(EnhanceCommands::Export).enabled(can_export).show(ui).clicked() {
+                clicked.push(EnhanceCommands::Export);
+            }
+            match &last_export {
+                Some(JobEntry { state: JobState::Finished, output: Some(name), .. }) => {
+                    let _ = Text::new(format!("{} {name}", tr.t("Saved as"))).shade(Shade::Muted).show(ui);
+                }
+                Some(JobEntry { state: JobState::Failed { message }, .. }) => {
+                    let _ = Text::new(format!("{} {message}", tr.t("Export failed:"))).show(ui);
+                }
+                _ => {}
+            }
+        }
+    });
     if let Some(factor) = picked {
         app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: f64::from(factor) } });
+    }
+    for command in clicked {
+        app.run_command(&command.into());
     }
 }
 

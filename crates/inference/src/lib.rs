@@ -1,24 +1,31 @@
 //! RePixel's inference adapter (L2) over the shared Craft AI layer.
 //!
-//! RePixel does not run neural networks itself and keeps no model registry, downloader or provider framework
-//! of its own: those belong to `craft-ai-integrations` (the client, the engines, the catalogue and the shared
-//! model storage). This crate holds the [`AiClient`], declares the role RePixel asks it for — upscaling an
-//! image, capability `image.upscale` — and turns the client's answer into RePixel's terms.
+//! RePixel keeps no model registry, downloader or provider framework of its own: those belong to
+//! `craft-ai-integrations` (the client, the engines, the catalogue and the shared model storage). This crate holds
+//! the [`AiClient`], declares the role RePixel asks it for — upscaling an image, capability `image.upscale` — and
+//! turns the client's answers into RePixel's terms.
 //!
-//! Today no Craft engine has an upscaling runner, so [`Inference::upscale_status`] reports the role unavailable,
-//! with the client's own reason. Adding the runner upstream (`ModelRunner` in `craft-ai-engine`, see
-//! docs/model-integration.md) is what changes that; this crate then registers it and stays otherwise the same.
+//! The client is built with the Candle engine registered, running `repixel-upscale-candle`'s Real-ESRGAN runner.
+//! [`Inference::install_upscaler`] makes a weights file the model the role uses (through the shared `ToolDesk`,
+//! as the launcher would), and [`Inference::start_tile`] runs one tile as a job of the shared client, which loads
+//! the model once, runs it on a worker thread and reports progress and cancellation.
 
 #![forbid(unsafe_code)]
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use craft_ai_client::AiClient;
+mod feature;
+mod tile;
+
+pub use feature::{SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEIGHTS_FILE, WEIGHTS_FOLDER, upscale_feature};
+pub use tile::{TileJob, TilePoll};
+
 pub use craft_ai_client::RoleStatus;
-use craft_ai_core::{AppId, CapabilityId, InputRole, Role, RoleId};
+use craft_ai_client::{AiClient, EngineRegistry, ProviderFactory, ToolDesk};
+use craft_ai_core::{AppId, CapabilityId, ConsentLedger, InputRole, Payload, Request, Role, RoleId};
 use craft_ai_native::secrets::EnvStore;
 use craft_ai_native::shared::SharedStore;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -31,13 +38,22 @@ pub const UPSCALE_ROLE: &str = "upscale-image";
 /// The well-known capability the upscale role asks for (craft-ai-core `capability::WELL_KNOWN`).
 pub const UPSCALE_CAPABILITY: &str = "image.upscale";
 
-/// Why the AI layer could not be set up.
+/// The largest tile the runner takes, in pixels (core and context together).
+pub const MAX_TILE_PIXELS: u64 = repixel_upscale_candle::MAX_INPUT_PIXELS;
+
+/// Why the AI layer could not be set up or a model installed.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum InferenceError {
     /// The shared AI layer refused a value or its store could not be opened.
     #[error("the shared AI layer could not be set up: {0}")]
     Setup(String),
+    /// A model file could not be installed.
+    #[error("the model could not be installed: {0}")]
+    Install(String),
+    /// A tile could not be started.
+    #[error("{0}")]
+    Run(String),
 }
 
 /// Whether RePixel can upscale right now.
@@ -49,6 +65,17 @@ pub enum UpscaleStatus {
     Unavailable { reason: String },
 }
 
+/// What an install did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// The model's name for people.
+    pub model: String,
+    /// The weights file the runner loads.
+    pub weights: PathBuf,
+    /// Whether the upscale role now uses it. False when another model was already chosen, which is left alone.
+    pub bound: bool,
+}
+
 /// The upscale role: capability `image.upscale`, one source image in.
 pub fn upscale_role() -> Result<Role, InferenceError> {
     let id = RoleId::new(UPSCALE_ROLE).map_err(|e| InferenceError::Setup(e.to_string()))?;
@@ -56,27 +83,49 @@ pub fn upscale_role() -> Result<Role, InferenceError> {
     Ok(Role { id, label: "Upscale image".to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
+/// The provider factory: everything the shared layer builds in, plus RePixel's Candle runner.
+fn factory() -> ProviderFactory {
+    let mut factory = ProviderFactory::standard();
+    let mut registry = EngineRegistry::new();
+    for runner in repixel_upscale_candle::runners() {
+        registry.register_arc(runner);
+    }
+    factory.register_engines(registry);
+    factory
+}
+
 /// RePixel's handle on the shared AI client.
 pub struct Inference {
+    app: AppId,
     client: AiClient,
     upscale: Role,
+    /// The shared store file, for installs.
+    store: PathBuf,
+    /// Where installed weights go.
+    models: PathBuf,
 }
 
 impl Inference {
     /// The usual setup: the shared store at its standard per-OS location (shared with the other Craft apps and
-    /// the launcher) and keys from the standard secret chain. Touches no network.
+    /// the launcher), keys from the standard secret chain, installed models in the shared models folder. Touches
+    /// no network.
     pub fn standard() -> Result<Self, InferenceError> {
         let app = AppId::new(APP_ID).map_err(|e| InferenceError::Setup(e.to_string()))?;
-        let client = AiClient::standard(app).map_err(|e| InferenceError::Setup(e.to_string()))?;
-        Ok(Inference { client, upscale: upscale_role()? })
+        let store = craft_ai_native::paths::store_path().ok_or_else(|| InferenceError::Setup("this system reports no settings folder".to_owned()))?;
+        let models =
+            craft_ai_native::paths::suggested_models_dir().ok_or_else(|| InferenceError::Setup("this system reports no settings folder".to_owned()))?;
+        let client = AiClient::standard(app.clone()).map_err(|e| InferenceError::Setup(e.to_string()))?.with_factory(factory());
+        Ok(Inference { app, client, upscale: upscale_role()?, store, models })
     }
 
-    /// A client over the shared store file at `store`, with secrets read only from the environment: for tests,
-    /// the CLI's `--ai-store` and isolated sessions.
+    /// A client over the shared store file at `store`, with secrets read only from the environment and installed
+    /// models in `models` beside it: for tests, the CLI's `--ai-store` and isolated sessions.
     pub fn with_store(store: impl Into<PathBuf>) -> Result<Self, InferenceError> {
         let app = AppId::new(APP_ID).map_err(|e| InferenceError::Setup(e.to_string()))?;
-        let client = AiClient::new(app, SharedStore::new(store), Arc::new(EnvStore::new()));
-        Ok(Inference { client, upscale: upscale_role()? })
+        let store = store.into();
+        let models = store.parent().map_or_else(|| PathBuf::from("models"), |p| p.join("models"));
+        let client = AiClient::new(app.clone(), SharedStore::new(&store), Arc::new(EnvStore::new())).with_factory(factory());
+        Ok(Inference { app, client, upscale: upscale_role()?, store, models })
     }
 
     /// The role RePixel asks the client for.
@@ -96,6 +145,57 @@ impl Inference {
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
     }
+
+    /// How many pixels of real context a tile needs around the part it keeps, so tiles join without seams.
+    pub fn tile_context(&self) -> u32 {
+        repixel_upscale_candle::RECEPTIVE_RADIUS
+    }
+
+    /// Makes `file` the upscale model: the publisher's `.pth` checkpoint (converted to safetensors in the models
+    /// folder, without executing it) or an already converted `.safetensors`. Checks that it is the network before
+    /// registering it with the shared client. The role is bound to it only if nothing else was chosen.
+    pub fn install_upscaler(&self, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        let extension = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        let weights = match extension.as_deref() {
+            Some("pth") => {
+                let folder = self.models.join(WEIGHTS_FOLDER);
+                std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+                let out = folder.join(WEIGHTS_FILE);
+                repixel_upscale_candle::pth_to_safetensors(file, &out).map_err(|e| install(e.to_string()))?;
+                out
+            }
+            Some("safetensors") => {
+                // The runner refuses anything that is not this network; check now rather than at the first run.
+                repixel_upscale_candle::check_weights(file).map_err(|e| install(e.to_string()))?;
+                file.to_path_buf()
+            }
+            _ => return Err(install("choose the model's .pth or .safetensors file".to_owned())),
+        };
+        let weights = std::path::absolute(&weights).map_err(|e| install(e.kind().to_string()))?;
+        let feature = upscale_feature().map_err(install)?;
+        // A second client over the same store: the desk takes its client, and this one keeps serving.
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_candle::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Installed { model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound: enabled.bound })
+    }
+
+    /// Starts one tile — `w × h` RGB8 pixels — as a job of the shared client. The tile must be at most
+    /// [`MAX_TILE_PIXELS`]; poll the returned job until it is done.
+    pub fn start_tile(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<TileJob, InferenceError> {
+        if u64::from(w) * u64::from(h) > MAX_TILE_PIXELS {
+            return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
+        }
+        let png = tile::encode_rgb(rgb, w, h).map_err(InferenceError::Run)?;
+        let payload = Payload::inline("image/png", png).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let request = Request::new(self.upscale.capability.clone()).with_input(InputRole::Source, payload);
+        let plan = self.client.plan(&self.upscale, request).map_err(|e| InferenceError::Run(e.to_string()))?;
+        // A local model sends nothing anywhere; the default ledger is enough for it (a remote route would need the
+        // person's agreement, which this adapter never assumes).
+        let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
+        Ok(TileJob::new(job))
+    }
 }
 
 #[cfg(test)]
@@ -109,15 +209,26 @@ mod tests {
         assert_eq!(role.inputs, vec![InputRole::Source]);
     }
 
-    /// With an empty shared store nothing is bound, and no engine has an upscaling runner: the client must say
-    /// the role cannot run, never report it ready.
+    /// With an empty shared store nothing is bound: the client must say the role cannot run, never report it
+    /// ready.
     #[test]
     fn an_empty_store_reports_upscaling_unavailable() {
         let dir = tempfile::tempdir().unwrap();
         let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
         match inference.upscale_status() {
             UpscaleStatus::Unavailable { reason } => assert!(!reason.is_empty()),
-            ready => panic!("nothing can upscale yet, got {ready:?}"),
+            ready => panic!("nothing is installed, got {ready:?}"),
         }
+    }
+
+    #[test]
+    fn files_that_are_not_the_model_are_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+        let junk = dir.path().join("junk.pth");
+        std::fs::write(&junk, b"not a checkpoint").unwrap();
+        assert!(inference.install_upscaler(&junk).is_err());
+        assert!(inference.install_upscaler(&dir.path().join("model.onnx")).is_err());
+        assert!(matches!(inference.upscale_status(), UpscaleStatus::Unavailable { .. }), "nothing was registered");
     }
 }

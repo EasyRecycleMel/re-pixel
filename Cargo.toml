@@ -24,10 +24,15 @@ craft-ai-client = { git = "https://github.com/storytold/craft-ai-integrations", 
 craft-ai-core = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
 craft-ai-native = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
 craft-ai-egui = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
+craft-ai-engine = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
+craft-ai-features = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
 
 # internal
 repixel-core = { path = "crates/core" }
 repixel-image-io = { path = "crates/image-io" }
+repixel-tiling = { path = "crates/tiling" }
+repixel-upscale-candle = { path = "crates/upscale-candle" }
+repixel-enhancement = { path = "crates/enhancement" }
 repixel-engine = { path = "crates/engine" }
 repixel-inference = { path = "crates/inference" }
 repixel-ui-egui = { path = "crates/ui-egui" }

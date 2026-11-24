@@ -8,7 +8,10 @@ use serde_json::Value;
 pub const TABLE: &[(&str, Layer)] = &[
     ("repixel-core", Layer::L(0)),
     ("repixel-image-io", Layer::L(1)),
+    ("repixel-tiling", Layer::L(1)),
+    ("repixel-upscale-candle", Layer::L(1)),
     ("repixel-inference", Layer::L(2)),
+    ("repixel-enhancement", Layer::L(3)),
     ("repixel-engine", Layer::L(4)),
     ("repixel-ui-egui", Layer::L(5)),
     ("repixel", Layer::Exempt),

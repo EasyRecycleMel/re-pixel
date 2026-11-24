@@ -1,14 +1,14 @@
 //! The command set: one typed [`Command`] per operation, and the registry [`COMMANDS`] that describes each for
 //! menus, `repixel-cli commands` and automation.
 //!
-//! Only implemented commands are registered. The enhancement, model, job, batch and export commands of the
-//! roadmap are added with the code that runs them, never before.
+//! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
+//! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ImageId, ScaleRequest};
+use repixel_core::{ComparisonMode, Dimensions, ExportSpec, ImageId, JobId, ScaleRequest};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::state::ImageSummary;
+use crate::state::{ImageSummary, JobEntry};
 
 /// One operation on the engine. Its JSON form is `{"command": "<id>", "args": {…}}`; commands without
 /// arguments omit `args`.
@@ -40,9 +40,37 @@ pub enum Command {
     /// Reports the output size the current request gives the selected image.
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
+    /// Starts enlarging an image (the selected one when `id` is left out) at the current output size, in the
+    /// background. Returns the job; follow it with `job.list` (or the events).
+    #[serde(rename = "enhance.run")]
+    EnhanceRun {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+    },
+    /// Asks a job to stop.
+    #[serde(rename = "job.cancel")]
+    JobCancel { id: JobId },
+    /// Lists the session's jobs.
+    #[serde(rename = "job.list")]
+    JobList,
+    /// Writes an image's enhanced result (the selected image's when `id` is left out) to a new file beside the
+    /// source, or into `folder`. Never replaces a file: the name gets a number instead. Runs in the background.
+    #[serde(rename = "export.run")]
+    ExportRun {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+        #[serde(default)]
+        spec: ExportSpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<PathBuf>,
+    },
     /// Reports whether AI upscaling can run, as the shared Craft AI client resolves it.
     #[serde(rename = "models.status")]
     ModelsStatus,
+    /// Makes a weights file the upscale model, through the shared AI client: the publisher's `.pth` checkpoint
+    /// (converted, never executed) or a converted `.safetensors`.
+    #[serde(rename = "models.install")]
+    ModelsInstall { path: PathBuf },
     /// Sets the viewport's comparison mode.
     #[serde(rename = "view.set_comparison")]
     ViewSetComparison { mode: ComparisonMode },
@@ -72,6 +100,9 @@ pub struct CommandInfo {
     /// Whether it works on the selected image.
     pub needs_selection: bool,
 }
+
+/// The commands whose arguments are all optional, so their JSON form may leave out `args`.
+const OPTIONAL_ARGS: &[&str] = &["enhance.run", "export.run"];
 
 /// Every registered command.
 pub const COMMANDS: &[CommandInfo] = &[
@@ -122,6 +153,31 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: true,
     },
     CommandInfo {
+        id: "enhance.run",
+        summary: "Start enlarging an image (the selected one by default) at the current output size, in the background",
+        kind: CommandKind::Change,
+        args: Some(r#"{"id": <image id>} (optional)"#),
+        needs_selection: false,
+    },
+    CommandInfo { id: "job.cancel", summary: "Ask a job to stop", kind: CommandKind::Change, args: Some(r#"{"id": <job id>}"#), needs_selection: false },
+    CommandInfo { id: "job.list", summary: "List the session's jobs and where each stands", kind: CommandKind::Query, args: None, needs_selection: false },
+    CommandInfo {
+        id: "export.run",
+        summary: "Write an image's enhanced result to a new file beside the source (or into a folder); never replaces a file",
+        kind: CommandKind::Change,
+        args: Some(
+            r#"{"id": <image id>, "spec": {"format": {"format": "png"} | {"format": "jpeg", "quality": 92}, "suffix": "-repixel"}, "folder": "<folder>"} (all optional)"#,
+        ),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "models.install",
+        summary: "Make a weights file (.pth checkpoint or .safetensors) the upscale model, through the shared AI client",
+        kind: CommandKind::Change,
+        args: Some(r#"{"path": "<file>"}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "models.status",
         summary: "Report whether AI upscaling can run, and why not when it cannot",
         kind: CommandKind::Query,
@@ -149,7 +205,12 @@ impl Command {
             Command::ImageRemove { .. } => "image.remove",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceOutputSize => "enhance.output_size",
+            Command::EnhanceRun { .. } => "enhance.run",
+            Command::JobCancel { .. } => "job.cancel",
+            Command::JobList => "job.list",
+            Command::ExportRun { .. } => "export.run",
             Command::ModelsStatus => "models.status",
+            Command::ModelsInstall { .. } => "models.install",
             Command::ViewSetComparison { .. } => "view.set_comparison",
         }
     }
@@ -162,9 +223,17 @@ impl Command {
         COMMANDS.iter().find(|c| c.id == id).unwrap_or(&COMMANDS[0])
     }
 
-    /// Parses the JSON form.
+    /// Parses the JSON form. Commands whose arguments are all optional may leave out `args`.
     pub fn from_json(json: &str) -> Result<Self, crate::EngineError> {
-        serde_json::from_str(json).map_err(|e| crate::EngineError::Parse(e.to_string()))
+        let parse = |e: serde_json::Error| crate::EngineError::Parse(e.to_string());
+        let mut value: serde_json::Value = serde_json::from_str(json).map_err(parse)?;
+        if let Some(object) = value.as_object_mut()
+            && object.get("command").and_then(serde_json::Value::as_str).is_some_and(|c| OPTIONAL_ARGS.contains(&c))
+            && !object.contains_key("args")
+        {
+            object.insert("args".to_owned(), serde_json::Value::Object(serde_json::Map::new()));
+        }
+        serde_json::from_value(value).map_err(parse)
     }
 }
 
@@ -184,6 +253,12 @@ pub enum Outcome {
     OutputSize { source: Dimensions, target: Dimensions },
     /// Whether AI upscaling can run.
     ModelsStatus { upscale: Availability },
+    /// A background job was queued.
+    Started { job: JobEntry },
+    /// The session's jobs.
+    Jobs { jobs: Vec<JobEntry> },
+    /// A model was installed; `bound` says whether upscaling now uses it.
+    Installed { model: String, bound: bool },
 }
 
 /// A file that was not opened, and why.
@@ -221,7 +296,12 @@ mod tests {
             Command::ImageRemove { id: ImageId::new(1) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceOutputSize,
+            Command::EnhanceRun { id: None },
+            Command::JobCancel { id: JobId::new(1) },
+            Command::JobList,
+            Command::ExportRun { id: Some(ImageId::new(1)), spec: ExportSpec::default(), folder: None },
             Command::ModelsStatus,
+            Command::ModelsInstall { path: PathBuf::from("/models/m.pth") },
             Command::ViewSetComparison { mode: ComparisonMode::Split },
         ]
     }
@@ -252,11 +332,14 @@ mod tests {
         let parsed = Command::from_json(r#"{"command":"view.set_comparison","args":{"mode":"side_by_side"}}"#).unwrap();
         assert_eq!(parsed, Command::ViewSetComparison { mode: ComparisonMode::SideBySide });
         assert_eq!(Command::from_json(r#"{"command":"image.list"}"#).unwrap(), Command::ImageList);
+        assert_eq!(Command::from_json(r#"{"command":"enhance.run"}"#).unwrap(), Command::EnhanceRun { id: None });
+        let parsed = Command::from_json(r#"{"command":"export.run","args":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-big"}}}"#).unwrap();
+        assert!(matches!(parsed, Command::ExportRun { id: None, folder: None, spec } if spec.suffix == "-big"));
     }
 
     #[test]
     fn unknown_commands_are_parse_errors() {
-        assert!(matches!(Command::from_json(r#"{"command":"enhance.run"}"#), Err(crate::EngineError::Parse(_))));
+        assert!(matches!(Command::from_json(r#"{"command":"enhance.dream"}"#), Err(crate::EngineError::Parse(_))));
         assert!(matches!(Command::from_json("not json"), Err(crate::EngineError::Parse(_))));
     }
 }

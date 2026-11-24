@@ -4,7 +4,12 @@ use std::process::Command;
 
 fn cli(args: &[&str]) -> (i32, String, String) {
     let store = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_repixel-cli")).arg("--ai-store").arg(store.path().join("connections.json")).args(args).output().unwrap();
+    cli_in(store.path(), args)
+}
+
+/// The CLI over the shared AI store in `store` (kept between calls).
+fn cli_in(store: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_repixel-cli")).arg("--ai-store").arg(store.join("connections.json")).args(args).output().unwrap();
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
@@ -75,4 +80,42 @@ fn models_status_reports_upscaling_unavailable_with_a_reason() {
 #[test]
 fn bad_arguments_exit_with_two() {
     assert_eq!(cli(&["no-such-subcommand"]).0, 2);
+}
+
+#[test]
+fn upscale_without_a_model_fails_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 8, 6);
+    let (code, _, err) = cli(&["upscale", path.to_str().unwrap()]);
+    assert_eq!(code, 1, "{err}");
+    assert!(!err.trim().is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "only the source is there");
+}
+
+/// With the real checkpoint in `models/cache/` (skipped with a reason when it is not there): install, then upscale
+/// at 2× into another folder, never next to an existing name.
+#[test]
+fn an_installed_model_upscales_and_exports() {
+    let pth = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache/realesr-general-x4v3-pth/realesr-general-x4v3.pth");
+    if !pth.is_file() {
+        assert_ne!(std::env::var("REPIXEL_MODELS_REQUIRED").as_deref(), Ok("1"), "{} is required but missing", pth.display());
+        eprintln!("skipped: {} is not there", pth.display());
+        return;
+    }
+    let store = tempfile::tempdir().unwrap();
+    let (code, out, err) = cli_in(store.path(), &["models", "install", pth.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("upscaling uses it"), "{out}");
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 12, 5);
+    for _ in 0..2 {
+        let (code, _, err) = cli_in(store.path(), &["upscale", "--scale", "2", "--out", out_dir.path().to_str().unwrap(), path.to_str().unwrap()]);
+        assert_eq!(code, 0, "{err}");
+    }
+    let mut written: Vec<_> = std::fs::read_dir(out_dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
+    written.sort();
+    assert_eq!(written.len(), 2, "the second run took a new name: {written:?}");
+    let info = repixel_image_io::probe(&written[0], &repixel_image_io::ImportLimits::default()).unwrap();
+    assert_eq!((info.dimensions.width(), info.dimensions.height()), (24, 10));
 }

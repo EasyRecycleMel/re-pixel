@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, ImageId, ScaleRequest};
+use repixel_core::{ComparisonMode, Dimensions, ImageId, JobId, JobState, ScaleRequest};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -23,6 +23,8 @@ pub struct ImageEntry {
     pub color_model: Option<String>,
     /// Whether it has alpha, when known.
     pub has_alpha: Option<bool>,
+    /// Its enhanced result, when one was made (the pixels are held by the engine: [`crate::Engine::result`]).
+    pub result: Option<ResultInfo>,
 }
 
 impl ImageEntry {
@@ -43,12 +45,13 @@ impl ImageEntry {
             bits_per_sample: self.bits_per_sample,
             color_model: self.color_model.clone(),
             has_alpha: self.has_alpha,
+            result: self.result.clone(),
         }
     }
 }
 
 /// An image as reports describe it: the file name, not the path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageSummary {
     /// Its id.
     pub id: ImageId,
@@ -68,6 +71,56 @@ pub struct ImageSummary {
     pub color_model: Option<String>,
     /// Whether it has alpha, when known.
     pub has_alpha: Option<bool>,
+    /// Its enhanced result, when one was made.
+    pub result: Option<ResultInfo>,
+}
+
+/// An enhanced result, as reports describe it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultInfo {
+    /// The job that made it.
+    pub job: JobId,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// The model's name.
+    pub model: String,
+    /// How long the job took, decoding included, in seconds.
+    pub seconds: f32,
+}
+
+/// What a job does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// Enlarges an image.
+    Enhance,
+    /// Writes an image's result to a file.
+    Export,
+}
+
+/// One job, as the queue and reports describe it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobEntry {
+    /// Its id.
+    pub id: JobId,
+    /// What it does.
+    pub kind: JobKind,
+    /// The image it works on.
+    pub image: ImageId,
+    /// That image's file name.
+    pub name: String,
+    /// Where it stands.
+    pub state: JobState,
+    /// Whether stopping it was asked for (it stops at the next tile, or as soon as the model lets go).
+    pub cancel_requested: bool,
+    /// What it made, for a finished export: the file's name (never its folder).
+    pub output: Option<String>,
+    /// That file's size in bytes.
+    pub output_bytes: Option<u64>,
+    /// What a finished export's format could not keep.
+    pub warnings: Vec<String>,
 }
 
 /// The engine's state. Read it through [`crate::Engine::state`]; change it only with commands.
@@ -81,6 +134,8 @@ pub struct State {
     pub scale: ScaleRequest,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
+    /// Every job of the session, oldest first.
+    pub jobs: Vec<JobEntry>,
 }
 
 impl State {
@@ -92,5 +147,15 @@ impl State {
     /// The selected image.
     pub fn selected_image(&self) -> Option<&ImageEntry> {
         self.selected.and_then(|id| self.image(id))
+    }
+
+    /// The job with this id.
+    pub fn job(&self, id: JobId) -> Option<&JobEntry> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    /// The unfinished job of `kind` for `image`, if any.
+    pub fn active_job(&self, image: ImageId, kind: JobKind) -> Option<&JobEntry> {
+        self.jobs.iter().find(|j| j.image == image && j.kind == kind && !j.state.is_final())
     }
 }

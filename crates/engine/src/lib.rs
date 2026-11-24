@@ -6,8 +6,10 @@
 //! a behaviour the desktop app has is a behaviour a script has.
 //!
 //! The engine has no UI and no decoder of its own. Services it needs from lower layers (reading an image's
-//! header, later inference and export) are traits in [`services`], installed when the engine is built; a
-//! command whose service is missing reports itself unavailable instead of pretending to work.
+//! header, running the model) are installed when the engine is built; a command whose service is missing reports
+//! itself unavailable instead of pretending to work. Enhancement and export run on a background worker:
+//! `enhance.run` and `export.run` return a job at once, and [`Engine::poll`] takes in the worker's progress and
+//! results (a [`Waker`] tells a window when to call it).
 
 #![forbid(unsafe_code)]
 // No panic path in production code: malformed input reports an error (Craft house rules).
@@ -17,6 +19,7 @@ pub mod commands;
 pub mod engine;
 pub mod error;
 pub mod events;
+mod jobs;
 pub mod services;
 pub mod state;
 
@@ -24,5 +27,6 @@ pub use commands::{Availability, COMMANDS, Command, CommandInfo, CommandKind, Ou
 pub use engine::Engine;
 pub use error::EngineError;
 pub use events::Event;
+pub use jobs::Waker;
 pub use services::{CodecProbe, ImageProbe, ProbeError, ProbedImage, Services};
-pub use state::{ImageEntry, ImageSummary, State};
+pub use state::{ImageEntry, ImageSummary, JobEntry, JobKind, ResultInfo, State};

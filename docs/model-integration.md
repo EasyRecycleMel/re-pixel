@@ -20,7 +20,34 @@ How the first real model reaches RePixel, given what exists upstream on 2026-11-
   [storytold/photocraft#6066](https://github.com/storytold/photocraft/issues/6066),
   [storytold/photocraft#8755](https://github.com/storytold/photocraft/issues/8755).
 
-## The path RePixel proposes
+## What RePixel built (2026-11-24)
+
+Waiting for an upstream runner would leave the app without its core function, so the runner is written in this
+repository **to the shared contract**, in crates meant to move upstream unchanged:
+
+- `repixel-upscale-candle` (L1): SRVGGNetCompact on Candle (Metal on macOS, CPU elsewhere) as a
+  `craft_ai_engine::ModelRunner` (engine `candle`, model `realesr-general-x4v3`, capability `image.upscale`, one
+  `Source` image in as an inline PNG, one PNG out). It passes the shared runner conformance suite. It also holds the
+  `.pth` → safetensors converter ([model-licensing.md](model-licensing.md)).
+- `repixel-tiling` (L1): overlapped tile plans and exact reassembly, model-independent.
+- `repixel-inference` (L2) registers the runner with the shared client's engine registry
+  (`ProviderFactory::register_engines`), describes the tool as a catalogue `Feature` with a Candle `NativeRoute`, and
+  installs a weights file through the shared `ToolDesk::enable_native_with` — the same calls the launcher's setup
+  makes — so the binding lives in the shared store and other Craft apps and the launcher see it. Each tile is a job
+  of the shared client (`plan`, `start`, `poll`, `cancel`); the client keeps one loaded model per connection.
+- `repixel-enhancement` (L3) runs the tiles, reassembles them, resamples to the size asked for with craft-develop's
+  resampler and carries alpha across; the engine runs it on a background worker (`enhance.run`, `job.cancel`,
+  `export.run`).
+
+Tiles keep each request far under the client's 32 MiB inline limit (a 580-px input tile comes back as at most a
+2320-px PNG), so the oversized-result question of the upstream drafts no longer blocks RePixel, though a shared
+answer is still worth having.
+
+**Departure from shared rule 9.** The rule asks for reusable code (the runner, tiling) to live upstream rather than
+in an app. It lives here until the maintainers choose where it goes; the crates depend on nothing RePixel-specific,
+so moving them is a move, not a rewrite. The proposal drafts in [upstream/](upstream/README.md) describe it.
+
+## The upstream path RePixel proposes
 
 The shared rules say an app must not depend on another app's crates and that reusable code belongs upstream. So
 RePixel does not copy LightCraft's runtime and does not write a third ONNX interpreter. The proposed order:
@@ -38,14 +65,27 @@ RePixel does not copy LightCraft's runtime and does not write a third ONNX inter
    `realesr-general-x4v3` (revision `488e5dda`) is the obvious candidate.
 3. **Tiling** as a shared helper (rten's crate-private `matte/plane.rs` and LightCraft's `upscale_rgb` already do
    overlapped tiling), so each image-to-image runner does not re-implement it.
-4. **RePixel** then turns on the engine feature of `craft-ai-client`, registers nothing of its own, and builds the
-   job, preview and batch workflow on top (`repixel-enhancement`, `repixel-jobs`).
+4. **RePixel** then drops its own runner crate, turns on the engine feature of `craft-ai-client`, and keeps the
+   job, preview and batch workflow on top (`repixel-enhancement`).
 
 None of this has been posted upstream yet. Drafts of the issues (the model proposal, oversized results, shared
 tiling) and of a comment on storytold/lightcraft#3493 are in [upstream/](upstream/README.md); posting them is the
 repository owner's decision.
 
-## Until then
+## Installing the model (development)
+
+```bash
+repixel-cli models install path/to/realesr-general-x4v3.pth   # or a converted .safetensors
+repixel-cli models status
+repixel-cli upscale photo.jpg                                 # writes photo-repixel.png beside it
+```
+
+In the app: Image → Install Model… (or the button in the Enhancement panel when no model is available). The file is
+converted into the shared models folder and registered with the shared AI client; `CRAFT_AI_DIR` moves the shared
+AI folder (store and models) for an isolated session, and `repixel-cli --ai-store FILE` uses an isolated store with
+models beside it.
+
+## Without a model
 
 RePixel's interface and CLI report AI upscaling as unavailable, with the shared client's own reason. No control
 pretends to enhance, and no conventional resize is presented as AI output.
