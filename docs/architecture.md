@@ -1,0 +1,96 @@
+# Architecture
+
+RePixel is one desktop product (`repixel`, plus the `repixel-cli` companion) built from a Cargo workspace of
+small crates with one-way dependencies. The shared Craft libraries supply the window, components, theme,
+translation, codecs and the AI layer; RePixel's crates hold only what is specific to image enhancement.
+
+## Layers
+
+A crate depends only on crates of a lower layer. `cargo xtask layers` enforces it from `cargo metadata`; a
+workspace crate missing from the table in `xtask/src/layers.rs` fails the check.
+
+| Layer | Crate | Holds | Status |
+|---|---|---|---|
+| L0 | `repixel-core` | Ids, validated `Dimensions`, `ScaleRequest`/`ScalePlan` (native AI scale vs. conventional resampling), comparison modes, export settings, job states | built |
+| L1 | `repixel-image-io` | Import/export over craft-image-codecs, craft-sniff, craft-metadata, craft-cms; the engine's `ImageProbe` | Phase 2 |
+| L2 | `repixel-inference` | The `AiClient` holder and RePixel's `upscale-image` role (`image.upscale`) | built (status only) |
+| L2 | `repixel-tiling` | Tile plans, overlap, reconstruction — only if no shared implementation lands first | Phase 4 |
+| L3 | `repixel-enhancement`, `repixel-jobs` | Pipelines, presets, previews; batch queue over the AI layer's jobs | Phase 3–4 |
+| L4 | `repixel-engine` | Authoritative state, the command registry, events, services | built |
+| L5 | `repixel-ui-egui` | The desktop interface on the Craft framework | built (shell) |
+| L5 | `repixel-viewport`, `repixel-automation` | Comparison viewport; MCP over craft-mcp-server | Phase 2 / 6 |
+| — | `repixel`, `repixel-cli`, `xtask` | Executables and the gate | built |
+
+Crates are added with the code that needs them, never as empty placeholders.
+
+```mermaid
+graph TD
+  app[apps/repixel] --> ui[repixel-ui-egui L5]
+  cli[apps/repixel-cli] --> engine
+  ui --> engine[repixel-engine L4]
+  ui --> craft[craft facade]
+  engine --> inference[repixel-inference L2]
+  engine --> core[repixel-core L0]
+  inference --> client[craft-ai-client]
+```
+
+## State ownership and commands
+
+The `Engine` owns the session: the image queue, the selection, the requested output size and the comparison
+mode. Every operation is a `Command` (`file.open`, `image.select`, `enhance.set_scale`, `models.status`, …). Its
+JSON form is `{"command": "<id>", "args": {…}}`, and `COMMANDS` describes each one: id, summary, query or change,
+argument shape, whether it needs a selection.
+
+- The desktop UI dispatches commands from its controls (`RePixelApp::dispatch`) and redraws from the state.
+- The CLI parses commands from arguments or JSON and runs them on its own engine.
+- MCP (Phase 6) will expose the same registry.
+
+A command that fails leaves the state unchanged and emits no event. A command whose service is missing
+(`file.open` without an image decoder) reports `Unavailable` with a reason, which the UI shows as a disabled
+control and the CLI as exit code 1. Only implemented commands are registered; a test checks that the registry
+and the `Command` enum match one to one.
+
+Reports never carry file paths, only file names, so automation output and logs do not leak where the user keeps
+their images.
+
+## Image-processing flow (target)
+
+1. **Import** (L1): sniff the signature, decode through craft-image-codecs, read orientation, ICC and metadata,
+   check `Dimensions` limits (`MAX_EDGE` 65 535, `MAX_PIXELS` 1 Gpx), keep the original untouched.
+2. **Plan** (L0/L3): `ScalePlan` splits the request into the model's native factor and a conventional resample
+   (`None`/`Down`/`Up`/`Mixed`), so a 6× request on a 4× model is shown as "4× AI + 1.5× resampling".
+3. **Tile** (L2): overlap and padding per model, a memory budget, cancellation between tiles.
+4. **Infer** (shared AI layer): one job per tile or image through `craft-ai-client`, progress and cancel from the
+   client.
+5. **Reconstruct and post-process** (L2/L3): crop padding, blend overlaps, restore alpha, resample to target.
+6. **Export** (L1): encode, embed the colour profile, write atomically next to — never over — the source.
+
+## AI execution flow
+
+`repixel-inference` holds an `AiClient` (`AiClient::standard(AppId "repixel")`, or an isolated store in tests and
+with `repixel-cli --ai-store`). It declares one role, `upscale-image`, with capability `image.upscale` and one
+`Source` input. `models.status` asks the client whether the role resolves to a runnable model and relays its
+reason when it does not. When an upscaling runner exists in the shared engines, RePixel registers it with the
+client (`ProviderFactory::register_engines`), plans and starts jobs through the client, and reads progress and
+cancellation from it. RePixel adds no downloader, model registry or provider abstraction of its own.
+
+## Desktop startup
+
+`apps/repixel` builds the engine's services and calls `repixel_ui_egui::run`, which opens the root window through
+the framework's `shell::app::run` (`ShellApp`). The window is an `AppShell`: options bar (open, comparison mode),
+the viewport body (empty state for now), the enhancement panel at the end edge, and a status bar. Nothing
+expensive runs at startup: no model loads and no network request is made. `models.status` reads the shared store
+file once.
+
+## Background work (target)
+
+Inference and decoding never run on the UI thread. The framework's host `Jobs`/`JobQueue` (priorities, one job
+per key, replacement and cancellation) carries UI-initiated work; the AI layer's jobs carry inference.
+Interactive previews outrank batch exports and stale previews are dropped by key.
+
+## Automation flow (target)
+
+`repixel-cli mcp --automation-read-root <dir> --automation-write-root <dir>` will serve the command registry over
+craft-mcp-server, refusing to start without both roots and refusing paths outside them after canonicalisation.
+The launcher, not RePixel, registers the app with the shared `craft-ai-mcp` gateway. Not implemented yet, so the
+CLI does not offer `mcp`.

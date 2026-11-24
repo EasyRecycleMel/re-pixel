@@ -1,0 +1,6 @@
+# The Rust release CI and contributors build with: the same release PhotoCraft pins, so the shared Craft
+# framework is built by one compiler across the suite. `rust-version` in Cargo.toml is the oldest release the
+# sources support. A bump is a pull request that changes `channel`.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

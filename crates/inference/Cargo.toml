@@ -1,0 +1,20 @@
+[package]
+name = "repixel-inference"
+description = "RePixel L2: the adapter between RePixel's enhancement requests and the shared Craft AI client (craft-ai-integrations). Declares the upscale role and reports honestly whether it can run. Not an AI runtime of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-ai-client = { workspace = true }
+craft-ai-core = { workspace = true }
+craft-ai-native = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

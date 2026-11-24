@@ -1,0 +1,19 @@
+RePixel
+Copyright (c) 2026 the RePixel contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+RePixel is an independent project. It is not affiliated with or endorsed by Storytold, ArtCraft or any
+other company named in its documentation.
+
+Third-party material
+
+RePixel is built with the Craft libraries (storytold/craft-libs, storytold/craft-ai-integrations, the
+storytold/egui and storytold/winit forks), each MIT OR Apache-2.0, and other Rust crates under their own
+licences.
+
+This repository bundles no fonts, icons, images or model weights. Release packages will list here every
+font, icon and translation catalog they embed, with its licence file.
+
+AI model weights are downloaded by the user from their publishers and are not distributed with RePixel;
+their licences are listed in docs/model-licensing.md.

@@ -1,0 +1,27 @@
+//! Errors of the L0 contracts. Each names the rule the value broke, so callers can report it as it is.
+
+use thiserror::Error;
+
+/// A value that breaks one of the contracts' rules.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum CoreError {
+    /// A width or height of zero.
+    #[error("an image needs a width and a height of at least one pixel (got {width} x {height})")]
+    EmptyDimensions { width: u32, height: u32 },
+    /// One edge above [`crate::MAX_EDGE`].
+    #[error("an image edge may be at most {max} pixels (got {width} x {height})")]
+    EdgeTooLong { width: u32, height: u32, max: u32 },
+    /// More pixels than [`crate::MAX_PIXELS`].
+    #[error("an image may have at most {max} pixels (got {pixels})")]
+    TooManyPixels { pixels: u64, max: u64 },
+    /// A scale factor that is not finite or not above zero.
+    #[error("a scale factor must be a finite number above zero (got {0})")]
+    InvalidScaleFactor(String),
+    /// A model scale RePixel does not run.
+    #[error("a native model scale must be 1, 2 or 4 (got {0})")]
+    UnsupportedNativeScale(u32),
+    /// A JPEG quality outside 1 to 100.
+    #[error("JPEG quality must be between 1 and 100 (got {0})")]
+    InvalidJpegQuality(u8),
+}

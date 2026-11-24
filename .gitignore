@@ -1,0 +1,23 @@
+*~
+.DS_Store
+/target
+target/
+/dist
+/temp
+/log
+/secrets
+*.log
+__pycache__/
+# Shared checkouts a build may place inside the workspace (CRAFT_FONTS_DIR / CRAFT_I18N_DIR).
+/craft-fonts
+/craft-i18n
+# Downloaded or converted model weights never enter the repository.
+*.pth
+*.onnx
+*.safetensors
+/models/cache
+# Clean-room observation notes stay local (craft-contrib standards/clean-room.md).
+/plan/
+# Agent tool files.
+.claude/
+.cursor/
