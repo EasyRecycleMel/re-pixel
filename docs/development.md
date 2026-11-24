@@ -20,6 +20,13 @@ cargo test -p repixel-engine         # one crate
 
 The first build compiles the Craft framework and takes several minutes; later builds are incremental.
 
+## Settings
+
+Settings live in `config.toml` (craft-settings), next to `windows.toml` (window placement):
+`~/Library/Application Support/repixel/` on macOS, `%APPDATA%\repixel\` on Windows, `~/.config/repixel/` on Linux.
+`REPIXEL_CONFIG_DIR=/some/folder` uses another folder; set and empty (`REPIXEL_CONFIG_DIR=`) keeps settings in
+memory only, which is what to use for experiments and automated runs.
+
 ## Before a change
 
 - Read `AGENTS.md` (shared Craft rules first, then this repository's section).

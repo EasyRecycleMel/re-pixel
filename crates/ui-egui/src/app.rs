@@ -1,28 +1,40 @@
-//! The desktop app: the engine, the framework shell and host around it, and the run entry point.
+//! The desktop app: the engine, the framework shell and host around it, the menus and settings, and the run entry
+//! point.
 
-use crate::commands::AppCommands;
+use crate::commands::{AppCommands, CompareCommands, FileCommands, PanelCommands};
 use crate::dock::{self, DockPanel, Specs};
 use crate::loader::Loader;
+use crate::menus::Menus;
 use crate::panels;
+use crate::settings::{self, Prefs};
 use crate::tr::Tr;
 use crate::viewport::Viewport;
-use craft::behavior::dock::Workspace;
+use craft::behavior::dock::{PanelState, Workspace};
 use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
-use craft::egui::{Context, Ui};
+use craft::egui::{Context, Ui, ViewportCommand};
 use craft::host::{AppInfo, Files, Host, Jobs, PickId, PickRequest, Picked, ThreadJobs, Wake};
-use craft::theme::ModeChoice;
+use craft::menu::{CommandRef, ItemState};
+use craft::settings::{Location, SettingsStore};
 use craft::ui::bars::StatusItem;
-use craft::ui::contract::CommandSet as _;
-use craft::ui::contract::Tracked;
+use craft::ui::canvas::ViewCommands;
+use craft::ui::contract::{Bind, CommandSet as _, Tracked};
+use craft::ui::docking::PanelSpecs as _;
+use craft::ui::patterns::form_dialogs::{AboutDialog, AboutInfo, Credits};
+use craft::ui::patterns::preferences::{PreferencesState, PreferencesWindow, SettingsDocument};
+use craft::ui::runtime::commands::{CommandInput, CommandState, CommandStates};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
-use craft::ui::shell::AppShell;
 use craft::ui::shell::app::{AppSpec, ShellApp};
+use craft::ui::shell::embed::CloseDecision;
+use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
+use repixel_core::{ComparisonMode, ScaleRequest};
 use repixel_engine::{Availability, Command, Engine, EngineError, Outcome, Services};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use web_time::Instant;
 
 /// The app id: the Wayland app id and the name the window placement is stored under.
 pub const APP_ID: &str = "repixel";
@@ -41,18 +53,32 @@ enum Pick {
     Folder,
 }
 
-/// The desktop app's state: the engine, the translator, the host services and the presentation state.
+/// The open Preferences window: the settings model it edits and its own state.
+struct PrefsWindow {
+    document: SettingsDocument<Prefs>,
+    state: PreferencesState,
+}
+
+/// The desktop app's state: the engine, the translator, the host services, settings and the presentation state.
 pub struct RePixelApp {
     engine: Engine,
     tr: Tr,
     env: RootEnv,
+    ctx: Option<Context>,
     host: Option<Arc<Host>>,
     files: Option<(Arc<FileService>, FilePanels)>,
     picks: Vec<(PickId, Pick)>,
+    settings: SettingsStore<Prefs>,
+    prefs_window: Option<PrefsWindow>,
+    about_open: bool,
+    menus: Option<Menus>,
+    command_states: Tracked<CommandStates>,
     pub(crate) loader: Option<Loader>,
     pub(crate) viewport: Viewport,
     /// Where the dock's panels sit; the dock writes people's moves and resizes back.
     pub(crate) workspace: Arc<Workspace<DockPanel>>,
+    /// The layout last written to the settings, to save only when the dock changed it.
+    saved_workspace: Arc<Workspace<DockPanel>>,
     /// The dock's panel descriptions (taken out while the dock shows, so the panels can borrow the app).
     pub(crate) specs: Option<Tracked<Specs>>,
     /// The readout the status bar shows next to the zoom.
@@ -64,31 +90,50 @@ pub struct RePixelApp {
 }
 
 impl RePixelApp {
-    /// An app over `engine` without host services: no dialogs and no background decoding (tests).
+    /// An app over `engine` with settings in memory and no host services: no dialogs, menus or background
+    /// decoding (tests).
     pub fn new(mut engine: Engine, tr: Tr) -> Self {
         let upscale = match engine.execute(Command::ModelsStatus) {
             Ok(Outcome::ModelsStatus { upscale }) => upscale,
             Ok(_) => Availability::Unavailable { reason: String::new() },
             Err(e) => Availability::Unavailable { reason: e.to_string() },
         };
-        RePixelApp {
+        let (settings, _) = SettingsStore::open(Location::Memory);
+        let workspace = dock::workspace();
+        let mut app = RePixelApp {
             engine,
             tr,
-            env: dark_env(),
+            env: RootEnv::default(),
+            ctx: None,
             host: None,
             files: None,
             picks: Vec::new(),
+            settings,
+            prefs_window: None,
+            about_open: false,
+            menus: None,
+            command_states: Tracked::new(CommandStates::new()),
             loader: None,
             viewport: Viewport::new(),
-            workspace: dock::workspace(),
+            saved_workspace: workspace.clone(),
+            workspace,
             specs: Some(Tracked::new(Specs)),
             status_item: StatusItem::DocumentDimensions,
             last_error: None,
             upscale,
-        }
+        };
+        app.apply_settings(true);
+        app
     }
 
-    /// With the framework host installed on `ctx`: native file dialogs and background jobs.
+    /// With `settings` (the stored ones): appearance, the session's starting scale and the dock layout.
+    pub fn with_settings(mut self, settings: SettingsStore<Prefs>) -> Self {
+        self.settings = settings;
+        self.apply_settings(true);
+        self
+    }
+
+    /// With the framework host installed on `ctx`: native file dialogs, background jobs and the menus.
     pub fn with_host(mut self, ctx: &Context) -> Self {
         let wake = {
             let ctx = ctx.clone();
@@ -103,7 +148,27 @@ impl RePixelApp {
         self.loader = Some(Loader::new(jobs, wake));
         self.files = Some((service, panels));
         self.host = Some(host);
+        self.menus = Some(Menus::new(ctx, &self.tr, false));
+        self.ctx = Some(ctx.clone());
         self
+    }
+
+    /// With the menus in the system menu bar where the platform has one (macOS); the in-window bar otherwise.
+    pub fn with_system_menus(mut self, ctx: &Context) -> Self {
+        self.menus = Some(Menus::new(ctx, &self.tr, true));
+        self
+    }
+
+    /// Applies the stored settings. `start` also applies what only a new session takes (the starting scale, the
+    /// dock layout).
+    fn apply_settings(&mut self, start: bool) {
+        let prefs = self.settings.get().clone();
+        self.env.mode = prefs.mode();
+        if start {
+            self.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: prefs.default_scale() } });
+            self.workspace = dock::stored_workspace(&prefs.interface.dock_layout).unwrap_or_else(dock::workspace);
+            self.saved_workspace = self.workspace.clone();
+        }
     }
 
     /// The engine (read only: change it with [`RePixelApp::dispatch`]).
@@ -124,6 +189,11 @@ impl RePixelApp {
     /// Whether AI upscaling can run, as the engine reported at start.
     pub fn upscale(&self) -> &Availability {
         &self.upscale
+    }
+
+    /// The stored settings.
+    pub fn settings(&self) -> &Prefs {
+        self.settings.get()
     }
 
     /// Runs `command` on the engine; the one way the interface changes application state.
@@ -152,6 +222,95 @@ impl RePixelApp {
     /// Why `command` cannot run now, or `None` when it can.
     pub fn unavailable(&self, command: &Command) -> Option<String> {
         self.engine.check(command).err().map(|e: EngineError| e.to_string())
+    }
+
+    /// Runs a window command, from a menu, a key, the command palette or a button.
+    pub fn run_command(&mut self, command: &CommandRef) {
+        if let Some(c) = FileCommands::from_ref(command) {
+            match c {
+                FileCommands::OpenImages => self.pick(false),
+                FileCommands::OpenFolder => self.pick(true),
+                FileCommands::RemoveImage => {
+                    if let Some(id) = self.engine.state().selected {
+                        self.dispatch(Command::ImageRemove { id });
+                    }
+                }
+                FileCommands::Quit => {
+                    if let Some(ctx) = &self.ctx {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+            }
+        } else if let Some(c) = AppCommands::from_ref(command) {
+            match c {
+                AppCommands::Preferences => self.open_preferences(),
+                AppCommands::About => self.about_open = true,
+            }
+        } else if let Some(c) = CompareCommands::from_ref(command) {
+            let mode = match c {
+                CompareCommands::Original => ComparisonMode::Original,
+                CompareCommands::Enhanced => ComparisonMode::Enhanced,
+                CompareCommands::Split => ComparisonMode::Split,
+                CompareCommands::SideBySide => ComparisonMode::SideBySide,
+            };
+            if !mode.needs_result() || self.has_result() {
+                self.dispatch(Command::ViewSetComparison { mode });
+            }
+        } else if let Some(c) = PanelCommands::from_ref(command) {
+            match c {
+                PanelCommands::Enhancement => self.toggle_panel(DockPanel::Enhancement),
+                PanelCommands::ImageInfo => self.toggle_panel(DockPanel::Image),
+                PanelCommands::Queue => self.toggle_panel(DockPanel::Queue),
+                PanelCommands::Reset => self.workspace = dock::workspace(),
+            }
+        } else if let Some(c) = ViewCommands::from_ref(command) {
+            self.viewport.request(c);
+        }
+    }
+
+    /// Whether an enhanced result exists to compare with. None can until a model runs.
+    pub(crate) fn has_result(&self) -> bool {
+        false
+    }
+
+    fn panel_shown(&self, panel: DockPanel) -> bool {
+        let layout = self.workspace.layout();
+        layout.opens_in_flyout(&panel) || layout.panel_state(&panel) != PanelState::Hidden
+    }
+
+    fn toggle_panel(&mut self, panel: DockPanel) {
+        let shown = self.panel_shown(panel);
+        let _ = Arc::make_mut(&mut self.workspace).set_visible(panel, !shown, None, false, |p| Specs.permissions(p));
+    }
+
+    /// Each command's enabled and checked state, for the menus and the command palette.
+    fn command_states(&self) -> Vec<(CommandRef, bool, Option<bool>)> {
+        let state = self.engine.state();
+        let mut states = vec![(FileCommands::RemoveImage.into(), state.selected.is_some(), None)];
+        for (command, mode) in [
+            (CompareCommands::Original, ComparisonMode::Original),
+            (CompareCommands::Enhanced, ComparisonMode::Enhanced),
+            (CompareCommands::Split, ComparisonMode::Split),
+            (CompareCommands::SideBySide, ComparisonMode::SideBySide),
+        ] {
+            let enabled = state.selected.is_some() && (!mode.needs_result() || self.has_result());
+            states.push((command.into(), enabled, Some(state.comparison == mode)));
+        }
+        for (command, panel) in
+            [(PanelCommands::Enhancement, DockPanel::Enhancement), (PanelCommands::ImageInfo, DockPanel::Image), (PanelCommands::Queue, DockPanel::Queue)]
+        {
+            states.push((command.into(), true, Some(self.panel_shown(panel))));
+        }
+        states
+    }
+
+    fn open_preferences(&mut self) {
+        if self.prefs_window.is_some() {
+            return;
+        }
+        if let Some(document) = settings::document(self.settings.get().clone()) {
+            self.prefs_window = Some(PrefsWindow { document, state: PreferencesState::default() });
+        }
     }
 
     /// Whether native file dialogs are available (they need the host).
@@ -214,27 +373,68 @@ impl RePixelApp {
         }
     }
 
-    /// Shows the window's shell and its contents.
+    /// Writes the dock layout into the settings when the dock changed it.
+    fn remember_layout(&mut self) {
+        if Arc::ptr_eq(&self.workspace, &self.saved_workspace) {
+            return;
+        }
+        if let Some(json) = dock::layout_json(&self.workspace) {
+            self.settings.update(|p| p.interface.dock_layout = json);
+        }
+        self.saved_workspace = self.workspace.clone();
+    }
+
+    /// Shows the window's shell and its contents, then the Preferences and About windows when open.
     pub fn show(&mut self, ui: &mut Ui) {
         if let Some(loader) = self.loader.as_mut() {
             loader.update(ui.ctx(), self.engine.state());
         }
         let body_label = self.tr.t("Workspace");
+        let in_window_menu = self.menus.as_ref().is_some_and(|m| m.wants_bar(ui));
         AppShell::new(WindowKey::main())
             .window_title("RePixel")
             .body_label(body_label)
+            .top(Slot::new("menu").size(SlotSize::Content).visible(in_window_menu), |ui, _, app: &mut RePixelApp| {
+                if let Some(menus) = app.menus.as_mut() {
+                    menus.show_bar(ui);
+                }
+            })
             .options_bar(true, |ui, _, app: &mut RePixelApp| panels::options_bar(ui, app))
             .status(true, |ui, _, app: &mut RePixelApp| panels::status(ui, app))
             .body(|ui, _, app: &mut RePixelApp| panels::body(ui, app))
             .show(ui, self);
+        self.remember_layout();
+        self.show_preferences(ui);
+        self.show_about(ui);
     }
-}
 
-/// The root environment: dark by default, as image tools are, so the picture is what stands out.
-fn dark_env() -> RootEnv {
-    let mut env = RootEnv::default();
-    env.mode = ModeChoice::Dark;
-    env
+    fn show_preferences(&mut self, ui: &mut Ui) {
+        let Some(window) = self.prefs_window.as_mut() else { return };
+        let out = PreferencesWindow::new(Bind::bound(&mut window.state)).show(ui, &mut window.document);
+        if out.applied || out.closed.is_some_and(|c| c == craft::ui::patterns::preferences::Closed::Ok) {
+            let saved = window.document.saved().clone();
+            self.settings.set(saved);
+            self.apply_settings(false);
+        }
+        if out.closed.is_some() {
+            self.prefs_window = None;
+        }
+    }
+
+    fn show_about(&mut self, ui: &mut Ui) {
+        if !self.about_open {
+            return;
+        }
+        let info = AboutInfo::new(
+            "RePixel",
+            self.tr.t("Open-source AI image upscaling and restoration, built on the Craft libraries. An independent project."),
+            env!("CARGO_PKG_VERSION"),
+        );
+        let credits = Credits::new(Vec::new(), Vec::new(), 0);
+        if AboutDialog::new(&info, &credits).show(ui).closed.is_some() {
+            self.about_open = false;
+        }
+    }
 }
 
 /// The parent window the dialogs are given: none. `ShellApp::ui` gets no native window, so Open shows as a
@@ -255,20 +455,53 @@ impl HasDisplayHandle for NoParent {
 
 impl ShellApp for RePixelApp {
     fn frame_input(&mut self) -> FrameInput {
-        let input = FrameInput::new(self.env.clone());
+        let states = self.command_states();
+        self.command_states.edit(|all| {
+            for (command, enabled, checked) in &states {
+                let mut state = CommandState::new().enabled(*enabled);
+                if let Some(checked) = checked {
+                    state = state.checked(*checked);
+                }
+                all.set(command.clone(), state);
+            }
+        });
+        let input = FrameInput::new(self.env.clone()).commands(CommandInput::new().states(&self.command_states));
         match &self.host {
             Some(host) => input.host(host.clone()),
             None => input,
         }
     }
 
+    fn logic(&mut self, ctx: &Context) {
+        let states = self.command_states();
+        let modal = self.prefs_window.is_some() || self.about_open;
+        let clicks = match self.menus.as_mut() {
+            Some(menus) => menus.frame(ctx, modal, |command| match states.iter().find(|(c, ..)| c == command) {
+                Some((_, enabled, checked)) => ItemState::default().enabled(*enabled).checked(*checked),
+                None => ItemState::default(),
+            }),
+            None => Vec::new(),
+        };
+        for command in clicks {
+            self.run_command(&command);
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> Option<Instant> {
+        self.settings.tick(now).next_deadline
+    }
+
+    fn close_requested(&mut self) -> CloseDecision {
+        self.remember_layout();
+        if let Err(e) = self.settings.flush() {
+            eprintln!("repixel: settings were not saved: {e}");
+        }
+        CloseDecision::Close
+    }
+
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
-            match AppCommands::from_ref(&fired.command) {
-                Some(AppCommands::OpenImages) => self.pick(false),
-                Some(AppCommands::OpenFolder) => self.pick(true),
-                None => {}
-            }
+            self.run_command(&fired.command);
         }
     }
 
@@ -286,9 +519,18 @@ impl ShellApp for RePixelApp {
 /// opened as drops are: each on its own, folders as folders.
 pub fn run(services: Services, open: Vec<PathBuf>) -> Result<(), String> {
     let tr = Tr::english();
-    let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN));
+    let (settings, report) = SettingsStore::<Prefs>::open(Location::Auto);
+    if report.has_problems() {
+        eprintln!("repixel: the settings file had problems and was partly reset; see the backup next to it");
+    }
+    // Window placement lives beside the settings; in memory when settings are (REPIXEL_CONFIG_DIR set and empty).
+    let placement = match settings.dir() {
+        Some(dir) => Store::at(&dir.join("windows.toml")),
+        None => Store::in_memory(),
+    };
+    let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN)).placement(Arc::new(Mutex::new(placement)));
     craft::ui::shell::app::run(spec, move |ctx: &Context| {
-        let mut app = RePixelApp::new(Engine::new(services), tr).with_host(ctx);
+        let mut app = RePixelApp::new(Engine::new(services), tr).with_settings(settings).with_host(ctx).with_system_menus(ctx);
         if !open.is_empty() {
             app.open_dropped(open);
         }

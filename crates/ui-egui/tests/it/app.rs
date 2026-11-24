@@ -1,10 +1,14 @@
 //! The whole window, headless: the framework's fixture runs `RePixelApp::show` with the runtime installed and
 //! records what is painted. Decoding runs on real background threads, as in the app.
 
+use craft::settings::{Location, SettingsStore};
+use craft::ui::shell::app::ShellApp as _;
 use craft::ui::testing::Fixture;
 use repixel_core::{ComparisonMode, Dimensions, ExportFormat, ExportSpec};
 use repixel_engine::{Command, Engine, Services};
 use repixel_image_io::{DisplayImage, write_export};
+use repixel_ui_egui::commands::{AppCommands, PanelCommands};
+use repixel_ui_egui::settings::Prefs;
 use repixel_ui_egui::{RePixelApp, Tr};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -22,6 +26,11 @@ type Shared = Rc<RefCell<Option<RePixelApp>>>;
 
 /// A fixture showing the app, with the host (dialogs service, job threads) installed on the fixture's context.
 fn window() -> (Fixture, Shared) {
+    window_with(None)
+}
+
+/// As [`window`], over `settings` when given (settings in memory otherwise).
+fn window_with(settings: Option<SettingsStore<Prefs>>) -> (Fixture, Shared) {
     let app: Shared = Rc::new(RefCell::new(None));
     let shown = app.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -31,7 +40,11 @@ fn window() -> (Fixture, Shared) {
     });
     fixture.room(craft::egui::Vec2::new(1440.0, 900.0));
     let ctx = fixture.ctx().clone();
-    *app.borrow_mut() = Some(RePixelApp::new(Engine::new(Services::standard(None)), Tr::english()).with_host(&ctx));
+    let mut built = RePixelApp::new(Engine::new(Services::standard(None)), Tr::english());
+    if let Some(settings) = settings {
+        built = built.with_settings(settings);
+    }
+    *app.borrow_mut() = Some(built.with_host(&ctx));
     (fixture, app)
 }
 
@@ -108,4 +121,80 @@ fn an_undecodable_file_reports_its_error_in_the_viewport() {
     dispatch(&app, Command::FileOpen { paths: vec![cut] });
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("This image could not be shown")));
     assert!(shown.iter().any(|t| t.starts_with("This image could not be shown")), "{shown:?}");
+}
+
+fn run(app: &Shared, command: impl Into<craft::menu::CommandRef>) {
+    if let Some(app) = app.borrow_mut().as_mut() {
+        app.run_command(&command.into());
+    }
+}
+
+/// On Windows and Linux (no system menu bar), the framework's in-window bar shows the menus.
+#[test]
+fn the_in_window_menu_bar_shows_the_menus() {
+    let (mut fixture, _app) = window();
+    fixture.os(craft::host::target::Os::Linux);
+    fixture.settle();
+    let shown = texts(&fixture);
+    for title in ["File", "View", "Window", "Help"] {
+        assert!(shown.iter().any(|t| t == title), "{title} menu: {shown:?}");
+    }
+}
+
+#[test]
+fn preferences_opens_with_its_pages_and_settings() {
+    let (mut fixture, app) = window();
+    run(&app, AppCommands::Preferences);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Appearance"));
+    for text in ["Interface", "Enhancement", "Appearance"] {
+        assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
+    }
+}
+
+#[test]
+fn about_names_the_app_and_its_version() {
+    let (mut fixture, app) = window();
+    run(&app, AppCommands::About);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.contains(env!("CARGO_PKG_VERSION"))));
+    assert!(shown.iter().any(|t| t.contains(env!("CARGO_PKG_VERSION"))), "{shown:?}");
+}
+
+/// Settings and the dock layout survive a restart: a hidden Queue stays hidden, and the stored appearance and starting
+/// scale are read back.
+#[test]
+fn settings_and_the_dock_layout_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _) = SettingsStore::<Prefs>::open(Location::Dir(dir.path().to_path_buf()));
+    store.update(|p| {
+        p.interface.appearance = "light".into();
+        p.enhancement.default_scale = "2".into();
+    });
+    {
+        let (mut fixture, app) = window_with(Some(store));
+        fixture.settle();
+        assert!(texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue shows at first");
+        run(&app, PanelCommands::Queue);
+        fixture.settle();
+        assert!(!texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue is hidden");
+        let _ = app.borrow_mut().as_mut().unwrap().close_requested();
+    }
+    let (store, _) = SettingsStore::<Prefs>::open(Location::Dir(dir.path().to_path_buf()));
+    assert!(!store.get().interface.dock_layout.is_empty(), "the layout was saved");
+    let (mut fixture, app) = window_with(Some(store));
+    fixture.settle();
+    assert!(!texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue is still hidden");
+    let app = app.borrow();
+    let app = app.as_ref().unwrap();
+    assert_eq!(app.settings().interface.appearance, "light");
+    assert_eq!(app.engine().state().scale, repixel_core::ScaleRequest::Factor { factor: 2.0 });
+}
+
+/// On macOS the menus belong in the system menu bar: the window draws no in-window bar.
+#[test]
+fn macos_draws_no_in_window_menu_bar() {
+    let (mut fixture, _app) = window();
+    fixture.os(craft::host::target::Os::Mac);
+    fixture.settle();
+    let shown = texts(&fixture);
+    assert!(!shown.iter().any(|t| t == "Help"), "{shown:?}");
 }

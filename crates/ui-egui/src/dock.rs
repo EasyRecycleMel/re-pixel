@@ -7,7 +7,7 @@
 use crate::app::RePixelApp;
 use crate::panels;
 use craft::behavior::Axis;
-use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelState, Permissions, SplitSize, Workspace};
 use craft::egui::Ui;
 use craft::ui::contract::{BodyCx, SizeLimits};
 use craft::ui::docking::{DockPanels, GroupAt, PanelSpec, PanelSpecs};
@@ -19,8 +19,9 @@ const SIDE_WIDTH: f32 = 300.0;
 /// The height the queue opens at, in points; people can resize it.
 const QUEUE_HEIGHT: f32 = 132.0;
 
-/// The panels of the dock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The panels of the dock. Their names are stored in the saved layout, so renaming one resets layouts to the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum DockPanel {
     /// The image on the canvas. Always docked and open.
     Canvas,
@@ -50,6 +51,25 @@ pub(crate) fn workspace() -> Arc<Workspace<DockPanel>> {
     let center = Node::split(Axis::Y, SplitSize::FixedSecond(QUEUE_HEIGHT), Node::tabs(vec![DockPanel::Canvas], 0), Node::tabs(vec![DockPanel::Queue], 0));
     let root = Node::split(Axis::X, SplitSize::FixedSecond(SIDE_WIDTH), center, Node::dock(DockEdge::End, vec![side]));
     Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+}
+
+/// A layout the dock saved earlier, if it still reads, validates and shows the canvas; otherwise `None`, and the
+/// window opens with the default layout.
+pub(crate) fn stored_workspace(json: &str) -> Option<Arc<Workspace<DockPanel>>> {
+    if json.is_empty() {
+        return None;
+    }
+    let workspace: Workspace<DockPanel> = serde_json::from_str(json).ok()?;
+    workspace.validate().ok()?;
+    if workspace.layout().panel_state(&DockPanel::Canvas) == PanelState::Hidden {
+        return None;
+    }
+    Some(Arc::new(workspace))
+}
+
+/// The layout as the settings store it.
+pub(crate) fn layout_json(workspace: &Workspace<DockPanel>) -> Option<String> {
+    serde_json::to_string(workspace).ok()
 }
 
 /// The panels' descriptions: names, the canvas protected.
@@ -91,5 +111,24 @@ impl DockPanels<DockPanel> for Panels<'_> {
         let app = &mut *self.app;
         let _ = CanvasPanel::new().show(ui, |ui, _| panels::canvas(ui, app));
         Some(rect.height())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_layout_survives_a_save_and_load() {
+        let json = layout_json(&workspace()).unwrap();
+        let back = stored_workspace(&json).unwrap();
+        assert_eq!(layout_json(&back).unwrap(), json);
+    }
+
+    #[test]
+    fn damaged_or_empty_layouts_fall_back_to_the_default() {
+        assert!(stored_workspace("").is_none());
+        assert!(stored_workspace("{not json").is_none());
+        assert!(stored_workspace("{\"version\": 1}").is_none());
     }
 }

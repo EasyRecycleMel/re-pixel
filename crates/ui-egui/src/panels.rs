@@ -5,7 +5,7 @@
 //! writes state itself.
 
 use crate::app::RePixelApp;
-use crate::commands::AppCommands;
+use crate::commands::FileCommands;
 use crate::dock::Panels;
 use craft::behavior::kurbo::Size;
 use craft::behavior::{DisplayOrder, ItemSource, PixelSize, Selection};
@@ -42,7 +42,7 @@ pub(crate) fn options_bar(ui: &mut Ui, app: &mut RePixelApp) {
     let mut open = None;
     let current = app.engine().state().comparison;
     // Modes that show a result need one; until a model can run there is none, and each says why it is off.
-    let has_result = false;
+    let has_result = app.has_result();
     let entries: Vec<Entry<ComparisonMode>> = ComparisonMode::ALL
         .iter()
         .map(|&m| {
@@ -66,10 +66,10 @@ pub(crate) fn options_bar(ui: &mut Ui, app: &mut RePixelApp) {
             });
         })
         .show(ui, |ui, _| {
-            if Button::command(AppCommands::OpenImages).enabled(can_pick).show(ui).clicked() {
+            if Button::command(FileCommands::OpenImages).enabled(can_pick).show(ui).clicked() {
                 open = Some(false);
             }
-            if Button::command(AppCommands::OpenFolder).enabled(can_pick).show(ui).clicked() {
+            if Button::command(FileCommands::OpenFolder).enabled(can_pick).show(ui).clicked() {
                 open = Some(true);
             }
         });
@@ -188,10 +188,10 @@ fn empty_state(ui: &mut Ui, app: &mut RePixelApp) {
         let _ = Text::new(tr.t("Open an image to begin")).role(TypeRole::Title).show(ui);
         let _ = Text::new(tr.t("Drop images or a folder anywhere in this window, or open them.")).shade(Shade::Muted).show(ui);
         ui.add_space(ui.spacing().item_spacing.y * 2.0);
-        if Button::command(AppCommands::OpenImages).enabled(can_pick).show(ui).clicked() {
+        if Button::command(FileCommands::OpenImages).enabled(can_pick).show(ui).clicked() {
             open = Some(false);
         }
-        if Button::command(AppCommands::OpenFolder).enabled(can_pick).show(ui).clicked() {
+        if Button::command(FileCommands::OpenFolder).enabled(can_pick).show(ui).clicked() {
             open = Some(true);
         }
     });

@@ -16,10 +16,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod app;
-mod commands;
+pub mod commands;
 mod dock;
 mod loader;
+mod menus;
 mod panels;
+pub mod settings;
 mod tr;
 mod viewport;
 

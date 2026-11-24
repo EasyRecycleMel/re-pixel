@@ -1100,10 +1100,12 @@ dependencies = [
  "craft-i18n",
  "craft-image-codecs",
  "craft-imaging",
+ "craft-menu",
  "craft-pages",
  "craft-print",
  "craft-quit",
  "craft-review",
+ "craft-settings",
  "craft-table",
  "craft-text",
  "craft-theme",
@@ -1710,6 +1712,24 @@ dependencies = [
  "craft-tracked",
  "craft-ui-macros",
  "craft-xml",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-menu"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=5c5e0d52c387c0a4ae2908a07e476d7584f60362#5c5e0d52c387c0a4ae2908a07e476d7584f60362"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-quit",
+ "craft-theme",
+ "craft-ui",
+ "craft-window",
  "egui",
  "serde",
  "serde_json",
@@ -5924,7 +5944,10 @@ dependencies = [
  "repixel-engine",
  "repixel-image-io",
  "repixel-inference",
+ "serde",
+ "serde_json",
  "tempfile",
+ "web-time",
 ]
 
 [[package]]

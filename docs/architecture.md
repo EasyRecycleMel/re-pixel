@@ -96,7 +96,13 @@ the framework's `shell::app::run` (`ShellApp`), installs the framework host (dia
 builds an `AppShell` in dark mode: an options bar (`Bar`: Open Images and Open Folder; Fit, 100% and the comparison
 mode), a status bar (`Bar` with the framework's zoom and document readout, the queue position, AI availability) and,
 under a drop target, a `DockArea`: the canvas with the queue under it, and the Enhancement and Image Info panels in
-a resizable column at the end edge (`crates/ui-egui/src/dock.rs`). Panels are framework `Section`s and `Field`s. Nothing
+a resizable column at the end edge (`crates/ui-egui/src/dock.rs`). Panels are framework `Section`s and `Field`s.
+
+Menus (`crates/ui-egui/src/menus.rs`) are one craft-menu model laid out per platform: the system menu bar on macOS,
+the framework's in-window bar elsewhere. Every item, button and key runs a registered command
+(`crates/ui-egui/src/commands.rs`) through `RePixelApp::run_command`. Settings (`crates/ui-egui/src/settings.rs`) are
+a craft-settings store edited by the framework's Preferences window (`SettingsDocument`); they hold the appearance,
+the starting scale and the dock layout, and window placement is kept beside them. Nothing
 expensive runs at startup: no model loads and no network request is made. `models.status` reads the shared store
 file once.
 
