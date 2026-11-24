@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "title": "Real-ESRGAN General v3 for Upscale image (built in)",
+  "kind": "model",
+  "apps": [
+    "lightcraft",
+    "photocraft",
+    "repixel"
+  ],
+  "problem": "image.upscale is a well-known capability id in craft-ai-core, but no engine has an upscaling runner and the catalogue has no Upscale image tool, so no Craft app can enlarge a picture with a local model. Requests for it are open in LightCraft (Enhance > Super Resolution, storytold/lightcraft#2438), PhotoCraft (AI upscaling in Image Size and as a neural filter, storytold/photocraft#2942, #6066, #8755) and the independent RePixel upscaler. LightCraft's open PR storytold/lightcraft#3493 already runs realesr-general-x4v3 (SRVGGNetCompact, about 4.9 MB) on LightCraft's own pure-Rust ONNX runners, measured bit-identical to onnxruntime on CPU; it lives in LightCraft's crates, which other apps cannot depend on. A shared built-in route would give every app the same model, consent, install and progress handling.",
+  "sources": [
+    "https://github.com/xinntao/Real-ESRGAN",
+    "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0",
+    "https://arxiv.org/abs/2107.10833"
+  ],
+  "integration": {
+    "provider": "rten",
+    "model": "realesr-general-x4v3",
+    "capability": "image.upscale",
+    "inputs": [
+      "source"
+    ],
+    "output_media_type": "image/png",
+    "route": "native-engine"
+  },
+  "review": {
+    "auth": "none",
+    "billing": "free",
+    "data_destination": "local",
+    "licence_source": "https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE"
+  }
+}

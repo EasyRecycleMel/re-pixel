@@ -41,8 +41,9 @@ RePixel does not copy LightCraft's runtime and does not write a third ONNX inter
 4. **RePixel** then turns on the engine feature of `craft-ai-client`, registers nothing of its own, and builds the
    job, preview and batch workflow on top (`repixel-enhancement`, `repixel-jobs`).
 
-None of this has been proposed upstream yet. Opening issues or PRs in storytold repositories needs the owner's
-approval first; the issues to open are listed in the progress log.
+None of this has been posted upstream yet. Drafts of the issues (the model proposal, oversized results, shared
+tiling) and of a comment on storytold/lightcraft#3493 are in [upstream/](upstream/README.md); posting them is the
+repository owner's decision.
 
 ## Until then
 

@@ -77,8 +77,10 @@ opens no PR for it.
 ### Nothing upstream upscales yet
 
 - craft-ai-integrations reserves the capability id `image.upscale` (`ai-core/src/capability.rs`) and maps
-  ComfyUI's `upscale_models` folders, but no engine has an upscaling runner, the catalogue has no upscale tool,
-  and every built-in runner returns a greyscale mask: there is no RGB image-to-image output path yet.
+  ComfyUI's `upscale_models` folders, but no engine has an upscaling runner and the catalogue has no upscale
+  tool. Every merged built-in runner returns a greyscale mask; the open PR storytold/craft-ai-integrations#211
+  (LaMa) adds the first RGB image result, returned inline, so results over the 32 MiB inline limit still have no
+  path (update of 2026-11-24, after the audit).
 - The engines read only the models their runners hard-code (SAM 2.1, SAM 3, BEN2/ViTMatte, InSPyReNet); none
   loads an arbitrary ONNX graph.
 - `docs/STATUS.md` marks nothing production-ready; real Hugging Face downloads are "not verified".

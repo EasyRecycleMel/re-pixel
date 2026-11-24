@@ -1,0 +1,5 @@
+Thanks for this; the measurements (bit-identical to onnxruntime on CPU, GPU within 3e-6, no seams at 1200 × 900 → 2400 × 1800) are exactly the evidence a shared route needs.
+
+I'm working on RePixel, an independent upscaling app built on the shared Craft libraries (the framework and craft-ai-integrations). It needs the same `realesr-general-x4v3` path, and the agent rules keep apps from depending on another app's crates, so I'd rather not write a second ONNX runner for this model.
+
+Would you and the LightCraft maintainers be open to the runner (the ONNX reader for this operator set, the CPU and wgpu runners, and `upscale_rgb`'s tiling) moving into craft-ai-integrations as an `image.upscale` engine runner once this PR lands, so LightCraft, PhotoCraft and RePixel share one route? I've proposed the catalogue side, oversized results and a shared tiling helper in craft-ai-integrations [links to add after posting]. I'm happy to help with that move in a separate PR that keeps behaviour and tests, but it's your work and your call, and I won't start it without a yes.
