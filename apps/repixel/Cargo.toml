@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 repixel-ui-egui = { workspace = true }
 repixel-engine = { workspace = true }
+repixel-inference = { workspace = true }

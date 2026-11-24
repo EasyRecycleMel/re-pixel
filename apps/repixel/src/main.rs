@@ -7,9 +7,15 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // No image decoder is installed yet (Phase 2 adds the craft-image-codecs probe), so the engine reports
-    // `file.open` unavailable and the window says so.
-    let services = repixel_engine::Services::none();
+    // The shared AI client is optional: without it `models.status` reports why, and images still open.
+    let inference = match repixel_inference::Inference::standard() {
+        Ok(i) => Some(i),
+        Err(e) => {
+            eprintln!("repixel: {e}");
+            None
+        }
+    };
+    let services = repixel_engine::Services::standard(inference);
     match repixel_ui_egui::run(services) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

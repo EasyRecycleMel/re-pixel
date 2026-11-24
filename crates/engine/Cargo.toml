@@ -12,7 +12,11 @@ workspace = true
 
 [dependencies]
 repixel-core = { workspace = true }
+repixel-image-io = { workspace = true }
 repixel-inference = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

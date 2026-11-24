@@ -67,7 +67,7 @@ RePixel is an independent, open-source, pure-Rust desktop application for AI ima
 
 ### Layout
 
-- `crates/core` (L0 data contracts), `crates/inference` (L2, adapter over craft-ai-integrations), `crates/engine` (L4, state and the command registry), `crates/ui-egui` (L5, desktop interface on the Craft framework). Planned crates (`image-io`, `tiling`, `enhancement`, `jobs`, `viewport`, `automation`, `testkit`) are added with the code that needs them; the layer table is `xtask/src/layers.rs` and docs/architecture.md.
+- `crates/core` (L0 data contracts), `crates/image-io` (L1, import/export over craft codecs), `crates/inference` (L2, adapter over craft-ai-integrations), `crates/engine` (L4, state and the command registry), `crates/ui-egui` (L5, desktop interface on the Craft framework). Planned crates (`tiling`, `enhancement`, `jobs`, `automation`, `testkit`) are added with the code that needs them; the layer table is `xtask/src/layers.rs` and docs/architecture.md.
 - `apps/repixel` (desktop), `apps/repixel-cli` (headless), `xtask` (gate).
 - Docs: `docs/` (architecture, dependency inventory and compatibility, model licensing and support, decisions in `docs/decisions/`).
 

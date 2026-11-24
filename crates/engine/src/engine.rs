@@ -1,12 +1,17 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, Outcome};
+use crate::commands::{Availability, Command, Outcome, Skipped};
 use crate::error::EngineError;
 use crate::events::Event;
-use crate::services::Services;
+use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, State};
 use repixel_core::{ComparisonMode, ImageId, ScaleRequest};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The most entries `file.open_folder` looks at, so a huge folder cannot stall the session.
+const MAX_FOLDER_ENTRIES: usize = 10_000;
+
+const NO_DECODER: &str = "this build has no image decoder installed";
 
 /// The application engine. One per session (one desktop window, one CLI invocation, one MCP server).
 pub struct Engine {
@@ -32,10 +37,8 @@ impl Engine {
         if command.info().needs_selection && self.state.selected_image().is_none() {
             return Err(EngineError::NoSelection);
         }
-        if let Command::FileOpen { .. } = command
-            && self.services.probe.is_none()
-        {
-            return Err(EngineError::Unavailable { command: "file.open", reason: "this build has no image decoder installed" });
+        if matches!(command, Command::FileOpen { .. } | Command::FileOpenFolder { .. }) && self.services.probe.is_none() {
+            return Err(EngineError::Unavailable { command: command.id(), reason: NO_DECODER });
         }
         Ok(())
     }
@@ -45,6 +48,8 @@ impl Engine {
         self.check(&command)?;
         match command {
             Command::FileOpen { paths } => self.open(paths),
+            Command::FileOpenFolder { path } => self.open_folder(&path),
+            Command::ImageInspect { id } => self.state.image(id).map(|i| Outcome::Image { image: i.summary() }).ok_or(EngineError::UnknownImage(id)),
             Command::ImageList => Ok(Outcome::Images { images: self.state.images.iter().map(ImageEntry::summary).collect(), selected: self.state.selected }),
             Command::ImageSelect { id } => self.select(id),
             Command::ImageRemove { id } => self.remove(id),
@@ -68,19 +73,51 @@ impl Engine {
     /// Probes every path first and adds them only if all can be opened, so a failed open changes nothing.
     fn open(&mut self, paths: Vec<PathBuf>) -> Result<Outcome, EngineError> {
         let Some(probe) = self.services.probe.as_deref() else {
-            return Err(EngineError::Unavailable { command: "file.open", reason: "this build has no image decoder installed" });
+            return Err(EngineError::Unavailable { command: "file.open", reason: NO_DECODER });
         };
         let mut probed = Vec::with_capacity(paths.len());
         for path in paths {
-            let file = path.file_name().map_or_else(|| "(no file name)".to_owned(), |n| n.to_string_lossy().into_owned());
-            let info = probe.probe(&path).map_err(|e| EngineError::Open { file, reason: e.0 })?;
+            let info = probe.probe(&path).map_err(|e| EngineError::Open { file: file_name(&path), reason: e.0 })?;
             probed.push((path, info));
         }
+        Ok(Outcome::Opened { images: self.add(probed), skipped: Vec::new() })
+    }
+
+    /// Opens the supported images directly inside `folder`, in file-name order, and reports the rest.
+    fn open_folder(&mut self, folder: &Path) -> Result<Outcome, EngineError> {
+        let Some(probe) = self.services.probe.as_deref() else {
+            return Err(EngineError::Unavailable { command: "file.open_folder", reason: NO_DECODER });
+        };
+        let entries = std::fs::read_dir(folder).map_err(|e| EngineError::Open { file: file_name(folder), reason: e.kind().to_string() })?;
+        let mut files: Vec<PathBuf> = entries.filter_map(Result::ok).take(MAX_FOLDER_ENTRIES).map(|e| e.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        let mut probed = Vec::new();
+        let mut skipped = Vec::new();
+        for path in files {
+            match probe.probe(&path) {
+                Ok(info) => probed.push((path, info)),
+                Err(e) => skipped.push(Skipped { name: file_name(&path), reason: e.0 }),
+            }
+        }
+        Ok(Outcome::Opened { images: self.add(probed), skipped })
+    }
+
+    /// Adds probed images to the queue and selects the first when nothing was selected.
+    fn add(&mut self, probed: Vec<(PathBuf, ProbedImage)>) -> Vec<crate::state::ImageSummary> {
         let mut opened = Vec::with_capacity(probed.len());
         for (path, info) in probed {
             let id = ImageId::new(self.next_image);
             self.next_image += 1;
-            let entry = ImageEntry { id, path, dimensions: info.dimensions, format: info.format };
+            let entry = ImageEntry {
+                id,
+                path,
+                dimensions: info.dimensions,
+                format: info.format,
+                file_bytes: info.file_bytes,
+                bits_per_sample: info.bits_per_sample,
+                color_model: info.color_model,
+                has_alpha: info.has_alpha,
+            };
             opened.push(entry.summary());
             self.state.images.push(entry);
         }
@@ -91,7 +128,7 @@ impl Engine {
                 self.events.push(Event::SelectionChanged { selected: self.state.selected });
             }
         }
-        Ok(Outcome::Opened { images: opened })
+        opened
     }
 
     fn select(&mut self, id: ImageId) -> Result<Outcome, EngineError> {
@@ -154,6 +191,11 @@ impl Engine {
     }
 }
 
+/// The file name for reports; never the full path.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "(no file name)".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,7 +213,7 @@ mod tests {
             let w: u32 = w.parse().map_err(|_| ProbeError("bad width".into()))?;
             let h: u32 = h.parse().map_err(|_| ProbeError("bad height".into()))?;
             let dimensions = Dimensions::new(w, h).map_err(|e| ProbeError(e.to_string()))?;
-            Ok(ProbedImage { dimensions, format: "png".into() })
+            Ok(ProbedImage::new(dimensions, "png"))
         }
     }
 
@@ -180,6 +222,41 @@ mod tests {
         e.execute(Command::FileOpen { paths: names.iter().map(|n| PathBuf::from(format!("/photos/{n}"))).collect() }).unwrap();
         e.drain_events();
         e
+    }
+
+    /// Writes a real `w × h` PNG named `<stem>-t.png` into `dir` through the shared encoder.
+    fn real_png(dir: &Path, stem: &str, w: u32, h: u32) -> PathBuf {
+        let pixels = repixel_image_io::DisplayImage::from_rgba(Dimensions::new(w, h).unwrap(), vec![90; (w * h * 4) as usize]).unwrap();
+        let spec = repixel_core::ExportSpec { format: repixel_core::ExportFormat::Png, suffix: "-t".into() };
+        repixel_image_io::write_export(&pixels, &spec, &dir.join(format!("{stem}.png")), dir).unwrap().path
+    }
+
+    #[test]
+    fn a_folder_opens_its_images_in_name_order_and_reports_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        real_png(dir.path(), "b", 3, 2);
+        real_png(dir.path(), "a", 5, 4);
+        std::fs::write(dir.path().join("notes.txt"), "hello").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let mut e = Engine::new(Services::standard(None));
+        let Outcome::Opened { images, skipped } = e.execute(Command::FileOpenFolder { path: dir.path().into() }).unwrap() else { panic!() };
+        assert_eq!(images.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a-t.png", "b-t.png"]);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].name, "notes.txt");
+        assert!(!skipped[0].reason.contains(&*dir.path().to_string_lossy()), "reports carry no paths");
+    }
+
+    #[test]
+    fn inspect_reports_what_the_header_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 7, 3);
+        let mut e = Engine::new(Services::standard(None));
+        let Outcome::Opened { images, .. } = e.execute(Command::FileOpen { paths: vec![path.clone()] }).unwrap() else { panic!() };
+        let Outcome::Image { image } = e.execute(Command::ImageInspect { id: images[0].id }).unwrap() else { panic!() };
+        assert_eq!((image.width, image.height, image.format.as_str()), (7, 3, "png"));
+        assert_eq!(image.file_bytes, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(image.has_alpha, Some(true));
+        assert!(matches!(e.execute(Command::ImageInspect { id: ImageId::new(99) }), Err(EngineError::UnknownImage(_))));
     }
 
     #[test]
@@ -194,7 +271,7 @@ mod tests {
     fn open_adds_and_selects_the_first() {
         let mut e = Engine::new(Services::none().with_probe(NameProbe));
         let out = e.execute(Command::FileOpen { paths: vec!["/p/100x50.png".into(), "/p/20x10.png".into()] }).unwrap();
-        let Outcome::Opened { images } = out else { panic!("{out:?}") };
+        let Outcome::Opened { images, .. } = out else { panic!("{out:?}") };
         assert_eq!(images.len(), 2);
         assert_eq!(images[0].name, "100x50.png");
         assert_eq!(e.state().selected, Some(images[0].id));

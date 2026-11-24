@@ -18,9 +18,16 @@ pub enum Command {
     /// Opens image files and adds them to the queue.
     #[serde(rename = "file.open")]
     FileOpen { paths: Vec<PathBuf> },
+    /// Opens every supported image directly inside a folder (not its subfolders); other files are skipped and
+    /// reported.
+    #[serde(rename = "file.open_folder")]
+    FileOpenFolder { path: PathBuf },
     /// Lists the queue.
     #[serde(rename = "image.list")]
     ImageList,
+    /// Reports one image's details.
+    #[serde(rename = "image.inspect")]
+    ImageInspect { id: ImageId },
     /// Selects an image.
     #[serde(rename = "image.select")]
     ImageSelect { id: ImageId },
@@ -75,7 +82,21 @@ pub const COMMANDS: &[CommandInfo] = &[
         args: Some(r#"{"paths": ["<file>", …]}"#),
         needs_selection: false,
     },
+    CommandInfo {
+        id: "file.open_folder",
+        summary: "Open every supported image in a folder (not its subfolders); other files are skipped and reported",
+        kind: CommandKind::Change,
+        args: Some(r#"{"path": "<folder>"}"#),
+        needs_selection: false,
+    },
     CommandInfo { id: "image.list", summary: "List the images in the queue", kind: CommandKind::Query, args: None, needs_selection: false },
+    CommandInfo {
+        id: "image.inspect",
+        summary: "Report one image's size, format, depth, colour model and file size",
+        kind: CommandKind::Query,
+        args: Some(r#"{"id": <image id>}"#),
+        needs_selection: false,
+    },
     CommandInfo { id: "image.select", summary: "Select an image", kind: CommandKind::Change, args: Some(r#"{"id": <image id>}"#), needs_selection: false },
     CommandInfo {
         id: "image.remove",
@@ -121,7 +142,9 @@ impl Command {
     pub fn id(&self) -> &'static str {
         match self {
             Command::FileOpen { .. } => "file.open",
+            Command::FileOpenFolder { .. } => "file.open_folder",
             Command::ImageList => "image.list",
+            Command::ImageInspect { .. } => "image.inspect",
             Command::ImageSelect { .. } => "image.select",
             Command::ImageRemove { .. } => "image.remove",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
@@ -151,14 +174,25 @@ impl Command {
 pub enum Outcome {
     /// The change was made.
     Done,
-    /// Images were opened, with their new ids.
-    Opened { images: Vec<ImageSummary> },
+    /// Images were opened, with their new ids; `skipped` lists files a folder held that are not supported images.
+    Opened { images: Vec<ImageSummary>, skipped: Vec<Skipped> },
+    /// One image's details.
+    Image { image: ImageSummary },
     /// The queue.
     Images { images: Vec<ImageSummary>, selected: Option<ImageId> },
     /// The output size for the selected image.
     OutputSize { source: Dimensions, target: Dimensions },
     /// Whether AI upscaling can run.
     ModelsStatus { upscale: Availability },
+}
+
+/// A file that was not opened, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Skipped {
+    /// The file name (never the full path).
+    pub name: String,
+    /// Why.
+    pub reason: String,
 }
 
 /// Whether an AI operation can run now.
@@ -180,7 +214,9 @@ mod tests {
     fn one_of_each() -> Vec<Command> {
         vec![
             Command::FileOpen { paths: vec![] },
+            Command::FileOpenFolder { path: PathBuf::from("/photos") },
             Command::ImageList,
+            Command::ImageInspect { id: ImageId::new(1) },
             Command::ImageSelect { id: ImageId::new(1) },
             Command::ImageRemove { id: ImageId::new(1) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },

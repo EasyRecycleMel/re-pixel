@@ -14,12 +14,15 @@ project and **not** an official Storytold or ArtCraft product.
 
 Early development. What works today:
 
-- The desktop window (options bar, enhancement panel, status bar) on the Craft framework.
-- The application engine and its command registry, shared by the desktop app and `repixel-cli`.
+- Opening PNG, JPEG, WebP and TIFF images (Open dialogs, folders, drag and drop), upright and colour-managed for
+  display, with a queue of thumbnails and the image's details.
+- Viewing them with zoom, pan, Fit on Screen and 100%, including images larger than one GPU texture.
+- The application engine and its command registry, shared by the desktop app and `repixel-cli`
+  (`repixel-cli inspect`, `run`, `models status`).
 - Output-size planning that keeps the model's native scale apart from conventional resampling.
 - Reporting whether AI upscaling can run, from the shared Craft AI client.
 
-What does **not** work yet: opening images, the comparison viewport, and AI upscaling itself. No Craft AI engine
+What does **not** work yet: AI upscaling itself, and therefore before/after comparison and export of results. No Craft AI engine
 has an upscaling model yet; RePixel says so instead of pretending. See [ROADMAP.md](ROADMAP.md) and
 [docs/model-integration.md](docs/model-integration.md).
 

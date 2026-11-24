@@ -15,6 +15,14 @@ pub struct ImageEntry {
     pub dimensions: Dimensions,
     /// Its detected format.
     pub format: String,
+    /// The file's size in bytes.
+    pub file_bytes: u64,
+    /// Bits per sample, when known.
+    pub bits_per_sample: Option<u8>,
+    /// The colour model, when known.
+    pub color_model: Option<String>,
+    /// Whether it has alpha, when known.
+    pub has_alpha: Option<bool>,
 }
 
 impl ImageEntry {
@@ -25,7 +33,17 @@ impl ImageEntry {
 
     /// What reports about this image say.
     pub fn summary(&self) -> ImageSummary {
-        ImageSummary { id: self.id, name: self.file_name(), width: self.dimensions.width(), height: self.dimensions.height(), format: self.format.clone() }
+        ImageSummary {
+            id: self.id,
+            name: self.file_name(),
+            width: self.dimensions.width(),
+            height: self.dimensions.height(),
+            format: self.format.clone(),
+            file_bytes: self.file_bytes,
+            bits_per_sample: self.bits_per_sample,
+            color_model: self.color_model.clone(),
+            has_alpha: self.has_alpha,
+        }
     }
 }
 
@@ -42,6 +60,14 @@ pub struct ImageSummary {
     pub height: u32,
     /// Detected format.
     pub format: String,
+    /// File size in bytes.
+    pub file_bytes: u64,
+    /// Bits per sample, when known.
+    pub bits_per_sample: Option<u8>,
+    /// Colour model, when known.
+    pub color_model: Option<String>,
+    /// Whether it has alpha, when known.
+    pub has_alpha: Option<bool>,
 }
 
 /// The engine's state. Read it through [`crate::Engine::state`]; change it only with commands.

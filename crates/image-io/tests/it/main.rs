@@ -1,0 +1,242 @@
+//! Import and export against real files. Every fixture is generated here, through the shared encoder or as
+//! hand-built headers, so no binary fixture is committed.
+
+use craft::cms::Builtin;
+use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
+use proptest::prelude::*;
+use repixel_core::{Dimensions, ExportFormat, ExportSpec, JpegQuality};
+use repixel_image_io::{ColorHandling, DisplayImage, ExportError, ImportError, ImportLimits, SourceFormat, load_display, probe, write_export};
+use std::path::{Path, PathBuf};
+
+fn rgba_image(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Image {
+    let mut data = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&f(x, y));
+        }
+    }
+    Image::from_u8(w, h, ChannelLayout::Rgba, data).unwrap()
+}
+
+fn rgb_image(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Image {
+    let mut data = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&f(x, y));
+        }
+    }
+    Image::from_u8(w, h, ChannelLayout::Rgb, data).unwrap()
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+fn limits() -> ImportLimits {
+    ImportLimits::default()
+}
+
+#[test]
+fn png_with_alpha_round_trips_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = rgba_image(5, 3, |x, y| [x as u8 * 40, y as u8 * 80, 7, if x == 0 { 0 } else { 255 }]);
+    let path = write(dir.path(), "a.png", &encode(&img, Format::Png, &EncodeOptions::default()).unwrap());
+
+    let info = probe(&path, &limits()).unwrap();
+    assert_eq!(info.format, SourceFormat::Png);
+    assert_eq!(info.dimensions, Dimensions::new(5, 3).unwrap());
+    assert_eq!(info.has_alpha, Some(true));
+
+    let shown = load_display(&path, &limits()).unwrap();
+    assert_eq!(shown.rgba, img.data());
+    assert!(shown.has_alpha);
+    assert_eq!(shown.color, ColorHandling::AssumedSrgb);
+}
+
+#[test]
+fn webp_and_tiff_open_at_their_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = rgb_image(9, 4, |x, _| [x as u8 * 20, 0, 0]);
+    for (format, name, expect) in [(Format::WebP, "a.webp", SourceFormat::WebP), (Format::Tiff, "a.tif", SourceFormat::Tiff)] {
+        let path = write(dir.path(), name, &encode(&img, format, &EncodeOptions::default()).unwrap());
+        assert_eq!(probe(&path, &limits()).unwrap().format, expect);
+        assert_eq!(load_display(&path, &limits()).unwrap().dimensions, Dimensions::new(9, 4).unwrap());
+    }
+}
+
+/// An Exif APP1 segment holding only Orientation, little-endian.
+fn exif_orientation_app1(orientation: u16) -> Vec<u8> {
+    let mut tiff = vec![b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0];
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // tag
+    tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    tiff.extend_from_slice(&1u32.to_le_bytes()); // count
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let mut seg = vec![0xFF, 0xE1];
+    seg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    seg.extend_from_slice(&payload);
+    seg
+}
+
+#[test]
+fn exif_orientation_is_applied_to_size_and_pixels() {
+    // Stored 16×8: left half red, right half blue. Orientation 6 means "rotate 90° clockwise to view", so the
+    // upright image is 8×16 with red on top.
+    let img = rgb_image(16, 8, |x, _| if x < 8 { [255, 0, 0] } else { [0, 0, 255] });
+    let jpeg = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let mut oriented = jpeg[..2].to_vec();
+    oriented.extend(exif_orientation_app1(6));
+    oriented.extend_from_slice(&jpeg[2..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "rotated.jpg", &oriented);
+
+    assert_eq!(probe(&path, &limits()).unwrap().dimensions, Dimensions::new(8, 16).unwrap());
+    let shown = load_display(&path, &limits()).unwrap();
+    assert_eq!(shown.dimensions, Dimensions::new(8, 16).unwrap());
+    let px = |x: usize, y: usize| &shown.rgba[(y * 8 + x) * 4..(y * 8 + x) * 4 + 3];
+    assert!(px(4, 2)[0] > 200 && px(4, 2)[2] < 60, "top is red: {:?}", px(4, 2));
+    assert!(px(4, 13)[2] > 200 && px(4, 13)[0] < 60, "bottom is blue: {:?}", px(4, 13));
+}
+
+#[test]
+fn an_embedded_wide_gamut_profile_is_converted_for_display() {
+    let img = rgb_image(2, 2, |_, _| [200, 100, 50]).with_icc(Some(Builtin::DisplayP3.profile().to_bytes().as_ref().clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "p3.png", &encode(&img, Format::Png, &EncodeOptions::default()).unwrap());
+    let shown = load_display(&path, &limits()).unwrap();
+    assert_eq!(shown.color, ColorHandling::Converted);
+    assert_ne!(&shown.rgba[..3], &[200, 100, 50]);
+}
+
+/// A PNG made of the signature and an IHDR chunk only, claiming `w × h`.
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    let mut chunk = b"IHDR".to_vec();
+    chunk.extend_from_slice(&w.to_be_bytes());
+    chunk.extend_from_slice(&h.to_be_bytes());
+    chunk.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(&chunk);
+    png.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    png
+}
+
+#[test]
+fn oversized_images_are_refused_from_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "huge.png", &png_header(60_000, 60_000));
+    // 60 000² = 3.6 Gpx: refused from the 33-byte header, before any pixel buffer exists.
+    assert!(probe(&path, &limits()).is_err_and(|e| e.is_too_large()));
+    assert!(load_display(&path, &limits()).is_err_and(|e| e.is_too_large()));
+    // A real image within the codec's limits but beyond RePixel's own: RePixel's check refuses it.
+    let img = rgb_image(20, 20, |_, _| [1, 2, 3]);
+    let path = write(dir.path(), "big.png", &encode(&img, Format::Png, &EncodeOptions::default()).unwrap());
+    let tight = ImportLimits { max_pixels: 100, ..ImportLimits::default() };
+    assert!(matches!(probe(&path, &tight), Err(ImportError::TooLarge { width: 20, .. })));
+    assert!(matches!(load_display(&path, &tight), Err(ImportError::TooLarge { .. })));
+}
+
+#[test]
+fn files_over_the_byte_limit_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = rgb_image(4, 4, |_, _| [1, 2, 3]);
+    let path = write(dir.path(), "a.png", &encode(&img, Format::Png, &EncodeOptions::default()).unwrap());
+    let tight = ImportLimits { max_file_bytes: 10, ..ImportLimits::default() };
+    assert!(matches!(probe(&path, &tight), Err(ImportError::FileTooLarge { .. })));
+}
+
+#[test]
+fn unvalidated_formats_are_refused_by_name_and_junk_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = rgb_image(4, 4, |_, _| [1, 2, 3]);
+    let bmp = write(dir.path(), "a.bmp", &encode(&img, Format::Bmp, &EncodeOptions::default()).unwrap());
+    assert!(matches!(probe(&bmp, &limits()), Err(ImportError::UnsupportedFormat(_))));
+    let junk = write(dir.path(), "a.png", b"definitely not an image");
+    assert!(matches!(probe(&junk, &limits()), Err(ImportError::UnknownFormat)));
+    assert!(matches!(probe(dir.path(), &limits()), Err(ImportError::Read(_))), "a folder is not a file");
+}
+
+#[test]
+fn truncated_files_fail_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = rgb_image(64, 64, |x, y| [x as u8, y as u8, 0]);
+    let png = encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let path = write(dir.path(), "cut.png", &png[..png.len() / 2]);
+    assert!(load_display(&path, &limits()).is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// Hostile-input sweep: any bytes after a valid header are an error or an image, never a panic.
+    #[test]
+    fn hostile_bytes_never_panic(tail in prop::collection::vec(any::<u8>(), 0..512), w in 1u32..64, h in 1u32..64) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = png_header(w, h);
+        bytes.extend_from_slice(&tail);
+        let path = write(dir.path(), "x.png", &bytes);
+        let _ = probe(&path, &limits());
+        let _ = load_display(&path, &limits());
+    }
+}
+
+fn display(w: u32, h: u32, alpha: u8) -> DisplayImage {
+    DisplayImage::from_rgba(Dimensions::new(w, h).unwrap(), [120, 60, 30, alpha].repeat((w * h) as usize)).unwrap()
+}
+
+#[test]
+fn exports_never_replace_anything_and_number_upward() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = write(dir.path(), "beach.png", b"original bytes");
+    let spec = ExportSpec::default();
+    let first = write_export(&display(4, 2, 255), &spec, &source, dir.path()).unwrap();
+    let second = write_export(&display(4, 2, 255), &spec, &source, dir.path()).unwrap();
+    assert_eq!(first.path.file_name().unwrap(), "beach-repixel.png");
+    assert_eq!(second.path.file_name().unwrap(), "beach-repixel-2.png");
+    assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
+    let back = load_display(&first.path, &limits()).unwrap();
+    assert_eq!(back.dimensions, Dimensions::new(4, 2).unwrap());
+}
+
+#[test]
+fn an_export_cannot_land_on_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    // The source is already named like the first candidate an empty suffix gives.
+    let source = write(dir.path(), "beach-repixel.png", b"original bytes");
+    let spec = ExportSpec { format: ExportFormat::Png, suffix: String::new() };
+    let out = write_export(&display(2, 2, 255), &spec, &source, dir.path()).unwrap();
+    assert_ne!(out.path, source);
+    assert_eq!(std::fs::read(&source).unwrap(), b"original bytes");
+}
+
+#[test]
+fn jpeg_exports_report_dropped_alpha() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("a.png");
+    let spec = ExportSpec { format: ExportFormat::Jpeg { quality: JpegQuality::DEFAULT }, suffix: "-x".into() };
+    let out = write_export(&display(8, 8, 128), &spec, &source, dir.path()).unwrap();
+    assert!(!out.warnings.is_empty(), "alpha cannot be kept in a JPEG");
+    assert_eq!(probe(&out.path, &limits()).unwrap().format, SourceFormat::Jpeg);
+}
+
+#[test]
+fn exports_into_a_missing_folder_fail_before_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = write_export(&display(1, 1, 255), &ExportSpec::default(), &dir.path().join("a.png"), &dir.path().join("nope"));
+    assert!(matches!(r, Err(ExportError::NotAFolder)));
+}

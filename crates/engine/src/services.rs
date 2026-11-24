@@ -12,6 +12,21 @@ pub struct ProbedImage {
     pub dimensions: Dimensions,
     /// The detected format, lower case (`"png"`, `"jpeg"`), from the file's signature, not its extension.
     pub format: String,
+    /// The file's size in bytes.
+    pub file_bytes: u64,
+    /// Bits per sample, when the header says.
+    pub bits_per_sample: Option<u8>,
+    /// The colour model (`"RGB"`, `"Gray"`, `"CMYK"` …), when the header says.
+    pub color_model: Option<String>,
+    /// Whether the image has an alpha channel, when the header says.
+    pub has_alpha: Option<bool>,
+}
+
+impl ProbedImage {
+    /// An image of `dimensions` in `format`, with nothing else known.
+    pub fn new(dimensions: Dimensions, format: impl Into<String>) -> Self {
+        ProbedImage { dimensions, format: format.into(), file_bytes: 0, bits_per_sample: None, color_model: None, has_alpha: None }
+    }
 }
 
 /// Why an image could not be probed.
@@ -23,6 +38,28 @@ pub struct ProbeError(pub String);
 pub trait ImageProbe: Send + Sync {
     /// Identifies the file at `path` by its signature and reads its size. Must not panic on malformed files.
     fn probe(&self, path: &Path) -> Result<ProbedImage, ProbeError>;
+}
+
+/// The image probe over the shared Craft codecs (`repixel-image-io`): signature detection, header-only size
+/// with EXIF orientation applied, and the import limits.
+#[derive(Debug, Clone, Default)]
+pub struct CodecProbe {
+    /// The import limits.
+    pub limits: repixel_image_io::ImportLimits,
+}
+
+impl ImageProbe for CodecProbe {
+    fn probe(&self, path: &Path) -> Result<ProbedImage, ProbeError> {
+        let info = repixel_image_io::probe(path, &self.limits).map_err(|e| ProbeError(e.to_string()))?;
+        Ok(ProbedImage {
+            dimensions: info.dimensions,
+            format: info.format.name().to_owned(),
+            file_bytes: info.file_bytes,
+            bits_per_sample: info.bits_per_sample,
+            color_model: info.color_model.map(str::to_owned),
+            has_alpha: info.has_alpha,
+        })
+    }
 }
 
 /// The services installed in an engine. Each is optional: a command whose service is missing reports
@@ -39,6 +76,12 @@ impl Services {
     /// No services: the commands that only change settings work, the rest report themselves unavailable.
     pub fn none() -> Self {
         Services::default()
+    }
+
+    /// The services this build has: the shared codecs for images, and the shared AI client when it could be set
+    /// up (its absence is reported by `models.status`, not an error).
+    pub fn standard(inference: Option<repixel_inference::Inference>) -> Self {
+        Services { probe: Some(Box::new(CodecProbe::default())), inference }
     }
 
     /// With the shared AI client.

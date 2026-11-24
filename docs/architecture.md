@@ -12,13 +12,13 @@ workspace crate missing from the table in `xtask/src/layers.rs` fails the check.
 | Layer | Crate | Holds | Status |
 |---|---|---|---|
 | L0 | `repixel-core` | Ids, validated `Dimensions`, `ScaleRequest`/`ScalePlan` (native AI scale vs. conventional resampling), comparison modes, export settings, job states | built |
-| L1 | `repixel-image-io` | Import/export over craft-image-codecs, craft-sniff, craft-metadata, craft-cms; the engine's `ImageProbe` | Phase 2 |
+| L1 | `repixel-image-io` | Import/export over craft-image-codecs, craft-cms and craft-atomic: bounded reads, header probes, upright decode, sRGB display buffers, thumbnails, never-overwrite exports | built |
 | L2 | `repixel-inference` | The `AiClient` holder and RePixel's `upscale-image` role (`image.upscale`) | built (status only) |
 | L2 | `repixel-tiling` | Tile plans, overlap, reconstruction — only if no shared implementation lands first | Phase 4 |
 | L3 | `repixel-enhancement`, `repixel-jobs` | Pipelines, presets, previews; batch queue over the AI layer's jobs | Phase 3–4 |
 | L4 | `repixel-engine` | Authoritative state, the command registry, events, services | built |
-| L5 | `repixel-ui-egui` | The desktop interface on the Craft framework | built (shell) |
-| L5 | `repixel-viewport`, `repixel-automation` | Comparison viewport; MCP over craft-mcp-server | Phase 2 / 6 |
+| L5 | `repixel-ui-egui` | The desktop interface on the Craft framework: shell, viewport (framework canvas), queue, dialogs, drops, background decoding | built |
+| L5 | `repixel-automation` | MCP over craft-mcp-server | Phase 6 |
 | — | `repixel`, `repixel-cli`, `xtask` | Executables and the gate | built |
 
 Crates are added with the code that needs them, never as empty placeholders.
@@ -37,7 +37,8 @@ graph TD
 ## State ownership and commands
 
 The `Engine` owns the session: the image queue, the selection, the requested output size and the comparison
-mode. Every operation is a `Command` (`file.open`, `image.select`, `enhance.set_scale`, `models.status`, …). Its
+mode. Every operation is a `Command` (`file.open`, `file.open_folder`, `image.select`, `image.inspect`,
+`enhance.set_scale`, `models.status`, …). Its
 JSON form is `{"command": "<id>", "args": {…}}`, and `COMMANDS` describes each one: id, summary, query or change,
 argument shape, whether it needs a selection.
 
@@ -46,8 +47,12 @@ argument shape, whether it needs a selection.
 - MCP (Phase 6) will expose the same registry.
 
 A command that fails leaves the state unchanged and emits no event. A command whose service is missing
-(`file.open` without an image decoder) reports `Unavailable` with a reason, which the UI shows as a disabled
-control and the CLI as exit code 1. Only implemented commands are registered; a test checks that the registry
+(`file.open` in an engine built without the codec probe) reports `Unavailable` with a reason, which the UI shows
+as a disabled control and the CLI as exit code 1. `file.open` is all-or-nothing for the files it is given;
+`file.open_folder` opens what it can and reports the rest as `skipped`.
+
+Pixels are not engine state. The engine keeps each image's header facts; the desktop interface decodes for
+display on background jobs and keeps the selected image's pixels and every image's thumbnail. Only implemented commands are registered; a test checks that the registry
 and the `Command` enum match one to one.
 
 Reports never carry file paths, only file names, so automation output and logs do not leak where the user keeps
@@ -74,11 +79,22 @@ reason when it does not. When an upscaling runner exists in the shared engines, 
 client (`ProviderFactory::register_engines`), plans and starts jobs through the client, and reads progress and
 cancellation from it. RePixel adds no downloader, model registry or provider abstraction of its own.
 
+## Viewing flow (built)
+
+1. `file.open` / `file.open_folder` (Open dialogs, drops, the CLI) probe headers through `CodecProbe`: format from
+   the signature, upright size, depth, colour model; limits refused before any pixel is allocated.
+2. The interface's loader decodes the selected image at full size (visible priority) and every other image once
+   for its 256-px thumbnail (background priority), on the host's job queue. Superseded full decodes are cancelled.
+3. The decoded image is 8-bit sRGB RGBA: orientation applied by the codec, embedded RGB or grey profiles
+   converted by craft-cms (CMYK profiles reported as not applied).
+4. The viewport hands it to the framework canvas through a `RasterSource`; the canvas fits it on first show.
+
 ## Desktop startup
 
 `apps/repixel` builds the engine's services and calls `repixel_ui_egui::run`, which opens the root window through
-the framework's `shell::app::run` (`ShellApp`). The window is an `AppShell`: options bar (open, comparison mode),
-the viewport body (empty state for now), the enhancement panel at the end edge, and a status bar. Nothing
+the framework's `shell::app::run` (`ShellApp`), installs the framework host (dialog service, job threads) and
+builds an `AppShell`: options bar (Open Images, Open Folder, Fit, 100%, comparison mode), the viewport body under a
+drop target, the queue at the bottom, the image and enhancement panel at the end edge, and a status bar. Nothing
 expensive runs at startup: no model loads and no network request is made. `models.status` reads the shared store
 file once.
 

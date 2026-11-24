@@ -30,11 +30,31 @@ fn a_session_runs_commands_in_order() {
 
 #[test]
 fn a_refused_command_fails_the_process() {
-    // No decoder in this build: file.open must fail, never report success.
-    let (code, out, err) = cli(&["--json", "run", r#"{"command":"file.open","args":{"paths":["photo.jpg"]}}"#]);
+    // A missing file: file.open must fail, never report success, and name only the file.
+    let (code, out, err) = cli(&["--json", "run", r#"{"command":"file.open","args":{"paths":["/no/such/dir/photo.jpg"]}}"#]);
     assert_eq!(code, 1);
-    assert!(err.contains("file.open is not available"), "{err}");
+    assert!(err.contains("photo.jpg could not be opened"), "{err}");
+    assert!(!err.contains("/no/such/dir"), "{err}");
     assert!(out.contains(r#""result":"error""#), "{out}");
+}
+
+/// A real `w × h` PNG written through the shared encoder.
+fn real_png(dir: &std::path::Path, w: u32, h: u32) -> std::path::PathBuf {
+    let pixels = repixel_image_io::DisplayImage::from_rgba(repixel_core::Dimensions::new(w, h).unwrap(), vec![200; (w * h * 4) as usize]).unwrap();
+    let spec = repixel_core::ExportSpec { format: repixel_core::ExportFormat::Png, suffix: "-t".into() };
+    repixel_image_io::write_export(&pixels, &spec, &dir.join("photo.png"), dir).unwrap().path
+}
+
+#[test]
+fn inspect_reads_real_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 12, 5);
+    let (code, out, err) = cli(&["--json", "inspect", path.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["images"][0]["width"], 12);
+    assert_eq!(v["images"][0]["format"], "png");
+    assert!(!out.contains(&*dir.path().to_string_lossy()), "no paths in reports");
 }
 
 #[test]

@@ -38,6 +38,11 @@ enum Cmd {
         #[command(subcommand)]
         command: ModelsCmd,
     },
+    /// Open image files and report what their headers say (size, format, depth, colour model, file size).
+    Inspect {
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+    },
     /// Run engine commands, given in their JSON form, in order in one session.
     Run {
         /// Commands such as '{"command":"enhance.set_scale","args":{"request":{"kind":"factor","factor":2}}}'.
@@ -68,20 +73,20 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
+        Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
     };
     run_all(&mut engine, commands, cli.json)
 }
 
-/// The services this build has: the shared AI client. No image decoder yet, so `file.open` reports itself
-/// unavailable (the same as the desktop app).
+/// The services this build has: the shared codecs and the shared AI client, as the desktop app has them.
 fn services(ai_store: Option<&std::path::Path>) -> Result<Services, String> {
     let inference = match ai_store {
         Some(path) => Inference::with_store(path),
         None => Inference::standard(),
     }
     .map_err(|e| e.to_string())?;
-    Ok(Services::none().with_inference(inference))
+    Ok(Services::standard(Some(inference)))
 }
 
 /// Runs each command in order and stops at the first that fails.
@@ -125,11 +130,30 @@ fn print_commands(json: bool) {
     }
 }
 
+/// One line about an image: id, name, size, format, depth, colour model, alpha, file size.
+fn describe(i: &repixel_engine::ImageSummary) -> String {
+    let mut parts = vec![format!("{} {} {}x{} {}", i.id, i.name, i.width, i.height, i.format)];
+    if let Some(bits) = i.bits_per_sample {
+        parts.push(format!("{bits}-bit"));
+    }
+    if let Some(model) = &i.color_model {
+        parts.push(model.clone());
+    }
+    if i.has_alpha == Some(true) {
+        parts.push("alpha".to_owned());
+    }
+    parts.push(format!("{} bytes", i.file_bytes));
+    parts.join(" ")
+}
+
 fn text(outcome: &repixel_engine::Outcome) -> String {
     use repixel_engine::{Availability, Outcome};
     match outcome {
         Outcome::Done => "ok".to_owned(),
-        Outcome::Opened { images } => images.iter().map(|i| format!("opened {} {} ({}x{})", i.id, i.name, i.width, i.height)).collect::<Vec<_>>().join("\n"),
+        Outcome::Opened { images, skipped } => {
+            images.iter().map(describe).chain(skipped.iter().map(|s| format!("skipped {}: {}", s.name, s.reason))).collect::<Vec<_>>().join("\n")
+        }
+        Outcome::Image { image } => describe(image),
         Outcome::Images { images, selected } => {
             if images.is_empty() {
                 return "no images".to_owned();

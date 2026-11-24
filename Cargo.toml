@@ -27,6 +27,7 @@ craft-ai-egui = { git = "https://github.com/storytold/craft-ai-integrations", re
 
 # internal
 repixel-core = { path = "crates/core" }
+repixel-image-io = { path = "crates/image-io" }
 repixel-engine = { path = "crates/engine" }
 repixel-inference = { path = "crates/inference" }
 repixel-ui-egui = { path = "crates/ui-egui" }

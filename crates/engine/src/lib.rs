@@ -20,9 +20,9 @@ pub mod events;
 pub mod services;
 pub mod state;
 
-pub use commands::{Availability, COMMANDS, Command, CommandInfo, CommandKind, Outcome};
+pub use commands::{Availability, COMMANDS, Command, CommandInfo, CommandKind, Outcome, Skipped};
 pub use engine::Engine;
 pub use error::EngineError;
 pub use events::Event;
-pub use services::{ImageProbe, ProbeError, ProbedImage, Services};
+pub use services::{CodecProbe, ImageProbe, ProbeError, ProbedImage, Services};
 pub use state::{ImageEntry, ImageSummary, State};
