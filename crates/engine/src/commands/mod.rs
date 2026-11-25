@@ -4,7 +4,7 @@
 //! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
 //! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ExportSpec, ImageId, JobId, ScaleRequest};
+use repixel_core::{ComparisonMode, Dimensions, ExportSpec, ImageId, JobId, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -37,6 +37,13 @@ pub enum Command {
     /// Sets the output size asked for.
     #[serde(rename = "enhance.set_scale")]
     EnhanceSetScale { request: ScaleRequest },
+    /// Sets what is treated as each picture's real detail: measured (auto), the picture as it is (full), or a
+    /// shrink by 2 to 4 for a picture that was enlarged before.
+    #[serde(rename = "enhance.set_detail")]
+    EnhanceSetDetail { detail: SourceDetail },
+    /// Chooses the model enhancements use.
+    #[serde(rename = "enhance.set_model")]
+    EnhanceSetModel { model: UpscaleModel },
     /// Reports the output size the current request gives the selected image.
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
@@ -170,6 +177,20 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "enhance.set_detail",
+        summary: "Set what counts as a picture's real detail: measured, as it is, or shrunk 2-4x for a picture enlarged before",
+        kind: CommandKind::Change,
+        args: Some(r#"{"detail": {"mode": "auto"} | {"mode": "full"} | {"mode": "shrink", "factor": 2}}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.set_model",
+        summary: "Choose the model: general (small, fast, for slightly soft photos) or web_photo (recompressed web photos)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"model": "general" | "web_photo"}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "enhance.output_size",
         summary: "Report the output size the current request gives the selected image",
         kind: CommandKind::Query,
@@ -236,6 +257,8 @@ impl Command {
             Command::ImageSelect { .. } => "image.select",
             Command::ImageRemove { .. } => "image.remove",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
+            Command::EnhanceSetDetail { .. } => "enhance.set_detail",
+            Command::EnhanceSetModel { .. } => "enhance.set_model",
             Command::EnhanceOutputSize => "enhance.output_size",
             Command::EnhanceRun { .. } => "enhance.run",
             Command::EnhanceRunAll { .. } => "enhance.run_all",
@@ -285,14 +308,14 @@ pub enum Outcome {
     Images { images: Vec<ImageSummary>, selected: Option<ImageId> },
     /// The output size for the selected image.
     OutputSize { source: Dimensions, target: Dimensions },
-    /// Whether AI upscaling can run.
-    ModelsStatus { upscale: Availability },
+    /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model.
+    ModelsStatus { upscale: Availability, web_photo: Availability },
     /// A background job was queued.
     Started { job: JobEntry },
     /// The session's jobs.
     Jobs { jobs: Vec<JobEntry> },
-    /// A model was installed; `bound` says whether upscaling now uses it.
-    Installed { model: String, bound: bool },
+    /// A model was installed (`which` of RePixel's models); `bound` says whether its tool now uses it.
+    Installed { which: UpscaleModel, model: String, bound: bool },
 }
 
 /// A file that was not opened, and why.
@@ -334,6 +357,8 @@ mod tests {
             Command::ImageSelect { id: ImageId::new(1) },
             Command::ImageRemove { id: ImageId::new(1) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
+            Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },
+            Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },
             Command::EnhanceOutputSize,
             Command::EnhanceRun { id: None, save: None },
             Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },

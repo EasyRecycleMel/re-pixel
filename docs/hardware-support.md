@@ -61,3 +61,19 @@ What the numbers say:
 - Candle's Metal convolution reaches about 0.1 TFLOPS on this network's 64-channel layers; with Accelerate, the
   processor is about twice as fast as Candle's GPU path. Half precision did not help Candle. A tile's PNG round trip
   costs about 40 ms, so raw tiles are not worth it.
+
+## The web-photo model (2026-11-25, Apple M4, `4xNomosWebPhoto_RealPLKSR`, float32)
+
+The graphics card through Burn only; there is no processor route. `repixel-cli upscale --model web-photo`, dev
+build:
+
+| Picture | Time |
+|---|---|
+| 624×624 → 2496×2496, as is, first picture of a run | 23–25 s |
+| the same, each further picture of that size | about 6.5 s (about 17 µs per source pixel) |
+| 624×624 → 2496×2496, Auto real detail (shrunk ¼, two passes) | 23 s, first of a run |
+| 1248×1248 → 4992×4992, as is (four blended tiles), with PNG export | 56 s, first of a run |
+
+The network does about six times the arithmetic of the General model per pixel (28 blocks of 64 features with a
+17×17 kernel, against 32 small layers), and runs about eight times slower. The first picture of each size spends
+most of its time choosing kernels (autotune, about 17 s here), as the General model does, but longer.

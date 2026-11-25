@@ -15,10 +15,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod net;
+mod plksr;
 mod runner;
 
 pub use net::NetError;
-pub use runner::{LoadedBurn, MAX_INPUT_PIXELS, SrvggBurnRunner, graphics_card_answers};
+pub use runner::{Kind, LoadedBurn, MAX_INPUT_PIXELS, PlksrBurnRunner, SrvggBurnRunner, graphics_card_answers};
 
 use std::sync::Arc;
 
@@ -28,8 +29,24 @@ pub const ENGINE: &str = "burn";
 pub const MODEL_ID: &str = "realesr-general-x4v3";
 /// The model's name for people.
 pub const MODEL_LABEL: &str = "Real-ESRGAN General v3 (4\u{d7})";
+/// The web-photo model's id: Philip Hofmann's 4xNomosWebPhoto_RealPLKSR (CC-BY-4.0).
+pub const WEB_PHOTO_MODEL_ID: &str = "4xnomoswebphoto-realplksr";
+/// The web-photo model's name for people.
+pub const WEB_PHOTO_LABEL: &str = "4xNomosWebPhoto RealPLKSR (4\u{d7}), by Philip Hofmann";
+/// The largest tile the web-photo model takes, in pixels: its activations are about four times the first model's
+/// per pixel, and a picture that fits runs whole (no blended seams).
+pub const WEB_PHOTO_MAX_PIXELS: u64 = 768 * 768;
+/// The overlap its blended tiles fade across, in source pixels.
+pub const WEB_PHOTO_OVERLAP: u32 = 32;
 
 /// The runners this crate offers, for an `EngineRegistry`.
 pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {
-    SrvggBurnRunner::new().map(|r| vec![Arc::new(r) as Arc<dyn craft_ai_engine::ModelRunner>]).unwrap_or_default()
+    let mut runners: Vec<Arc<dyn craft_ai_engine::ModelRunner>> = Vec::new();
+    if let Ok(r) = SrvggBurnRunner::new() {
+        runners.push(Arc::new(r));
+    }
+    if let Ok(r) = PlksrBurnRunner::new() {
+        runners.push(Arc::new(r));
+    }
+    runners
 }

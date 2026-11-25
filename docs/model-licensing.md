@@ -12,6 +12,11 @@ AI client and kept in the shared models folder.
 test the runner. Until the weights decision below is made, RePixel does not offer it for download, does not ship
 it, and a release must not present it as a supported model.
 
+**Web photo (added 2026-11-25):** `4xNomosWebPhoto_RealPLKSR` by Philip Hofmann is the second model, for photos
+that were shrunk and recompressed for the web. Its weights are CC-BY-4.0, which is on the Craft allowlist: the
+credit to its author is in `NOTICE`, `ATTRIBUTION.md` and the model's name wherever RePixel shows it. It is used for
+development like the first model until its training data terms are reviewed.
+
 ## How each row was checked
 
 - *Code licence*: the SPDX id GitHub reports for the repository (`gh api repos/<owner>/<repo>`), and the
@@ -26,6 +31,8 @@ it, and a release must not present it as a supported model.
 | Model | Repository | Code licence (verified) | Weights licence | Craft allowlist | Decision |
 |---|---|---|---|---|---|
 | Real-ESRGAN (`RealESRGAN_x4plus`, `RealESRGAN_x2plus`, `RealESRGAN_x4plus_anime_6B`, `realesr-general-x4v3`) | [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | BSD-3-Clause | Not stated separately; released as `.pth` assets on the repository's GitHub releases (v0.1.0 to v0.2.5.0). Trained on DF2K and OST, which are published for research. | BSD-3-Clause is allowed | `realesr-general-x4v3`: **development only**, release decision pending (SRVGGNetCompact, release v0.2.5.0, 4 885 111 bytes, SHA-256 `8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292`). The other three: candidates after it. |
+| 4xNomosWebPhoto_RealPLKSR (RealPLKSR) | [Phips/4xNomosWebPhoto_RealPLKSR](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) | No code used: RePixel's own network ([ATTRIBUTION.md](../ATTRIBUTION.md)) | **CC-BY-4.0** (model card), by Philip Hofmann. Trained by him on his Nomos-v2 dataset with degradations for downscaling, JPEG and WebP compression, realistic noise and lens blur; the dataset's image sources are not reviewed here | CC-BY-4.0 is allowed, with credit | **Development only**, release decision pending on the training data (safetensors, revision `49d5da19`, 29 590 440 bytes, SHA-256 `9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2`) |
+| RealPLKSR pretrained checkpoint (darktable's export) | [darktable-org/upscale-realplksr-onnx](https://huggingface.co/darktable-org/upscale-realplksr-onnx) | MIT for the model files (the darktable tooling is GPL-3.0+ and was not read) | MIT | Allowed | **Tests only**: a second, independent conversion to check RePixel's RealPLKSR network against |
 | SwinIR | [JingyunLiang/SwinIR](https://github.com/JingyunLiang/SwinIR) | Apache-2.0 | Not checked | Apache-2.0 is allowed | Phase 5 candidate |
 | HAT | [XPixelGroup/HAT](https://github.com/XPixelGroup/HAT) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
 | SPAN | [hongyuanyu/SPAN](https://github.com/hongyuanyu/SPAN) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
@@ -61,6 +68,26 @@ Validation of the conversion and the network (real weights, `crates/upscale-cand
 
 The ONNX export is an independent conversion by another party, so agreement with it checks both the converter and
 the network. It is not a comparison with the upstream PyTorch code, which RePixel does not run.
+
+### The web-photo model
+
+The file is published as safetensors, so nothing is converted: installing it loads it once on the graphics card,
+which checks every tensor's name, shape and type against RealPLKSR (`repixel-upscale-burn`, `Kind::RealPlksr`),
+then copies it (atomically) to `upscale_models/4xNomosWebPhoto_RealPLKSR.safetensors` and registers it for its own
+tool, `upscale-web-photo`. The General model's tool is left as it was.
+
+Validation of the network (`crates/upscale-burn/tests/it`), against darktable's ONNX export of another RealPLKSR
+checkpoint (same architecture, fixed 256 × 256 input), run by rten:
+
+| Picture (256 × 256) | Largest difference (8-bit) | Mean difference |
+|---|---|---|
+| Photo-like (smooth shading, a hard edge, light grain) | 1 | 0.0003 |
+| Pure noise | 11, in 0.18% of values (99.8% within 1) | 0.027 |
+
+On noise, a deep network with a group norm in every block amplifies the float rounding difference between the
+graphics card and the processor; the photo-like case is the one the test asserts. The group norm averages over the
+whole input, so this network's tiles never join exactly: pictures up to 768 × 768 run whole, larger ones are cut
+into 768-px tiles blended over 32 px.
 
 LightCraft's open PR [storytold/lightcraft#3493](https://github.com/storytold/lightcraft/pull/3493) pins that ONNX
 export on Hugging Face (BSD-3-Clause, 4 871 181 bytes, revision `488e5dda`). If it becomes the shared catalogue

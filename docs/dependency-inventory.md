@@ -52,9 +52,9 @@ uses the framework's default faces and has no font pin yet.
 | `raw-window-handle` 0.6 | MIT OR Apache-2.0 OR Zlib | ui-egui | Names the "no parent window" type craft-dialogs' `pump` takes (already in the graph through craft-dialogs) |
 | `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` and `accelerate` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal and the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
 | `burn` `=0.22.1` (default features off; `std`, `wgpu`, `autotune`, `fusion`, and `metal` on macOS; not `persistence`, which brings an embedded database with a cloud-sync client) | MIT OR Apache-2.0 | upscale-burn | The network on the graphics card: wgpu (Metal, Vulkan, DirectX 12), native Metal shaders on macOS, kernels chosen by measurement. The version the shared Burn engine pins. Brings the GPU stack (cubecl, wgpu) and two unmodified MPL-2.0 crates, `colored` and `buildid` (see `deny.toml` and `NOTICE`) |
-| `safetensors` 0.6 | Apache-2.0 | upscale-burn | Reads the weights file into Burn tensors after checking every name, shape and type |
+| `safetensors` 0.6 | Apache-2.0 | upscale-burn | Reads the weights files (General and the web-photo RealPLKSR) into Burn tensors after checking every name, shape and type |
 | `accelerate-src` 0.3.2 (macOS, through Candle's `accelerate`) | MIT OR Apache-2.0 | upscale-candle | Links Apple's Accelerate framework, which Candle's CPU matrix multiply then uses |
-| `rten`, `rten-tensor` `=0.28.0` (dev) | MIT OR Apache-2.0 | upscale-candle tests | An independent ONNX runtime (the shared rten engine's) to cross-check the network against an ONNX export of the same weights |
+| `rten`, `rten-tensor` `=0.28.0` (dev) | MIT OR Apache-2.0 | upscale-candle and upscale-burn tests | An independent ONNX runtime (the shared rten engine's) to cross-check each network against an ONNX export (SRVGG: the same weights; RealPLKSR: darktable's export) |
 
 The licence policy for the whole graph is `deny.toml` (the Craft allowlist). `cargo deny check licenses` has not
 been run in this environment (cargo-deny is not installed here); run it before a release. A manual check on

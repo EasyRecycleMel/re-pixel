@@ -11,7 +11,17 @@ author, source and version, licence, and how it was made.
 For development, `models/cache/` may hold Real-ESRGAN's `realesr-general-x4v3.pth` (xinntao/Real-ESRGAN release
 v0.2.5.0, BSD-3-Clause code, weights' terms not separately stated; development only, see
 [docs/model-licensing.md](docs/model-licensing.md)) and LightCraft's pinned ONNX export of it (Hugging Face
-`Heliosoph/realesrgan-onnx`, revision `488e5dda`), used only by tests.
+`Heliosoph/realesrgan-onnx`, revision `488e5dda`), used only by tests. It may also hold:
+
+| Path under `models/cache/` | Title | Author | Source | Licence | Use |
+|---|---|---|---|---|---|
+| `4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.safetensors` | 4xNomosWebPhoto_RealPLKSR | Philip Hofmann | Hugging Face `Phips/4xNomosWebPhoto_RealPLKSR`, revision `49d5da19489e645e870eb076ea84815471f27ef4` (29 590 440 bytes, SHA-256 `9be0228f…ab157f2`) | CC-BY-4.0 (credit: Philip Hofmann) | The web-photo model, development only; credited in `NOTICE` and in the model's name in the app |
+| `darktable-realplksr/4x_realplksr_mssim_pretrain.pth`, `darktable-realplksr/model_x4.onnx` | RealPLKSR 4× pretrained checkpoint and its ONNX export | darktable-org | Hugging Face `darktable-org/upscale-realplksr-onnx`, revision `0bb636eeeed5fffd256571c3cc440d9fdf62467e` | MIT (the model files; the darktable tooling around them is GPL-3.0+ and was not read) | Tests only: the RealPLKSR network is checked against this export |
+
+**Network design.** `crates/upscale-burn/src/plksr.rs` implements RealPLKSR from the PLKSR paper (Lee et al.,
+"Partial Large Kernel CNNs for Efficient Super-Resolution", arXiv 2404.11848), the published weights' tensor names
+and shapes, and the operator graph of darktable's MIT-licensed ONNX export above (order inside a block, Mish, a
+group norm of 4 groups, the nearest-neighbour global residual). No implementation source was read or copied.
 
 **Network design.** `crates/upscale-candle/src/net.rs` implements SRVGGNetCompact as described in the Real-ESRGAN
 paper (Wang et al., arXiv 2107.10833) and as implied by the published weights' tensor names and shapes. It was

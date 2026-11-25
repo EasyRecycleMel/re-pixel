@@ -7,7 +7,8 @@ use candle_core::{Device, Tensor};
 use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use craft_ai_core::{CapabilityId, ErrorKind, InputRole, Payload, Request};
 use craft_ai_engine::testing::check_runner_paced;
-use repixel_upscale_burn::{LoadedBurn, SrvggBurnRunner, graphics_card_answers};
+use repixel_upscale_burn::{Kind, LoadedBurn, SrvggBurnRunner, graphics_card_answers};
+use rten_tensor::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,7 +40,24 @@ fn synthetic_weights(dir: &Path) -> PathBuf {
 }
 
 fn picture(w: u32, h: u32) -> Vec<u8> {
-    (0..w * h * 3).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8 / 2 + ((i / 3) % w) as u8).collect()
+    (0..w * h * 3).map(|i| ((i.wrapping_mul(2_654_435_761) >> 24) as u8 / 2).wrapping_add(((i / 3) % w) as u8)).collect()
+}
+
+/// A photo-like picture: smooth shading, a hard-edged disc and a little grain.
+fn scene(w: u32, h: u32) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (f64::from(x), f64::from(y));
+            let grain = f64::from(((y * w + x).wrapping_mul(2_654_435_761) >> 28) as u8);
+            let disc = (fx - f64::from(w) / 2.0).hypot(fy - f64::from(h) / 2.0) < f64::from(w.min(h)) / 3.0;
+            let r = 128.0 + 90.0 * (fx / 17.0).sin() * (fy / 23.0).cos();
+            let g = fx * 200.0 / f64::from(w) + 20.0;
+            let b = if disc { 210.0 } else { 45.0 };
+            rgb.extend([r + grain, g + grain, b + grain].map(|v| v.clamp(0.0, 255.0) as u8));
+        }
+    }
+    rgb
 }
 
 fn png(rgb: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
@@ -147,4 +165,79 @@ fn real_tiles_reproduce_the_whole_picture() {
     let diff = max_diff(&whole, &tiled);
     eprintln!("largest difference tiled vs whole: {diff}/255");
     assert!(diff <= 1, "seams: {diff}/255");
+}
+
+/// A file from `models/cache/`, or `None` (with a reason) when it is not there.
+fn cached(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os("REPIXEL_MODELS_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache"), PathBuf::from);
+    let path = dir.join(name);
+    if path.is_file() {
+        return Some(path);
+    }
+    assert_ne!(std::env::var("REPIXEL_MODELS_REQUIRED").as_deref(), Ok("1"), "{} is required but missing", path.display());
+    eprintln!("skipped: {} is not there", path.display());
+    None
+}
+
+/// darktable's RealPLKSR checkpoint as safetensors, read with Candle's pickle reader (no code is executed).
+fn darktable_weights(dir: &Path) -> Option<PathBuf> {
+    let pth = cached("darktable-realplksr/4x_realplksr_mssim_pretrain.pth")?;
+    let tensors = ["params_ema", "params"]
+        .into_iter()
+        .find_map(|key| candle_core::pickle::read_all_with_key(&pth, Some(key)).ok().filter(|t| !t.is_empty()))
+        .or_else(|| candle_core::pickle::read_all_with_key(&pth, None).ok())
+        .unwrap();
+    let map: HashMap<String, Tensor> = tensors.into_iter().collect();
+    let out = dir.join("darktable-realplksr.safetensors");
+    candle_core::safetensors::save(&map, &out).unwrap();
+    Some(out)
+}
+
+#[test]
+fn real_plksr_matches_an_independent_onnx_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(weights) = darktable_weights(dir.path()) else { return };
+    let Some(onnx) = cached("darktable-realplksr/model_x4.onnx") else { return };
+    if !gpu() {
+        return;
+    }
+    assert_eq!(Kind::of_file(&weights), Some(Kind::RealPlksr));
+    // The export's input is fixed at 256 × 256. A photo-like picture: on pure noise this deep, normalised network
+    // amplifies float rounding (GPU against processor) to a few levels in a few pixels, which says nothing about the
+    // network being the same.
+    let (w, h) = (256u32, 256u32);
+    let rgb = scene(w, h);
+    let ours = LoadedBurn::load_as(&weights, Kind::RealPlksr).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let model = rten::Model::load_file(&onnx).unwrap();
+    let planar: Vec<f32> = (0..3).flat_map(|c| rgb.iter().skip(c).step_by(3).map(|v| f32::from(*v) / 255.0).collect::<Vec<_>>()).collect();
+    let input = rten_tensor::NdTensor::from_data([1, 3, h as usize, w as usize], planar);
+    let output: rten_tensor::NdTensor<f32, 4> = model.run_one(input.view().into(), None).unwrap().try_into().unwrap();
+    let (ow, oh) = (w as usize * 4, h as usize * 4);
+    assert_eq!(output.shape(), [1, 3, oh, ow]);
+    let mut theirs = vec![0u8; ow * oh * 3];
+    for c in 0..3 {
+        for y in 0..oh {
+            for x in 0..ow {
+                theirs[(y * ow + x) * 3 + c] = (output[[0, c, y, x]].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+    let diff = max_diff(&ours, &theirs);
+    eprintln!("largest difference RealPLKSR (Burn, GPU) vs the ONNX export (rten): {diff}/255");
+    assert!(diff <= 1, "{diff}/255");
+}
+
+#[test]
+fn the_web_photo_model_loads_and_enlarges() {
+    let Some(weights) = cached("4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.safetensors") else { return };
+    if !gpu() {
+        return;
+    }
+    assert_eq!(Kind::of_file(&weights), Some(Kind::RealPlksr));
+    let model = LoadedBurn::load(&weights).unwrap();
+    assert_eq!(model.scale(), 4);
+    let rgb = picture(24, 20);
+    assert_eq!(model.upscale_rgb(&rgb, 24, 20).unwrap().len(), 96 * 80 * 3);
+    // The first model's runner refuses this file rather than running it as the wrong network.
+    assert!(LoadedBurn::load_as(&weights, Kind::Srvgg).is_err());
 }

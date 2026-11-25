@@ -1,6 +1,7 @@
 //! The runner on the Craft AI engine contract: `ModelRunner` describes and loads, `LoadedModel` runs one request.
 
 use crate::net::Net;
+use crate::plksr::RealPlksr;
 use crate::{ENGINE, MODEL_ID, MODEL_LABEL};
 use burn::prelude::*;
 use burn::tensor::TensorData;
@@ -38,18 +39,80 @@ pub fn graphics_card_answers() -> bool {
     .unwrap_or(false)
 }
 
+/// The network a weights file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Real-ESRGAN's SRVGGNetCompact (`body.N` tensors).
+    Srvgg,
+    /// RealPLKSR (`feats.N` tensors).
+    RealPlksr,
+}
+
+impl Kind {
+    /// The network the safetensors file at `weights` holds, from its tensor names; `None` for anything else.
+    pub fn of_file(weights: &Path) -> Option<Kind> {
+        let bytes = std::fs::read(weights).ok()?;
+        if RealPlksr::recognises(&bytes) {
+            Some(Kind::RealPlksr)
+        } else if safetensors::SafeTensors::deserialize(&bytes).is_ok_and(|st| st.tensor("body.0.weight").is_ok()) {
+            Some(Kind::Srvgg)
+        } else {
+            None
+        }
+    }
+}
+
 /// Real-ESRGAN General v3 on Burn.
 pub struct SrvggBurnRunner {
     info: ModelInfo,
 }
 
+/// A RealPLKSR model on Burn (the web-photo model).
+pub struct PlksrBurnRunner {
+    info: ModelInfo,
+}
+
+fn upscale_info(id: &str, label: &str) -> Result<ModelInfo, AiError> {
+    let id = ModelId::new(id).map_err(|e| AiError::invalid(e.to_string()))?;
+    let capability = CapabilityId::parse("image.upscale").map_err(|e| AiError::invalid(e.to_string()))?;
+    Ok(ModelInfo::new(id, label).with(CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source)))
+}
+
 impl SrvggBurnRunner {
     /// The runner: capability `image.upscale`, one `Source` picture in.
     pub fn new() -> Result<Self, AiError> {
-        let id = ModelId::new(MODEL_ID).map_err(|e| AiError::invalid(e.to_string()))?;
-        let capability = CapabilityId::parse("image.upscale").map_err(|e| AiError::invalid(e.to_string()))?;
-        let info = ModelInfo::new(id, MODEL_LABEL).with(CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source));
-        Ok(SrvggBurnRunner { info })
+        Ok(SrvggBurnRunner { info: upscale_info(MODEL_ID, MODEL_LABEL)? })
+    }
+}
+
+impl PlksrBurnRunner {
+    /// The web-photo model's runner: capability `image.upscale`, one `Source` picture in.
+    pub fn new() -> Result<Self, AiError> {
+        Ok(PlksrBurnRunner { info: upscale_info(crate::WEB_PHOTO_MODEL_ID, crate::WEB_PHOTO_LABEL)? })
+    }
+}
+
+impl ModelRunner for PlksrBurnRunner {
+    fn engine(&self) -> &str {
+        ENGINE
+    }
+
+    fn model(&self) -> ModelInfo {
+        self.info.clone()
+    }
+
+    fn accelerators(&self) -> &[GpuVendor] {
+        if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
+    }
+
+    fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
+        Ok(Box::new(LoadedBurn::load_as(weights, Kind::RealPlksr)?))
+    }
+
+    fn memory_needed(&self, weights: &Path) -> Option<u64> {
+        // The weights, plus the largest tile's activations: about 6 tensors of 128 features × 4 bytes alive at once.
+        let file = std::fs::metadata(weights).ok()?.len();
+        Some(file + crate::WEB_PHOTO_MAX_PIXELS * 128 * 4 * 6)
     }
 }
 
@@ -68,7 +131,7 @@ impl ModelRunner for SrvggBurnRunner {
     }
 
     fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
-        Ok(Box::new(LoadedBurn::load(weights)?))
+        Ok(Box::new(LoadedBurn::load_as(weights, Kind::Srvgg)?))
     }
 
     fn memory_needed(&self, weights: &Path) -> Option<u64> {
@@ -78,27 +141,46 @@ impl ModelRunner for SrvggBurnRunner {
     }
 }
 
+/// The network a loaded model runs.
+enum Network {
+    Srvgg(Net),
+    RealPlksr(Box<RealPlksr>),
+}
+
 /// The loaded network on the GPU.
 pub struct LoadedBurn {
-    net: Net,
+    net: Network,
     device: Device,
 }
 
 impl LoadedBurn {
-    /// Loads the safetensors file at `weights` onto the default GPU device, checking that it is this network.
+    /// Loads the safetensors file at `weights` onto the default GPU device as whichever network it holds.
     pub fn load(weights: &Path) -> Result<Self, AiError> {
+        let kind = Kind::of_file(weights).ok_or_else(|| AiError::unsupported("This is not a model this route runs (Real-ESRGAN General v3 or RealPLKSR)."))?;
+        LoadedBurn::load_as(weights, kind)
+    }
+
+    /// Loads the safetensors file at `weights` onto the default GPU device, checking that it is the `kind` network.
+    pub fn load_as(weights: &Path, kind: Kind) -> Result<Self, AiError> {
         let len = std::fs::metadata(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?.len();
         if len > MAX_WEIGHTS_BYTES {
-            return Err(AiError::unsupported("The model file is far larger than Real-ESRGAN General v3."));
+            return Err(AiError::unsupported("The model file is far larger than the models this route runs."));
         }
         let bytes = std::fs::read(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?;
         if !graphics_card_answers() {
             return Err(AiError::unsupported("No graphics card answered, so this route cannot run here. Use the processor route."));
         }
         let device = Device::default();
-        let net = guarded(|| Net::from_safetensors(&bytes, &device))
-            .ok_or_else(|| card_failed("loading the model"))?
-            .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?;
+        let net = match kind {
+            Kind::Srvgg => guarded(|| Net::from_safetensors(&bytes, &device))
+                .ok_or_else(|| card_failed("loading the model"))?
+                .map(Network::Srvgg)
+                .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?,
+            Kind::RealPlksr => guarded(|| RealPlksr::from_safetensors(&bytes, &device))
+                .ok_or_else(|| card_failed("loading the model"))?
+                .map(|net| Network::RealPlksr(Box::new(net)))
+                .map_err(|e| AiError::unsupported(format!("This is not a RealPLKSR model: {e}")))?,
+        };
         Ok(LoadedBurn { net, device })
     }
 
@@ -108,12 +190,21 @@ impl LoadedBurn {
         if rgb.len() != wu * hu * 3 || w == 0 || h == 0 {
             return Err(AiError::invalid("The picture's size and its pixels do not match."));
         }
-        guarded(|| self.net.upscale_rgb(rgb, wu, hu, &self.device)).flatten().ok_or_else(|| card_failed("upscaling"))
+        let device = &self.device;
+        guarded(|| match &self.net {
+            Network::Srvgg(net) => net.upscale_rgb(rgb, wu, hu, device),
+            Network::RealPlksr(net) => net.upscale_rgb(rgb, wu, hu, device),
+        })
+        .flatten()
+        .ok_or_else(|| card_failed("upscaling"))
     }
 
     /// The network's scale.
     pub fn scale(&self) -> u32 {
-        self.net.scale as u32
+        match &self.net {
+            Network::Srvgg(net) => net.scale as u32,
+            Network::RealPlksr(net) => net.scale as u32,
+        }
     }
 }
 

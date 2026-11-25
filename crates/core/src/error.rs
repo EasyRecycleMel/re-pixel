@@ -21,6 +21,9 @@ pub enum CoreError {
     /// A model scale RePixel does not run.
     #[error("a native model scale must be 1, 2 or 4 (got {0})")]
     UnsupportedNativeScale(u32),
+    /// A source-detail shrink outside 2 to 4.
+    #[error("a source-detail shrink must be 2, 3 or 4 (got {0})")]
+    InvalidShrink(u32),
     /// A JPEG quality outside 1 to 100.
     #[error("JPEG quality must be between 1 and 100 (got {0})")]
     InvalidJpegQuality(u8),

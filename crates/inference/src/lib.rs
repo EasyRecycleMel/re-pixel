@@ -17,7 +17,11 @@
 mod feature;
 mod tile;
 
-pub use feature::{SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEIGHTS_FILE, WEIGHTS_FOLDER, upscale_feature};
+pub use feature::{
+    SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256, WEIGHTS_FILE, WEIGHTS_FOLDER, upscale_feature,
+    web_photo_feature,
+};
+pub use repixel_core::UpscaleModel;
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;
@@ -32,8 +36,11 @@ use thiserror::Error;
 /// The id RePixel uses with the shared AI layer (`[a-z0-9-]`, also the agents' app id).
 pub const APP_ID: &str = "repixel";
 
-/// The role id of image upscaling in RePixel.
+/// The role id of image upscaling in RePixel (the General model).
 pub const UPSCALE_ROLE: &str = "upscale-image";
+
+/// The role id of the web-photo model.
+pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
 
 /// The well-known capability the upscale role asks for (craft-ai-core `capability::WELL_KNOWN`).
 pub const UPSCALE_CAPABILITY: &str = "image.upscale";
@@ -65,9 +72,22 @@ pub enum UpscaleStatus {
     Unavailable { reason: String },
 }
 
+/// How a model's tiles are cut (see [`Inference::tiling`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tiling {
+    /// Pixels of context around each tile's kept part (exact models) or the overlap tiles fade across (blended).
+    pub context: u32,
+    /// The largest tile, in pixels, context included.
+    pub max_pixels: u64,
+    /// Whether tiles are blended rather than joined exactly.
+    pub blends: bool,
+}
+
 /// What an install did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
+    /// Which of RePixel's models the file is.
+    pub which: UpscaleModel,
     /// The model's name for people.
     pub model: String,
     /// The weights file the runner loads.
@@ -83,7 +103,14 @@ pub fn upscale_role() -> Result<Role, InferenceError> {
     Ok(Role { id, label: "Upscale image".to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
-/// The provider factory: everything the shared layer builds in, plus RePixel's Candle runner.
+/// The web-photo role: capability `image.upscale`, one source image in.
+pub fn web_photo_role() -> Result<Role, InferenceError> {
+    let id = RoleId::new(WEB_PHOTO_ROLE).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    let capability = CapabilityId::parse(UPSCALE_CAPABILITY).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    Ok(Role { id, label: "Upscale web photo".to_owned(), capability, inputs: vec![InputRole::Source] })
+}
+
+/// The provider factory: everything the shared layer builds in, plus RePixel's Candle and Burn runners.
 fn factory() -> ProviderFactory {
     let mut factory = ProviderFactory::standard();
     let mut registry = EngineRegistry::new();
@@ -99,6 +126,7 @@ pub struct Inference {
     app: AppId,
     client: AiClient,
     upscale: Role,
+    web_photo: Role,
     /// The shared store file, for installs.
     store: PathBuf,
     /// Where installed weights go.
@@ -115,7 +143,7 @@ impl Inference {
         let models =
             craft_ai_native::paths::suggested_models_dir().ok_or_else(|| InferenceError::Setup("this system reports no settings folder".to_owned()))?;
         let client = AiClient::standard(app.clone()).map_err(|e| InferenceError::Setup(e.to_string()))?.with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, store, models })
+        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, store, models })
     }
 
     /// A client over the shared store file at `store`, with secrets read only from the environment and installed
@@ -125,7 +153,44 @@ impl Inference {
         let store = store.into();
         let models = store.parent().map_or_else(|| PathBuf::from("models"), |p| p.join("models"));
         let client = AiClient::new(app.clone(), SharedStore::new(&store), Arc::new(EnvStore::new())).with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, store, models })
+        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, store, models })
+    }
+
+    /// The role of `model`.
+    pub fn role(&self, model: UpscaleModel) -> &Role {
+        match model {
+            UpscaleModel::General => &self.upscale,
+            UpscaleModel::WebPhoto => &self.web_photo,
+        }
+    }
+
+    /// Whether `model` can run now, as the shared client resolves its tool.
+    pub fn status(&self, model: UpscaleModel) -> UpscaleStatus {
+        match self.client.status(self.role(model)) {
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
+        }
+    }
+
+    /// Where `model` runs on this computer, in a few words ("Metal GPU").
+    pub fn devices_for(&self, model: UpscaleModel) -> Option<String> {
+        let route = self.client.local_route_for(self.role(model)).ok().flatten()?;
+        match route.provider.as_str() {
+            p if p == repixel_upscale_burn::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
+            p if p == repixel_upscale_candle::ENGINE => Some(repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())),
+            _ => None,
+        }
+    }
+
+    /// How tiles of `model` are cut: the context around each (exact for General, the blend overlap for the web-photo
+    /// model), the largest tile, and whether tiles are blended (the web-photo model normalises over the whole tile).
+    pub fn tiling(&self, model: UpscaleModel) -> Tiling {
+        match model {
+            UpscaleModel::General => Tiling { context: repixel_upscale_candle::RECEPTIVE_RADIUS, max_pixels: MAX_TILE_PIXELS, blends: false },
+            UpscaleModel::WebPhoto => {
+                Tiling { context: repixel_upscale_burn::WEB_PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::WEB_PHOTO_MAX_PIXELS, blends: true }
+            }
+        }
     }
 
     /// The role RePixel asks the client for.
@@ -146,14 +211,9 @@ impl Inference {
         }
     }
 
-    /// Where the upscaler runs on this computer, in a few words ("Metal GPU + CPU"), as the runner will load it.
+    /// Where the General model runs on this computer, in a few words ("Metal GPU", "Metal GPU + CPU").
     pub fn devices_label(&self) -> Option<String> {
-        let route = self.client.local_route_for(&self.upscale).ok().flatten()?;
-        match route.provider.as_str() {
-            p if p == repixel_upscale_burn::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
-            p if p == repixel_upscale_candle::ENGINE => Some(repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())),
-            _ => None,
-        }
+        self.devices_for(UpscaleModel::General)
     }
 
     /// Whether installs make the graphics-card route RePixel's choice: where it was measured (macOS) and a card
@@ -173,6 +233,9 @@ impl Inference {
     pub fn install_upscaler(&self, file: &Path) -> Result<Installed, InferenceError> {
         let install = |e: String| InferenceError::Install(e);
         let extension = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if extension.as_deref() == Some("safetensors") && repixel_upscale_burn::Kind::of_file(file) == Some(repixel_upscale_burn::Kind::RealPlksr) {
+            return self.install_web_photo(file);
+        }
         let weights = match extension.as_deref() {
             Some("pth") => {
                 let folder = self.models.join(WEIGHTS_FOLDER);
@@ -221,19 +284,48 @@ impl Inference {
                 bound = true;
             }
         }
-        Ok(Installed { model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound })
+        Ok(Installed { which: UpscaleModel::General, model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound })
+    }
+
+    /// Installs a RealPLKSR safetensors file as the web-photo model: checked by loading it on the graphics card,
+    /// copied into the shared models folder (beside the General model) and registered for its own tool.
+    fn install_web_photo(&self, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        if !repixel_upscale_burn::graphics_card_answers() {
+            return Err(install("the web-photo model needs a graphics card, and none answered".to_owned()));
+        }
+        repixel_upscale_burn::LoadedBurn::load_as(file, repixel_upscale_burn::Kind::RealPlksr).map_err(|e| install(e.to_string()))?;
+        let folder = self.models.join(WEIGHTS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+        let weights = std::path::absolute(folder.join(WEB_PHOTO_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        if std::path::absolute(file).ok().as_deref() != Some(weights.as_path()) {
+            let partial = weights.with_extension("safetensors.partial");
+            std::fs::copy(file, &partial).map_err(|e| install(format!("the model could not be copied: {}", e.kind())))?;
+            std::fs::rename(&partial, &weights).map_err(|e| install(format!("the model could not be put in place: {}", e.kind())))?;
+        }
+        let feature = web_photo_feature().map_err(install)?;
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Installed { which: UpscaleModel::WebPhoto, model: repixel_upscale_burn::WEB_PHOTO_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
     /// Starts one tile — `w × h` RGB8 pixels — as a job of the shared client. The tile must be at most
     /// [`MAX_TILE_PIXELS`]; poll the returned job until it is done.
     pub fn start_tile(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<TileJob, InferenceError> {
-        if u64::from(w) * u64::from(h) > MAX_TILE_PIXELS {
+        self.start_tile_for(UpscaleModel::General, rgb, w, h)
+    }
+
+    /// Starts one tile of `model`, as [`Inference::start_tile`] does for the General model.
+    pub fn start_tile_for(&self, model: UpscaleModel, rgb: Vec<u8>, w: u32, h: u32) -> Result<TileJob, InferenceError> {
+        if u64::from(w) * u64::from(h) > self.tiling(model).max_pixels {
             return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
         }
+        let role = self.role(model);
         let png = tile::encode_rgb(rgb, w, h).map_err(InferenceError::Run)?;
         let payload = Payload::inline("image/png", png).map_err(|e| InferenceError::Run(e.to_string()))?;
-        let request = Request::new(self.upscale.capability.clone()).with_input(InputRole::Source, payload);
-        let plan = self.client.plan(&self.upscale, request).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let request = Request::new(role.capability.clone()).with_input(InputRole::Source, payload);
+        let plan = self.client.plan(role, request).map_err(|e| InferenceError::Run(e.to_string()))?;
         // A local model sends nothing anywhere; the default ledger is enough for it (a remote route would need the
         // person's agreement, which this adapter never assumes).
         let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;

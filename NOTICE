@@ -24,3 +24,8 @@ Shipped in the repixel desktop app and repixel-cli.
 
 AI model weights are downloaded by the user from their publishers and are not distributed with RePixel;
 their licences are listed in docs/model-licensing.md.
+
+Credited models. RePixel can run, when a person installs it, the model 4xNomosWebPhoto_RealPLKSR by Philip
+Hofmann (https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR, https://github.com/Phhofm/models), licensed
+under Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/). RePixel names
+him wherever it names the model.

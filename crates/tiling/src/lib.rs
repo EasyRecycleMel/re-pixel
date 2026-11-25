@@ -180,6 +180,88 @@ pub fn place(result: &mut [u8], width: u32, height: u32, channels: usize, scale:
     Ok(())
 }
 
+/// Tiles blended into a result, for models whose output depends on more than a local neighbourhood (a
+/// normalisation over the whole tile): each tile's output is weighted by how far it lies from the tile's edges inside
+/// the picture — nothing in the outer half of the context margin, rising linearly to full weight across its inner half,
+/// full weight in the core — and overlapping tiles are averaged by weight. Edges on the picture's border keep full
+/// weight, since the whole-picture run sees the same border. Every pixel is in some tile's core, so every pixel has
+/// a full-weight contributor.
+pub struct Blend {
+    width: u32,
+    channels: usize,
+    sum: Vec<f32>,
+    weight: Vec<f32>,
+}
+
+impl Blend {
+    /// An empty result of `width × height` (the result's size, at the model's scale) with `channels` per pixel.
+    pub fn new(width: u32, height: u32, channels: usize) -> Result<Self, TileError> {
+        let pixels = buffer_len(width, height, 1)?;
+        let values = pixels.checked_mul(channels).ok_or(TileError::TooLarge)?;
+        Ok(Blend { width, channels, sum: vec![0.0; values], weight: vec![0.0; pixels] })
+    }
+
+    /// Adds `tile`'s model output (`output`, the tile's input rect at `scale`). `source` is the picture's size and
+    /// `margin` the context, in source pixels, over which the tile's inner edges fade.
+    pub fn add(&mut self, tile: &Tile, scale: u32, margin: u32, source: (u32, u32), output: &[u8]) -> Result<(), TileError> {
+        let (ow, oh) = (tile.input.w * scale, tile.input.h * scale);
+        let expected = buffer_len(ow, oh, self.channels)?;
+        if output.len() != expected {
+            return Err(TileError::BufferSize { expected, got: output.len() });
+        }
+        let ramp = f64::from(margin * scale);
+        // Weight along one axis at output index `i` of `n`, with the tile's near and far edges inside the picture or not.
+        let axis = |n: u32, near_inside: bool, far_inside: bool| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    let near = if near_inside { f64::from(i) + 0.5 } else { f64::INFINITY };
+                    let far = if far_inside { f64::from(n - i) - 0.5 } else { f64::INFINITY };
+                    let d = near.min(far);
+                    if ramp <= 0.0 { 1.0 } else { ((d - ramp / 2.0) / (ramp / 2.0)).clamp(0.0, 1.0) as f32 }
+                })
+                .collect()
+        };
+        let wx = axis(ow, tile.input.x > 0, tile.input.x + tile.input.w < source.0);
+        let wy = axis(oh, tile.input.y > 0, tile.input.y + tile.input.h < source.1);
+        let (x0, y0) = ((tile.input.x * scale) as usize, (tile.input.y * scale) as usize);
+        let c = self.channels;
+        for (dy, &wyv) in wy.iter().enumerate() {
+            if wyv == 0.0 {
+                continue;
+            }
+            let row = (y0 + dy) * self.width as usize;
+            for (dx, &wxv) in wx.iter().enumerate() {
+                let w = wxv * wyv;
+                if w == 0.0 {
+                    continue;
+                }
+                let at = row + x0 + dx;
+                let from = (dy * ow as usize + dx) * c;
+                let (Some(src), Some(dst), Some(weight)) = (output.get(from..from + c), self.sum.get_mut(at * c..at * c + c), self.weight.get_mut(at)) else {
+                    return Err(TileError::TooLarge);
+                };
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d += w * f32::from(*s);
+                }
+                *weight += w;
+            }
+        }
+        Ok(())
+    }
+
+    /// The blended result, `width × height × channels` bytes.
+    pub fn finish(self) -> Vec<u8> {
+        let c = self.channels;
+        let mut out = vec![0u8; self.sum.len()];
+        for ((o, s), w) in out.chunks_exact_mut(c).zip(self.sum.chunks_exact(c)).zip(&self.weight) {
+            for (o, s) in o.iter_mut().zip(s) {
+                *o = if *w > 0.0 { (s / w).round().clamp(0.0, 255.0) as u8 } else { 0 };
+            }
+        }
+        out
+    }
+}
+
 /// `width × height × channels`, checked.
 pub fn buffer_len(width: u32, height: u32, channels: usize) -> Result<usize, TileError> {
     (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(channels)).ok_or(TileError::TooLarge)
@@ -264,6 +346,21 @@ mod tests {
             place(&mut result, w, h, 1, scale, &t, &output).unwrap();
         }
         result
+    }
+
+    #[test]
+    fn blending_tiles_of_a_local_model_gives_the_exact_result() {
+        // Consistent predictions blend to themselves: with context twice the model's radius, the faded half of each
+        // margin holds the only wrong (edge-blind) pixels, so blending must reproduce the whole-picture run exactly.
+        let (w, h, radius, scale) = (53, 41, 2i64, 3u32);
+        let src = picture(w, h);
+        let context = 2 * radius as u32;
+        let mut blend = Blend::new(w * scale, h * scale, 1).unwrap();
+        for t in plan_uniform(w, h, 12 + 2 * context, context).unwrap() {
+            let input = extract(&src, w, h, 1, t.input).unwrap();
+            blend.add(&t, scale, context, (w, h), &box_model(&input, t.input.w, t.input.h, radius, scale)).unwrap();
+        }
+        assert_eq!(blend.finish(), box_model(&src, w, h, radius, scale));
     }
 
     #[test]

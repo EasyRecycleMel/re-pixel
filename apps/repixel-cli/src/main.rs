@@ -11,7 +11,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use clap::{Parser, Subcommand, ValueEnum};
-use repixel_core::{ExportFormat, ExportSpec, JobId, JobState, JpegQuality, ScaleRequest};
+use repixel_core::{ExportFormat, ExportSpec, JobId, JobState, JpegQuality, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{COMMANDS, Command, Engine, JobEntry, Outcome, Services};
 use repixel_inference::Inference;
 use std::io::Write as _;
@@ -72,6 +72,14 @@ enum Cmd {
         /// Added to each source's name.
         #[arg(long, default_value = "-repixel")]
         suffix: String,
+        /// The model: general (small and fast, for slightly soft photos) or web-photo (downscaled, recompressed
+        /// web photos; needs a graphics card).
+        #[arg(long, value_enum, default_value_t = ModelArg::General)]
+        model: ModelArg,
+        /// The picture's real detail: auto (shrink a picture that was enlarged before), full (as it is), or 2, 3, 4
+        /// (shrink by that much first).
+        #[arg(long, default_value = "auto", value_parser = parse_detail)]
+        detail: SourceDetail,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -92,6 +100,29 @@ enum ModelsCmd {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ModelArg {
+    General,
+    WebPhoto,
+}
+
+impl From<ModelArg> for UpscaleModel {
+    fn from(m: ModelArg) -> Self {
+        match m {
+            ModelArg::General => UpscaleModel::General,
+            ModelArg::WebPhoto => UpscaleModel::WebPhoto,
+        }
+    }
+}
+
+fn parse_detail(text: &str) -> Result<SourceDetail, String> {
+    match text {
+        "auto" => Ok(SourceDetail::Auto),
+        "full" => Ok(SourceDetail::Full),
+        n => n.parse::<u32>().ok().and_then(|k| SourceDetail::shrink(k).ok()).ok_or_else(|| "use auto, full, 2, 3 or 4".to_owned()),
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -118,7 +149,7 @@ fn main() -> ExitCode {
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
         Cmd::Models { command: ModelsCmd::Install { file } } => vec![Ok(Command::ModelsInstall { path: file })],
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
-        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix } => {
+        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
                 (_, _, Some(height)) => ScaleRequest::Height { height },
@@ -135,7 +166,8 @@ fn main() -> ExitCode {
                     }
                 },
             };
-            return upscale(&mut engine, files, request, ExportSpec { format, suffix }, out, cli.json);
+            let setup = vec![Command::EnhanceSetScale { request }, Command::EnhanceSetModel { model: model.into() }, Command::EnhanceSetDetail { detail }];
+            return upscale(&mut engine, files, setup, ExportSpec { format, suffix }, out, cli.json);
         }
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
     };
@@ -143,8 +175,9 @@ fn main() -> ExitCode {
 }
 
 /// Opens `files`, then enlarges and exports each in turn, stopping at the first failure.
-fn upscale(engine: &mut Engine, files: Vec<PathBuf>, request: ScaleRequest, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
-    let mut commands = vec![Ok(Command::FileOpen { paths: files }), Ok(Command::EnhanceSetScale { request })];
+fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
+    let mut commands = vec![Ok(Command::FileOpen { paths: files })];
+    commands.extend(setup.into_iter().map(Ok));
     let status = run_all(engine, std::mem::take(&mut commands), json);
     if status != ExitCode::SUCCESS {
         return status;
@@ -284,7 +317,7 @@ fn describe(i: &repixel_engine::ImageSummary) -> String {
 }
 
 fn text(outcome: &repixel_engine::Outcome) -> String {
-    use repixel_engine::{Availability, Outcome};
+    use repixel_engine::Outcome;
     match outcome {
         Outcome::Done => "ok".to_owned(),
         Outcome::Opened { images, skipped } => {
@@ -302,17 +335,24 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
-        Outcome::ModelsStatus { upscale: Availability::Ready { connection, model, devices } } => {
-            let place = if connection == model { String::new() } else { format!(" on {connection}") };
-            let devices = devices.as_ref().map(|d| format!(", runs on {d}")).unwrap_or_default();
-            format!("upscale: ready ({model}{place}{devices})")
-        }
-        Outcome::ModelsStatus { upscale: Availability::Unavailable { reason } } => format!("upscale: unavailable: {reason}"),
+        Outcome::ModelsStatus { upscale, web_photo } => format!("upscale: {}\nweb photo: {}", availability(upscale), availability(web_photo)),
         Outcome::Started { job } => describe_job(job),
         Outcome::Jobs { jobs } if jobs.is_empty() => "no jobs".to_owned(),
         Outcome::Jobs { jobs } => jobs.iter().map(describe_job).collect::<Vec<_>>().join("\n"),
-        Outcome::Installed { model, bound: true } => format!("installed {model}; upscaling uses it"),
-        Outcome::Installed { model, bound: false } => format!("installed {model}; upscaling keeps the model already chosen"),
+        Outcome::Installed { model, bound: true, .. } => format!("installed {model}; upscaling uses it"),
+        Outcome::Installed { model, bound: false, .. } => format!("installed {model}; upscaling keeps the model already chosen"),
+    }
+}
+
+/// "ready (Real-ESRGAN General v3 (4×), runs on Metal GPU)" or "unavailable: why".
+fn availability(a: &repixel_engine::Availability) -> String {
+    match a {
+        repixel_engine::Availability::Ready { connection, model, devices } => {
+            let place = if connection == model || connection.starts_with(model.as_str()) { String::new() } else { format!(" on {connection}") };
+            let devices = devices.as_ref().map(|d| format!(", runs on {d}")).unwrap_or_default();
+            format!("ready ({model}{place}{devices})")
+        }
+        repixel_engine::Availability::Unavailable { reason } => format!("unavailable: {reason}"),
     }
 }
 

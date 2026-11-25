@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, ImageId, JobId, JobState, ScaleRequest};
+use repixel_core::{ComparisonMode, Dimensions, ImageId, JobId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -88,6 +88,10 @@ pub struct ResultInfo {
     pub model: String,
     /// How long the job took, decoding included, in seconds.
     pub seconds: f32,
+    /// How many times the picture was shrunk to its real detail first (1: not shrunk).
+    pub detail: u32,
+    /// How many model passes ran.
+    pub passes: u32,
     /// The file it was last saved as (the name, never the folder).
     pub saved_as: Option<String>,
     /// Whether its pixels are still held. A saved result may be released to make room for newer ones.
@@ -136,6 +140,10 @@ pub struct State {
     pub selected: Option<ImageId>,
     /// The output size asked for.
     pub scale: ScaleRequest,
+    /// What the enhancement treats as each picture's real detail.
+    pub detail: SourceDetail,
+    /// The model enhancements use.
+    pub model: UpscaleModel,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
     /// Every job of the session, oldest first.

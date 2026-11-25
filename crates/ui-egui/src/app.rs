@@ -31,8 +31,9 @@ use craft::ui::shell::embed::CloseDecision;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
 use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
-use repixel_core::{ComparisonMode, ScaleRequest};
+use repixel_core::{ComparisonMode, ScaleRequest, UpscaleModel};
 use repixel_engine::{Availability, Command, Engine, EngineError, Event, JobKind, Outcome, Services};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
@@ -96,18 +97,24 @@ pub struct RePixelApp {
     /// The Enhancement panel's field drafts, kept between passes.
     pub(crate) drafts: panels::Drafts,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
-    upscale: Availability,
+    models: BTreeMap<UpscaleModel, Availability>,
+}
+
+/// Whether each model can run, as the engine reports it.
+fn model_statuses(engine: &mut Engine) -> BTreeMap<UpscaleModel, Availability> {
+    let (general, web) = match engine.execute(Command::ModelsStatus) {
+        Ok(Outcome::ModelsStatus { upscale, web_photo }) => (upscale, web_photo),
+        Ok(_) => (Availability::Unavailable { reason: String::new() }, Availability::Unavailable { reason: String::new() }),
+        Err(e) => (Availability::Unavailable { reason: e.to_string() }, Availability::Unavailable { reason: e.to_string() }),
+    };
+    BTreeMap::from([(UpscaleModel::General, general), (UpscaleModel::WebPhoto, web)])
 }
 
 impl RePixelApp {
     /// An app over `engine` with settings in memory and no host services: no dialogs, menus or background
     /// decoding (tests).
     pub fn new(mut engine: Engine, tr: Tr) -> Self {
-        let upscale = match engine.execute(Command::ModelsStatus) {
-            Ok(Outcome::ModelsStatus { upscale }) => upscale,
-            Ok(_) => Availability::Unavailable { reason: String::new() },
-            Err(e) => Availability::Unavailable { reason: e.to_string() },
-        };
+        let models = model_statuses(&mut engine);
         let (settings, _) = SettingsStore::open(Location::Memory);
         let workspace = dock::workspace();
         let mut app = RePixelApp {
@@ -132,7 +139,7 @@ impl RePixelApp {
             last_error: None,
             notice: None,
             drafts: panels::Drafts::default(),
-            upscale,
+            models,
         };
         app.apply_settings(true);
         app
@@ -205,7 +212,13 @@ impl RePixelApp {
 
     /// Whether AI upscaling can run, as the engine last reported (at start and after an install).
     pub fn upscale(&self) -> &Availability {
-        &self.upscale
+        self.availability(self.engine.state().model)
+    }
+
+    /// Whether `model` can run, as the engine last reported.
+    pub fn availability(&self, model: UpscaleModel) -> &Availability {
+        static NONE: Availability = Availability::Unavailable { reason: String::new() };
+        self.models.get(&model).unwrap_or(&NONE)
     }
 
     /// The last thing that finished in the background, when there is no error to show.
@@ -215,11 +228,7 @@ impl RePixelApp {
 
     /// Asks the engine again whether upscaling can run.
     fn refresh_upscale(&mut self) {
-        self.upscale = match self.engine.execute(Command::ModelsStatus) {
-            Ok(Outcome::ModelsStatus { upscale }) => upscale,
-            Ok(_) => Availability::Unavailable { reason: String::new() },
-            Err(e) => Availability::Unavailable { reason: e.to_string() },
-        };
+        self.models = model_statuses(&mut self.engine);
     }
 
     /// Takes in the engine's news (background progress and results, installs) and answers it: a fresh model
@@ -274,7 +283,7 @@ impl RePixelApp {
 
     /// Why Enhance cannot run for the selected image, when it cannot.
     pub(crate) fn run_refusal(&self) -> Option<String> {
-        if let Availability::Unavailable { reason } = &self.upscale {
+        if let Availability::Unavailable { reason } = self.upscale() {
             return Some(reason.clone());
         }
         self.unavailable(&Command::EnhanceRun { id: None, save: None })
@@ -303,8 +312,10 @@ impl RePixelApp {
                 let names: Vec<String> = skipped.iter().map(|s| s.name.clone()).collect();
                 self.last_error = Some(format!("{} {}", self.tr.t("Not opened:"), names.join(", ")));
             }
-            Ok(Outcome::Installed { model, bound }) => {
+            Ok(Outcome::Installed { which, model, bound }) => {
                 self.last_error = None;
+                // The model just installed is the one the person means to use next.
+                let _ = self.engine.execute(Command::EnhanceSetModel { model: which });
                 let text = if bound {
                     format!("{} {model}", self.tr.t("Installed"))
                 } else {
@@ -431,7 +442,7 @@ impl RePixelApp {
         {
             states.push((command.into(), true, Some(self.panel_shown(panel))));
         }
-        let ready = matches!(self.upscale, Availability::Ready { .. });
+        let ready = matches!(self.upscale(), Availability::Ready { .. });
         let active = |kind| state.selected.and_then(|id| state.active_job(id, kind)).is_some();
         let run = ready && self.engine.check(&Command::EnhanceRun { id: None, save: None }).is_ok();
         let export = self.has_result() && !active(JobKind::Export);

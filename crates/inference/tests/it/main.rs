@@ -3,13 +3,17 @@
 //! gives what the runner gives directly. Skips with a reason when the file is missing; `REPIXEL_MODELS_REQUIRED=1`
 //! makes that a failure.
 
-use repixel_inference::{Inference, TilePoll, UpscaleStatus};
+use repixel_inference::{Inference, TilePoll, UpscaleModel, UpscaleStatus};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn checkpoint() -> Option<PathBuf> {
+    cached("realesr-general-x4v3-pth/realesr-general-x4v3.pth")
+}
+
+fn cached(name: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("REPIXEL_MODELS_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache"), PathBuf::from);
-    let path = dir.join("realesr-general-x4v3-pth/realesr-general-x4v3.pth");
+    let path = dir.join(name);
     if path.is_file() {
         return Some(path);
     }
@@ -50,6 +54,30 @@ fn an_installed_checkpoint_makes_the_role_ready_and_runs_tiles() {
     // Installing again keeps the binding and the file.
     let again = inference.install_upscaler(&pth).unwrap();
     assert!(!again.bound, "a role already bound is left as it is");
+}
+
+/// The web-photo file installs as its own tool: that tool is ready and runs tiles through the shared client, and
+/// the General tool is left as it was.
+#[test]
+fn the_web_photo_model_installs_as_its_own_tool() {
+    let Some(file) = cached("4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.safetensors") else { return };
+    if !repixel_upscale_burn::graphics_card_answers() {
+        eprintln!("skipped: no graphics card answers here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let installed = inference.install_upscaler(&file).unwrap();
+    assert_eq!(installed.which, UpscaleModel::WebPhoto);
+    assert!(installed.bound);
+    assert!(matches!(inference.status(UpscaleModel::WebPhoto), UpscaleStatus::Ready { .. }), "{:?}", inference.status(UpscaleModel::WebPhoto));
+    assert!(matches!(inference.status(UpscaleModel::General), UpscaleStatus::Unavailable { .. }), "the other tool is untouched");
+    let (w, h) = (24u32, 16u32);
+    let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect();
+    let TilePoll::Done { width, height, .. } = wait(inference.start_tile_for(UpscaleModel::WebPhoto, rgb, w, h).unwrap()) else {
+        panic!("the tile did not finish")
+    };
+    assert_eq!((width, height), (w * 4, h * 4));
 }
 
 fn candle_cpu() -> repixel_upscale_candle::Device {

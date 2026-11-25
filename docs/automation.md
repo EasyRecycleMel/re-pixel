@@ -14,6 +14,8 @@ repixel-cli --json run '{"command":"enhance.set_scale","args":{"request":{"kind"
 repixel-cli models install realesr-general-x4v3.pth   # make a weights file the upscale model
 repixel-cli upscale photo.jpg                          # 4×, written as photo-repixel.png beside it
 repixel-cli upscale --width 6000 --format jpeg --quality 90 --out ./big *.png
+repixel-cli upscale --model web-photo --detail auto photo.jpg   # the web-photo model, at the picture's real detail
+repixel-cli models install 4xNomosWebPhoto_RealPLKSR.safetensors  # install the web-photo model (needs a graphics card)
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
 repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
   '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'
@@ -34,13 +36,25 @@ opened (exit code 1, the file named, never its path); `file.open_folder` opens t
 the folder and lists the others as `skipped`. The `batch`, `devices` and `benchmark` subcommands of the roadmap are
 added with the code that runs them.
 
+Engine commands for enhancement settings:
+- `enhance.set_model` (`{"model":"general"}` or `{"model":"web_photo"}`): which model enhancements use;
+- `enhance.set_detail` (`{"detail":{"mode":"auto"}}`, `{"mode":"full"}`, or `{"mode":"shrink","factor":2}` with a
+  factor of 2 to 4): whether the picture is shrunk to its real detail before the model runs. Auto measures it;
+  results report `detail` (the shrink used, 1 for none) and `passes` (model passes run);
+- `enhance.set_scale`.
+
+`repixel-cli upscale` takes the same as `--model general|web-photo` and `--detail auto|full|2|3|4` (Auto by
+default).
+
 Engine commands for enhancement:
 - `enhance.run` (`id` optional, the selected image otherwise; `save` optional, `{"spec": …, "folder": …}`, writes
   the result as `export.run` would as soon as it is made);
 - `enhance.run_all` (every image without a result, or all with `"again": true`; `save` as above);
 - `job.cancel`, `job.cancel_all`, `job.list`;
 - `export.run` (`id`, `spec` and `folder` optional; refused with a reason when the result was released);
-- `models.install`, and `models.status`, which also says where the model runs (`"devices": "Metal GPU + CPU"`).
+- `models.install` (a `.pth` is the General model, a RealPLKSR `.safetensors` the web-photo model; the result
+  says which), and `models.status`, which reports each model (`upscale`, `web_photo`) and where it runs
+  (`"devices": "Metal GPU"`).
 
 Their events are `job_changed`, `result_ready`, `result_released` and `models_changed`.
 

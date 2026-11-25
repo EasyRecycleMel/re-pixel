@@ -2,9 +2,10 @@
 //! the GPU's memory to one job's), exports before enhancements and otherwise in the order they were asked for. The engine sends work in and reads updates out with
 //! [`crate::Engine::poll`]; nothing here touches the engine's state.
 
-use repixel_core::{ImageId, JobId, ScaleRequest};
+use repixel_core::{ImageId, JobId, ScaleRequest, UpscaleModel};
 use repixel_enhancement::{Picture, TileRunner};
 use repixel_image_io::{DisplayImage, ImportLimits};
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,6 +29,8 @@ pub(crate) enum Task {
 pub(crate) struct EnhanceTask {
     pub path: PathBuf,
     pub request: ScaleRequest,
+    pub detail: repixel_core::SourceDetail,
+    pub model: UpscaleModel,
     pub limits: ImportLimits,
 }
 
@@ -44,7 +47,7 @@ pub(crate) enum Update {
     /// Started or advanced: `done` of `total` units.
     Progress { job: JobId, done: u32, total: u32 },
     /// An enhancement finished.
-    Enhanced { job: JobId, image: ImageId, result: Arc<DisplayImage>, model: String, seconds: f32 },
+    Enhanced { job: JobId, image: ImageId, result: Arc<DisplayImage>, model: String, seconds: f32, detail: u32, passes: u32 },
     /// An export finished; the file's name (never its folder), size and what the format could not keep.
     Exported { job: JobId, name: String, bytes: u64, warnings: Vec<String> },
     /// It failed, in words a person can read.
@@ -95,14 +98,14 @@ pub(crate) struct Worker {
     started: bool,
     updates: Receiver<Update>,
     report: Sender<Update>,
-    runner: Option<Arc<dyn TileRunner>>,
+    runners: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
     waker: Option<Waker>,
 }
 
 impl Worker {
-    pub(crate) fn new(runner: Option<Arc<dyn TileRunner>>) -> Self {
+    pub(crate) fn new(runners: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>) -> Self {
         let (report, updates) = mpsc::channel();
-        Worker { queue: Arc::new(Queue::default()), started: false, updates, report, runner, waker: None }
+        Worker { queue: Arc::new(Queue::default()), started: false, updates, report, runners, waker: None }
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {
@@ -112,12 +115,12 @@ impl Worker {
     /// Queues `work`. Errors when the worker thread could not be started.
     pub(crate) fn send(&mut self, work: Work) -> Result<(), String> {
         if !self.started {
-            let (queue, report, runner, waker) = (self.queue.clone(), self.report.clone(), self.runner.clone(), self.waker.clone());
+            let (queue, report, runners, waker) = (self.queue.clone(), self.report.clone(), self.runners.clone(), self.waker.clone());
             std::thread::Builder::new()
                 .name("repixel-jobs".to_owned())
                 .spawn(move || {
                     while let Some(work) = queue.next() {
-                        run(work, runner.as_deref(), &report, waker.as_ref());
+                        run(work, &runners, &report, waker.as_ref());
                     }
                 })
                 .map_err(|e| format!("the background worker could not start: {e}"))?;
@@ -147,7 +150,7 @@ impl Drop for Worker {
     }
 }
 
-fn run(work: Work, runner: Option<&dyn TileRunner>, report: &Sender<Update>, waker: Option<&Waker>) {
+fn run(work: Work, runners: &BTreeMap<UpscaleModel, Arc<dyn TileRunner>>, report: &Sender<Update>, waker: Option<&Waker>) {
     let send = |update: Update| {
         let _ = report.send(update);
         if let Some(wake) = waker {
@@ -161,7 +164,7 @@ fn run(work: Work, runner: Option<&dyn TileRunner>, report: &Sender<Update>, wak
     }
     send(Update::Progress { job, done: 0, total: 0 });
     let update = match work.task {
-        Task::Enhance(task) => enhance(job, work.image, &task, runner, &work.cancel, &send),
+        Task::Enhance(task) => enhance(job, work.image, &task, runners.get(&task.model).map(|r| r.as_ref()), &work.cancel, &send),
         Task::Export { image, spec, source, folder } => match repixel_image_io::write_export(&image, &spec, &source, &folder) {
             Ok(file) => Update::Exported {
                 job,
@@ -184,9 +187,17 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runner: Option<&dyn T
     };
     let picture = Picture { dimensions: source.dimensions, rgba: &source.rgba };
     let mut progress = |done: u32, total: u32| send(Update::Progress { job, done, total });
-    match repixel_enhancement::upscale(runner, picture, task.request, cancel, &mut progress) {
+    match repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress) {
         Ok(out) => match DisplayImage::from_rgba(out.dimensions, out.rgba) {
-            Some(result) => Update::Enhanced { job, image, result: Arc::new(result), model: out.model, seconds: started.elapsed().as_secs_f32() },
+            Some(result) => Update::Enhanced {
+                job,
+                image,
+                result: Arc::new(result),
+                model: out.model,
+                seconds: started.elapsed().as_secs_f32(),
+                detail: out.detail,
+                passes: out.passes,
+            },
             None => Update::Failed { job, message: "the result's pixels do not match its size".to_owned() },
         },
         Err(repixel_enhancement::EnhanceError::Cancelled) => Update::Cancelled { job },
@@ -204,7 +215,13 @@ mod tests {
             let image = DisplayImage::from_rgba(Dimensions::new(1, 1).unwrap(), vec![0; 4]).map(Arc::new);
             Task::Export { image: image.unwrap(), spec: ExportSpec::default(), source: PathBuf::from("a.png"), folder: PathBuf::from(".") }
         } else {
-            Task::Enhance(EnhanceTask { path: PathBuf::from("a.png"), request: ScaleRequest::default(), limits: ImportLimits::default() })
+            Task::Enhance(EnhanceTask {
+                path: PathBuf::from("a.png"),
+                request: ScaleRequest::default(),
+                detail: repixel_core::SourceDetail::Full,
+                model: UpscaleModel::General,
+                limits: ImportLimits::default(),
+            })
         };
         Work { job: JobId::new(job), image: ImageId::new(1), task, cancel: Arc::new(AtomicBool::new(false)) }
     }

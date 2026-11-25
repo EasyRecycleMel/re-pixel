@@ -6,7 +6,7 @@ use crate::events::Event;
 use crate::jobs::{EnhanceTask, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
-use repixel_core::{ComparisonMode, ExportSpec, ImageId, JobId, JobState, ScaleRequest};
+use repixel_core::{ComparisonMode, ExportSpec, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ pub struct Engine {
 impl Engine {
     /// An engine with an empty queue and default settings.
     pub fn new(services: Services) -> Self {
-        let worker = Worker::new(services.upscaler.clone());
+        let worker = Worker::new(services.upscalers.clone());
         Engine {
             state: State::default(),
             services,
@@ -122,14 +122,14 @@ impl Engine {
         match command {
             Command::EnhanceRun { id, .. } => {
                 let image = self.target_image(*id)?;
-                if self.services.upscaler.is_none() {
+                if self.runner().is_none() {
                     return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
                 }
                 if self.state.active_job(image.id, JobKind::Enhance).is_some() {
                     return Err(EngineError::Busy(image.id));
                 }
             }
-            Command::EnhanceRunAll { .. } if self.services.upscaler.is_none() => {
+            Command::EnhanceRunAll { .. } if self.runner().is_none() => {
                 return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
             }
             Command::ExportRun { id, .. } => {
@@ -144,6 +144,11 @@ impl Engine {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The runner of the model chosen now.
+    fn runner(&self) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
+        self.services.upscalers.get(&self.state.model)
     }
 
     /// The image `id` names, or the selected one.
@@ -165,6 +170,14 @@ impl Engine {
             Command::ImageSelect { id } => self.select(id),
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
+            Command::EnhanceSetDetail { detail } => self.set_detail(detail),
+            Command::EnhanceSetModel { model } => {
+                if self.state.model != model {
+                    self.state.model = model;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Ok(Outcome::Done)
+            }
             Command::EnhanceOutputSize => self.output_size(),
             Command::EnhanceRun { id, save } => self.enhance(id, save),
             Command::EnhanceRunAll { save, again } => self.enhance_all(save, again),
@@ -295,6 +308,15 @@ impl Engine {
         Ok(Outcome::Done)
     }
 
+    fn set_detail(&mut self, detail: repixel_core::SourceDetail) -> Result<Outcome, EngineError> {
+        detail.validate()?;
+        if self.state.detail != detail {
+            self.state.detail = detail;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
     fn output_size(&self) -> Result<Outcome, EngineError> {
         let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
         let target = self.state.scale.target_for(image.dimensions)?;
@@ -302,19 +324,21 @@ impl Engine {
     }
 
     fn models_status(&self) -> Outcome {
+        Outcome::ModelsStatus { upscale: self.availability(UpscaleModel::General), web_photo: self.availability(UpscaleModel::WebPhoto) }
+    }
+
+    /// Whether `model` can run now, from the shared client (or the stand-in runner a test installed).
+    fn availability(&self, model: UpscaleModel) -> Availability {
         use repixel_inference::UpscaleStatus;
-        let upscale = match self.services.inference.as_ref().map(|i| i.upscale_status()) {
-            Some(UpscaleStatus::Ready { connection, model }) => {
-                Availability::Ready { connection, model, devices: self.services.inference.as_ref().and_then(|i| i.devices_label()) }
-            }
-            Some(UpscaleStatus::Unavailable { reason }) => Availability::Unavailable { reason },
-            None => match self.services.upscaler.as_ref().map(|u| u.ready()) {
+        match self.services.inference.as_ref().map(|i| (i.status(model), i.devices_for(model))) {
+            Some((UpscaleStatus::Ready { connection, model }, devices)) => Availability::Ready { connection, model, devices },
+            Some((UpscaleStatus::Unavailable { reason }, _)) => Availability::Unavailable { reason },
+            None => match self.services.upscalers.get(&model).map(|u| u.ready()) {
                 Some(Ok(model)) => Availability::Ready { connection: "this session".to_owned(), model, devices: None },
                 Some(Err(reason)) => Availability::Unavailable { reason },
                 None => Availability::Unavailable { reason: NO_AI.to_owned() },
             },
-        };
-        Outcome::ModelsStatus { upscale }
+        }
     }
 
     fn install(&mut self, path: &Path) -> Result<Outcome, EngineError> {
@@ -322,7 +346,7 @@ impl Engine {
         // The file name only: errors and reports carry no paths.
         let installed = inference.install_upscaler(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
         self.events.push(Event::ModelsChanged);
-        Ok(Outcome::Installed { model: installed.model, bound: installed.bound })
+        Ok(Outcome::Installed { which: installed.which, model: installed.model, bound: installed.bound })
     }
 
     /// Queues a job for the worker and records it.
@@ -343,7 +367,7 @@ impl Engine {
         let image = self.target_image(id)?.clone();
         // Refused now, not after a decode: a malformed request or a model that cannot run.
         let _ = self.state.scale.target_for(image.dimensions)?;
-        if let Some(Err(reason)) = self.services.upscaler.as_ref().map(|u| u.ready()) {
+        if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
         self.queue_enhance(&image, save)
@@ -351,7 +375,8 @@ impl Engine {
 
     fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
-        let task = Task::Enhance(EnhanceTask { path: image.path.clone(), request: self.state.scale, limits });
+        let task =
+            Task::Enhance(EnhanceTask { path: image.path.clone(), request: self.state.scale, detail: self.state.detail, model: self.state.model, limits });
         let outcome = self.queue(JobKind::Enhance, image.id, image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
@@ -362,7 +387,7 @@ impl Engine {
     /// Queues every image without a result (all with `again`) that is not being enlarged already. An image whose
     /// size the request cannot make is skipped and the rest still run; the outcome lists the jobs started.
     fn enhance_all(&mut self, save: Option<SaveTo>, again: bool) -> Result<Outcome, EngineError> {
-        if let Some(Err(reason)) = self.services.upscaler.as_ref().map(|u| u.ready()) {
+        if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
         let todo: Vec<ImageEntry> = self
@@ -467,11 +492,11 @@ impl Engine {
         let image_of_job = job.image;
         let mut save = None;
         match update {
-            Update::Enhanced { image, result, model, seconds, .. } => {
+            Update::Enhanced { image, result, model, seconds, detail, passes, .. } => {
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
-                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, saved_as: None, in_memory: true });
+                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, saved_as: None, in_memory: true });
                     self.results.insert(image, result);
                     self.result_order.retain(|i| *i != image);
                     self.result_order.push(image);
@@ -688,7 +713,7 @@ mod tests {
     fn models_status_is_unavailable_without_the_ai_layer() {
         let mut e = Engine::new(Services::none());
         let out = e.execute(Command::ModelsStatus).unwrap();
-        assert!(matches!(out, Outcome::ModelsStatus { upscale: Availability::Unavailable { .. } }));
+        assert!(matches!(out, Outcome::ModelsStatus { upscale: Availability::Unavailable { .. }, web_photo: Availability::Unavailable { .. } }));
     }
 
     #[test]
@@ -697,10 +722,13 @@ mod tests {
         let inference = repixel_inference::Inference::with_store(dir.join("connections.json")).unwrap();
         let mut e = Engine::new(Services::none().with_inference(inference));
         // An empty shared store binds nothing: the client's reason comes through unchanged.
-        let Outcome::ModelsStatus { upscale: Availability::Unavailable { reason } } = e.execute(Command::ModelsStatus).unwrap() else {
+        let Outcome::ModelsStatus { upscale: Availability::Unavailable { reason }, web_photo: Availability::Unavailable { reason: web } } =
+            e.execute(Command::ModelsStatus).unwrap()
+        else {
             panic!("an empty store cannot be ready")
         };
         assert!(!reason.contains("not set up in this session"), "{reason}");
+        assert!(!web.contains("not set up in this session"), "{web}");
     }
 
     /// A stand-in model: nearest neighbour at `scale`. Tiles finish at once, or with `hold`, never until cancelled.
@@ -752,6 +780,10 @@ mod tests {
             64 * 64
         }
 
+        fn scale(&self) -> u32 {
+            self.scale
+        }
+
         fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
             let s = self.scale;
             let mut out = Vec::with_capacity(rgb.len() * (s * s) as usize);
@@ -799,6 +831,24 @@ mod tests {
         }
         assert_ne!(names[0], names[1], "a second export takes a new name");
         assert!(names.iter().all(|n| dir.path().join(n).is_file() && !n.contains(&*dir.path().to_string_lossy())));
+    }
+
+    #[test]
+    fn the_chosen_model_runs_at_the_chosen_real_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 16, 12);
+        let web = Arc::new(Nearest { scale: 4, hold: false, ready: Ok("Web stand-in".into()) });
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)).with_upscaler_for(UpscaleModel::WebPhoto, web));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::WebPhoto }).unwrap();
+        e.execute(Command::EnhanceSetDetail { detail: repixel_core::SourceDetail::shrink(2).unwrap() }).unwrap();
+        assert!(e.execute(Command::EnhanceSetDetail { detail: repixel_core::SourceDetail::Shrink { factor: 9 } }).is_err());
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        let result = e.state().selected_image().and_then(|i| i.result.clone()).unwrap();
+        assert_eq!(result.model, "Web stand-in");
+        assert_eq!(result.detail, 2, "shrunk as asked, not as the refused setting");
+        assert_eq!((result.width, result.height), (64, 48), "back up to the size asked for");
     }
 
     #[test]

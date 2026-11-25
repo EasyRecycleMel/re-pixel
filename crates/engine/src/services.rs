@@ -1,8 +1,9 @@
 //! Services the engine uses from lower layers, as traits. The image I/O layer implements [`ImageProbe`] over
 //! the shared Craft codecs; tests implement it with fixtures.
 
-use repixel_core::Dimensions;
+use repixel_core::{Dimensions, UpscaleModel};
 use repixel_enhancement::TileRunner;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
@@ -72,8 +73,8 @@ pub struct Services {
     pub probe: Option<Box<dyn ImageProbe>>,
     /// The shared Craft AI client, for `models.status` and `models.install`.
     pub inference: Option<Arc<repixel_inference::Inference>>,
-    /// What runs the model's tiles for `enhance.run`: the shared client in the app, a stand-in in tests.
-    pub upscaler: Option<Arc<dyn TileRunner>>,
+    /// What runs each model's tiles for `enhance.run`: the shared client in the app, stand-ins in tests.
+    pub upscalers: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
 }
 
 impl Services {
@@ -95,14 +96,21 @@ impl Services {
     /// With the shared AI client, which also runs the upscaler's tiles.
     pub fn with_inference(mut self, inference: repixel_inference::Inference) -> Self {
         let inference = Arc::new(inference);
-        self.upscaler = Some(inference.clone());
+        for model in UpscaleModel::ALL {
+            self.upscalers.insert(model, Arc::new(repixel_enhancement::ModelTiles::new(inference.clone(), model)));
+        }
         self.inference = Some(inference);
         self
     }
 
-    /// With `runner` for `enhance.run` (tests use a stand-in model).
-    pub fn with_upscaler(mut self, runner: Arc<dyn TileRunner>) -> Self {
-        self.upscaler = Some(runner);
+    /// With `runner` for the General model (tests use a stand-in).
+    pub fn with_upscaler(self, runner: Arc<dyn TileRunner>) -> Self {
+        self.with_upscaler_for(UpscaleModel::General, runner)
+    }
+
+    /// With `runner` for `model`.
+    pub fn with_upscaler_for(mut self, model: UpscaleModel, runner: Arc<dyn TileRunner>) -> Self {
+        self.upscalers.insert(model, runner);
         self
     }
 

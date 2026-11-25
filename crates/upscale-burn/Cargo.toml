@@ -36,3 +36,7 @@ craft-ai-engine = { workspace = true }
 repixel-upscale-candle = { workspace = true }
 candle-core = { version = "=0.11.1", default-features = false }
 repixel-tiling = { workspace = true }
+# Test only: the independent ONNX runtime the shared rten engine uses, to check RealPLKSR against darktable's ONNX
+# export of published RealPLKSR weights.
+rten = { version = "=0.28.0", default-features = false, features = ["onnx_format"] }
+rten-tensor = "=0.28.0"

@@ -12,17 +12,21 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod comparison;
+pub mod detail;
 pub mod dimensions;
 pub mod error;
 pub mod export;
 pub mod ids;
 pub mod job;
+pub mod model;
 pub mod scale;
 
 pub use comparison::ComparisonMode;
+pub use detail::{MAX_SHRINK, SourceDetail};
 pub use dimensions::{Dimensions, MAX_EDGE, MAX_PIXELS};
 pub use error::CoreError;
 pub use export::{ExportFormat, ExportSpec, JpegQuality};
 pub use ids::{ImageId, JobId};
 pub use job::JobState;
+pub use model::UpscaleModel;
 pub use scale::{NativeScale, Resample, ScalePlan, ScaleRequest};

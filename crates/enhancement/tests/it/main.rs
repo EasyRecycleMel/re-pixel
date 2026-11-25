@@ -1,8 +1,8 @@
 //! The pipeline against stand-in models: tiling is exact, sizes and alpha come out as asked, and cancellation,
 //! failures and an unready model are reported, never papered over.
 
-use repixel_core::{Dimensions, ScaleRequest};
-use repixel_enhancement::{EnhanceError, Picture, RunningTile, TilePoll, TileRunner, upscale};
+use repixel_core::{Dimensions, ScaleRequest, SourceDetail};
+use repixel_enhancement::{EnhanceError, Picture, RunningTile, TilePoll, TileRunner, detail_scale, upscale};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -38,6 +38,8 @@ struct Fake {
     /// Polls before a tile reports done.
     polls: u32,
     sizes: Mutex<Vec<(u32, u32)>>,
+    /// Whether the pipeline should blend this model's tiles.
+    blend: bool,
 }
 
 impl Fake {
@@ -51,6 +53,7 @@ impl Fake {
             started: AtomicU32::new(0),
             polls: 0,
             sizes: Mutex::new(Vec::new()),
+            blend: false,
         }
     }
 }
@@ -92,6 +95,14 @@ impl TileRunner for Fake {
         self.max_pixels
     }
 
+    fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    fn blends(&self) -> bool {
+        self.blend
+    }
+
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
         let n = self.started.fetch_add(1, Ordering::SeqCst);
         self.sizes.lock().unwrap().push((w, h));
@@ -117,7 +128,7 @@ fn rgb_of(rgba: &[u8]) -> Vec<u8> {
 
 fn run(fake: &Fake, w: u32, h: u32, px: &[u8], request: ScaleRequest) -> Result<repixel_enhancement::Enhanced, EnhanceError> {
     let picture = Picture { dimensions: Dimensions::new(w, h).unwrap(), rgba: px };
-    upscale(fake, picture, request, &AtomicBool::new(false), &mut |_, _| {})
+    upscale(fake, picture, request, SourceDetail::Full, &AtomicBool::new(false), &mut |_, _| {})
 }
 
 #[test]
@@ -155,7 +166,7 @@ fn cancelling_stops_before_the_next_tile() {
     let cancel = AtomicBool::new(false);
     let picture = Picture { dimensions: Dimensions::new(w, h).unwrap(), rgba: &px };
     let mut seen = Vec::new();
-    let result = upscale(&fake, picture, ScaleRequest::default(), &cancel, &mut |done, total| {
+    let result = upscale(&fake, picture, ScaleRequest::default(), SourceDetail::Full, &cancel, &mut |done, total| {
         seen.push((done, total));
         if done == 1 {
             cancel.store(true, Ordering::Release);
@@ -180,5 +191,56 @@ fn an_unready_model_and_a_failing_one_are_reported() {
 fn pixels_that_do_not_match_the_size_are_refused() {
     let fake = Fake::new(1, 4, 64);
     let picture = Picture { dimensions: Dimensions::new(8, 8).unwrap(), rgba: &[0; 10] };
-    assert!(matches!(upscale(&fake, picture, ScaleRequest::default(), &AtomicBool::new(false), &mut |_, _| {}), Err(EnhanceError::Invalid(_))));
+    assert!(matches!(
+        upscale(&fake, picture, ScaleRequest::default(), SourceDetail::Full, &AtomicBool::new(false), &mut |_, _| {}),
+        Err(EnhanceError::Invalid(_))
+    ));
+}
+
+/// A picture `k` times larger than its detail: a small one enlarged with a smooth filter.
+fn enlarged(w: u32, h: u32, k: u32) -> (Vec<u8>, u32, u32) {
+    use craft::develop::raster::Image as Plane;
+    use craft::develop::raster::resample::{Filter, resize};
+    let small = rgba(w, h, |_, _| 255);
+    let (bw, bh) = (w * k, h * k);
+    let mut out = vec![255u8; (bw * bh * 4) as usize];
+    for c in 0..3 {
+        let plane = Plane { width: w as usize, height: h as usize, data: small.iter().skip(c).step_by(4).map(|&v| f32::from(v)).collect() };
+        for (i, v) in resize(&plane, bw as usize, bh as usize, Filter::Lanczos3).data.into_iter().enumerate() {
+            out[i * 4 + c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    (out, bw, bh)
+}
+
+#[test]
+fn an_enlarged_picture_is_measured_and_a_sharp_one_is_left_whole() {
+    let sharp = rgba(200, 150, |_, _| 255);
+    assert_eq!(detail_scale(&sharp, 200, 150), 1, "fine detail: no shrink");
+    let (big, w, h) = enlarged(60, 45, 4);
+    // Conservative: an enlarged picture reads as enlarged (2 or more), never as sharp.
+    assert!(detail_scale(&big, w, h) >= 2, "an enlarged picture reads as enlarged: {}", detail_scale(&big, w, h));
+}
+
+#[test]
+fn a_shrunk_picture_is_brought_back_up_in_chained_passes() {
+    let fake = Fake::new(1, 4, 64);
+    let px = rgba(40, 40, |_, _| 255);
+    let picture = Picture { dimensions: Dimensions::new(40, 40).unwrap(), rgba: &px };
+    let out =
+        upscale(&fake, picture, ScaleRequest::Factor { factor: 4.0 }, SourceDetail::Shrink { factor: 4 }, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!(out.dimensions, Dimensions::new(160, 160).unwrap());
+    assert_eq!((out.detail, out.passes), (4, 2));
+    let sizes = fake.sizes.lock().unwrap().clone();
+    assert_eq!(sizes.first(), Some(&(10, 10)), "the first pass works at the real detail size");
+    assert!(sizes.contains(&(40, 40)), "the second pass enlarges the first's output: {sizes:?}");
+}
+
+#[test]
+fn a_blended_model_runs_a_picture_that_fits_whole() {
+    let fake = Fake { blend: true, ..Fake::new(1, 4, 64) };
+    let px = rgba(40, 30, |_, _| 255);
+    let out = run(&fake, 40, 30, &px, ScaleRequest::Factor { factor: 4.0 }).unwrap();
+    assert_eq!(out.tiles, 1, "one tile, so no seams");
+    assert_eq!(rgb_of(&out.rgba), box_model(&rgb_of(&px), 40, 30, 1, 4));
 }

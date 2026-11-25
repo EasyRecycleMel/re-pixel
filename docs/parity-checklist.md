@@ -1,7 +1,7 @@
 # Workflow checklist
 
 The professional upscaling workflow RePixel aims for, described in our own words, and where each part stands
-(2026-11-24). ✅ done · 🟡 partial · ⬜ not started.
+(2026-11-25). ✅ done · 🟡 partial · ⬜ not started.
 
 | Area | Item | State |
 |---|---|---|
@@ -12,15 +12,16 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Viewport | Zoom, pan, fit, actual pixels, large images beyond one texture | ✅ framework canvas |
 | Viewport | Original / enhanced / split / side by side | ✅ split divider dragged or moved by keyboard; side by side panes pan and zoom together |
 | Viewport | Quick preview of a region before the whole image | ⬜ |
-| Enhancement | Model choice through the shared AI picker | 🟡 one model, installed through the shared AI client; no picker in the window yet |
-| Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | ⬜ |
+| Enhancement | Model choice through the shared AI picker | 🟡 two models (General, Web photo), each its own shared-client tool, chosen in the panel, the engine and the CLI; not the shared picker widget |
+| Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | 🟡 Web photo (downscaled, recompressed photos); no face recovery or generative restoration |
+| Enhancement | Pictures that were enlarged before: work at their real detail | ✅ Auto measures it and shrinks first (or ½, ⅓, ¼, as is), then chained model passes to the size asked for |
 | Enhancement | Strength controls (denoise, sharpen, compression repair) | ⬜ |
 | Enhancement | Scale factors, custom width/height, output size readout | ✅ 1, 2, 4, 6 and 8×, or Custom width or height in pixels (in proportion); exact sizes in the engine and CLI |
 | Enhancement | Native AI scale vs. conventional resampling kept apart | ✅ the model makes 4×, then the result is resampled to the size asked for |
-| Processing | Seamless tiles | ✅ exact, no blending (tiled equals whole within 0/255) |
+| Processing | Seamless tiles | ✅ General: exact (tiled equals whole within 0/255); Web photo: runs whole up to 768 px, blended tiles beyond (no visible seam; not measured against whole) |
 | Processing | Memory budget for very large results | 🟡 saved results are released past 4 GiB (oldest first); one very large result is still held whole |
 | Processing | Progress and cancellation | ✅ per tile, in the panel, the status bar and the CLI |
-| Processing | GPU acceleration | 🟡 Metal and CPU together on Apple Silicon (about 10 µs per source pixel on an M4), shown in the panel and status bar; no GPU path on Windows or Linux |
+| Processing | GPU acceleration | 🟡 the graphics card through Burn on Apple Silicon (General: about 4 µs per source pixel end to end on an M4; Web photo: about 17 µs), shown in the panel and status bar; registered but not measured on Windows or Linux |
 | Processing | Batch over the whole queue | ✅ Enhance All (window, `enhance.run_all`, CLI), Stop All, each result saved as it is made when asked |
 | Export | Format, quality, destination, never overwrite the source | ✅ PNG or JPEG with quality, name suffix, beside each original or a chosen folder, sRGB profile, never overwrites; in the panel, Preferences and the CLI |
 | Export | TIFF, 16-bit, keeping metadata and the original colour profile | ⬜ |

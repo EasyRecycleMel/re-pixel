@@ -234,6 +234,10 @@ impl repixel_enhancement::TileRunner for Nearest {
         256 * 256
     }
 
+    fn scale(&self) -> u32 {
+        4
+    }
+
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
         let mut out = Vec::with_capacity(rgb.len() * 16);
         for y in 0..h * 4 {
@@ -306,4 +310,23 @@ fn a_custom_width_sets_the_output_size() {
     assert_eq!(request, Some(repixel_core::ScaleRequest::Width { width: 100 }));
     let shown = texts(&fixture);
     assert!(shown.iter().any(|t| t.starts_with("100 \u{d7} 75")), "the output follows the width, in proportion: {shown:?}");
+}
+
+#[test]
+fn the_panel_chooses_the_model_and_the_real_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    let web = fixture.by_label("Web photo").expect("the model choice is in the panel");
+    fixture.click(&web).settle();
+    let model = app.borrow().as_ref().map(|a| a.engine().state().model);
+    assert_eq!(model, Some(repixel_core::UpscaleModel::WebPhoto));
+    let shown = texts(&fixture);
+    assert!(shown.iter().any(|t| t == "No model available"), "a model that is not installed says so: {shown:?}");
+    let half = fixture.by_label("\u{bd}").expect("the real-detail choice is in the panel");
+    fixture.click(&half).settle();
+    let detail = app.borrow().as_ref().map(|a| a.engine().state().detail);
+    assert_eq!(detail, Some(repixel_core::SourceDetail::Shrink { factor: 2 }));
 }

@@ -27,7 +27,7 @@ use craft::ui::popover::DropVeil;
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TileGrid};
-use repixel_core::{ComparisonMode, ImageId, JobState, ScaleRequest};
+use repixel_core::{ComparisonMode, ImageId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{Availability, Command, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
@@ -426,6 +426,10 @@ impl ItemSource<usize> for Order<'_> {}
 /// The scale control's entry for a size in pixels (any request other than one of [`FACTORS`]).
 const CUSTOM: u32 = 0;
 
+/// The real-detail control's entries besides the shrinks 2, 3 and 4.
+const DETAIL_AUTO: u32 = 0;
+const DETAIL_FULL: u32 = 1;
+
 /// What the Enhancement panel's fields hold between passes. A field writes its draft into its value as it is typed,
 /// so each value lives here and is reset only when what it shows changes underneath (another image, a new size, a
 /// setting changed in Preferences).
@@ -461,6 +465,8 @@ impl Drafts {
 /// What the Enhancement panel asks of the app after it is drawn.
 #[derive(Default)]
 struct PanelEdits {
+    model: Option<UpscaleModel>,
+    detail: Option<u32>,
     factor: Option<u32>,
     width: Option<u32>,
     height: Option<u32>,
@@ -509,11 +515,22 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
     let last_enhance = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance).cloned();
     let last_export = jobs.iter().rev().find(|j| j.kind == JobKind::Export).cloned();
     let waiting = state.jobs.iter().filter(|j| j.kind == JobKind::Enhance && !j.state.is_final()).count();
+    let current_model = state.model;
+    let model_entries: Vec<Entry<UpscaleModel>> = UpscaleModel::ALL.iter().map(|&m| Entry::new(m, tr.t(m.label()))).collect();
+    let detail_key = match state.detail {
+        SourceDetail::Auto => DETAIL_AUTO,
+        SourceDetail::Full => DETAIL_FULL,
+        SourceDetail::Shrink { factor } => factor,
+    };
     let mut edits = PanelEdits::default();
     let drafts = &mut app.drafts;
     drafts.sync(target, prefs.quality, &prefs.suffix);
 
     let _ = Section::new(tr.t("AI Model")).show(ui, |ui, _| {
+        Field::new(tr.t("Model")).show(ui, |ui, _| {
+            let out = Segmented::new(tr.t("Model"), Bind::given(current_model), &model_entries).enabled(active.is_none()).show(ui);
+            edits.model = out.events.committed().copied();
+        });
         let _ = Text::new(model.clone()).role(TypeRole::BodyStrong).show(ui);
         if let Some(devices) = &devices {
             let _ = Text::new(format!("{} {devices}", tr.t("Runs on"))).shade(Shade::Muted).show(ui);
@@ -544,6 +561,23 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
                 edits.height = out.edit.events.committed().copied().flatten().map(|h| h.round() as u32);
             });
         }
+        let details = [
+            Entry::new(DETAIL_AUTO, tr.t("Auto")),
+            Entry::new(DETAIL_FULL, tr.t("As is")),
+            Entry::new(2, "\u{bd}".to_owned()),
+            Entry::new(3, "\u{2153}".to_owned()),
+            Entry::new(4, "\u{bc}".to_owned()),
+        ];
+        Field::new(tr.t("Real detail")).show(ui, |ui, _| {
+            let out = Segmented::new(tr.t("Real detail"), Bind::given(detail_key), &details).enabled(active.is_none()).show(ui);
+            edits.detail = out.events.committed().copied();
+        });
+        let hint = match detail_key {
+            DETAIL_AUTO => tr.t("Shrinks a picture that was enlarged before, so the model works at its real detail."),
+            DETAIL_FULL => tr.t("The picture as it is."),
+            _ => tr.t("Shrinks the picture first, then the model enlarges it in passes."),
+        };
+        let _ = Text::new(hint).shade(Shade::Muted).show(ui);
         Field::new(tr.t("Output")).show(ui, |ui, _| {
             let _ = Text::new(output.clone()).shade(Shade::Muted).show(ui);
         });
@@ -625,7 +659,10 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
         if let Some(result) = selected.as_ref().and_then(|i| i.result.clone()) {
             ui.add_space(ui.spacing().item_spacing.y);
             Field::new(tr.t("Result")).show(ui, |ui, _| {
-                let line = format!("{} \u{d7} {} \u{b7} {:.1} s", result.width, result.height, result.seconds);
+                let mut line = format!("{} \u{d7} {} \u{b7} {:.1} s", result.width, result.height, result.seconds);
+                if result.detail > 1 {
+                    line.push_str(&format!(" \u{b7} {} {}\u{d7}, {} {}", tr.t("shrunk"), result.detail, result.passes, tr.t("passes")));
+                }
                 let _ = Text::new(line).shade(Shade::Muted).show(ui);
             });
             if !result.in_memory {
@@ -651,6 +688,18 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
 
 /// Applies what the Enhancement panel asked for: engine changes through commands, export choices to the settings.
 fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_core::Dimensions>) {
+    if let Some(model) = edits.model {
+        app.dispatch(Command::EnhanceSetModel { model });
+    }
+    let detail = match edits.detail {
+        Some(DETAIL_AUTO) => Some(SourceDetail::Auto),
+        Some(DETAIL_FULL) => Some(SourceDetail::Full),
+        Some(k) => SourceDetail::shrink(k).ok(),
+        None => None,
+    };
+    if let Some(detail) = detail {
+        app.dispatch(Command::EnhanceSetDetail { detail });
+    }
     match (edits.factor, target) {
         (Some(CUSTOM), Some(target)) => app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Width { width: target.width() } }),
         (Some(CUSTOM), None) => {}
