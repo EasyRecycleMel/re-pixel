@@ -40,10 +40,37 @@ development like the first model until its training data terms are reviewed.
 | Restormer | [swz30/Restormer](https://github.com/swz30/Restormer) | MIT | Not checked | Allowed | Phase 5 candidate |
 | SCUNet | [cszn/SCUNet](https://github.com/cszn/SCUNet) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
 | FBCNN | [jiaxi-jiang/FBCNN](https://github.com/jiaxi-jiang/FBCNN) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
-| GFPGAN | [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) | Apache-2.0 *except third-party components listed in its LICENSE* (GitHub: NOASSERTION) | Not checked; depends on face-detection weights from other projects | Needs a per-component review | Blocked until every component is reviewed |
-| SeedVR / SeedVR2 | [ByteDance-Seed/SeedVR](https://github.com/ByteDance-Seed/SeedVR) | Apache-2.0 | Not checked | Allowed | Phase 8 (experimental, generative) |
+| GFPGAN (v1.4) | [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) | Apache-2.0 *except third-party components listed in its LICENSE* (StyleGAN2: NVIDIA, research only; DFDNet: CC BY-NC-SA 4.0) | Not stated. Asked upstream ([TencentARC/GFPGAN#652](https://github.com/TencentARC/GFPGAN/issues/652)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | Not offered. A candidate only for a file the person installs themselves, if the owner decides so |
+| RestoreFormer++ | [wzhouxiff/RestoreFormerPlusPlus](https://github.com/wzhouxiff/RestoreFormerPlusPlus) | Apache-2.0 | Not stated. Asked upstream ([#22](https://github.com/wzhouxiff/RestoreFormerPlusPlus/issues/22)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | As GFPGAN |
+| PMRF (blind face restoration) | [ohayonguy/PMRF](https://github.com/ohayonguy/PMRF) | MIT | Not stated (Hugging Face `ohayonguy/PMRF_blind_face_image_restoration`). Trained on FFHQ at 512 px | Weights: no licence to check against | Not offered; also heavy (a 25-step flow on HDiT with neighbourhood attention) |
+| GPEN | [yangxy/GPEN](https://github.com/yangxy/GPEN) | "For academic and non-commercial use only" (README) | The public weights are a reduced model "due to commercial issues" | **Not allowed** | **Excluded** |
+| 4xFaceUpDAT, 4xFaceUpSharpDAT | [Phips/4xFaceUpDAT](https://huggingface.co/Phips/4xFaceUpDAT) (Philip Hofmann) | No code used | **CC-BY-4.0** (model card). Trained on his "FaceUp" dataset, whose image source is not stated (its predecessor, 4xFFHQDAT, used FFHQ) | Allowed, with credit | Candidate: a 4× upscaler for face crops (DAT, a transformer), not a face-prior restorer. Needs the dataset's source first |
+| SeedVR / SeedVR2 | [ByteDance-Seed/SeedVR](https://github.com/ByteDance-Seed/SeedVR) | Apache-2.0 | **Apache-2.0** (SeedVR2-3B model card, checked 2026-11-25). Training data not disclosed | Allowed | Phase 8 (experimental, generative): one-step restoration of whole pictures, faces included. 3B parameters, about 12 GB of GPU memory at 512 px (community measurement) |
 | CodeFormer | [sczhou/CodeFormer](https://github.com/sczhou/CodeFormer) | S-Lab License 1.0: **non-commercial only** | — | **Not allowed** | **Excluded** |
 | SUPIR | [Fanghua-Yu/SUPIR](https://github.com/Fanghua-Yu/SUPIR) | SUPIR Software License Agreement (proprietary, SupPixel Pty Ltd) | — | **Not allowed** | **Excluded** |
+
+## Faces
+
+Every face restorer above was trained on **FFHQ**. NVIDIA publishes the dataset (its collection, metadata and crops)
+under CC BY-NC-SA 4.0. Each image keeps its own Flickr licence: CC BY 2.0, CC BY-NC 2.0, Public Domain Mark 1.0,
+CC0 1.0 or U.S. Government Works, recorded per image in `ffhq-dataset-v2.json`. Whether a model trained on the
+collection inherits its non-commercial term is unsettled, and no restorer's publisher has said. So **no face
+restorer is offered by RePixel today**.
+
+A restorer needs a face detector with landmarks, for alignment. Two Craft apps already have one:
+
+| Detector | Used by | Weights licence | Trained on |
+|---|---|---|---|
+| libfacedetection (YuNet design, about 100 KB) | PhotoCraft (`crates/algo/src/faces.rs`, a Rust port) | BSD-3-Clause | WIDER FACE (flagged in LightCraft for its maintainers) |
+| YuNet 2023mar (232 KB) | LightCraft (`lightcraft-faces`, with 5-point alignment) | MIT | WIDER FACE |
+
+Under the shared rules, RePixel should reuse one of these from craft-libs rather than add a third copy. Neither is in
+craft-libs yet.
+
+LightCraft's policy for face models is a Craft precedent:
+- Its built-in list holds only models whose terms let the project point at them.
+- A person may add any other model file for their own use, after a licence prompt they must accept.
+- LightCraft never downloads, hosts or links such files.
 
 ## Artifact format
 
