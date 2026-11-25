@@ -84,6 +84,12 @@ pub fn check_weights(weights: &Path) -> Result<(), AiError> {
     LoadedSrvgg::load(weights, Device::Cpu).map(drop)
 }
 
+/// Where a model on `devices` runs, in a few words for a status bar: "Metal GPU + CPU".
+pub fn devices_label(devices: &[Device]) -> String {
+    let names: Vec<&str> = devices.iter().map(|d| if d.is_metal() { "Metal GPU" } else { "CPU" }).collect();
+    names.join(" + ")
+}
+
 /// What a person reads about where the model runs.
 pub fn device_label(device: &Device) -> &'static str {
     if device.is_metal() { "Apple GPU (Metal)" } else { "processor (CPU)" }

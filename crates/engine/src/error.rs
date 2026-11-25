@@ -31,6 +31,9 @@ pub enum EngineError {
     /// The image has no enhanced result yet.
     #[error("{0} has no enhanced result yet")]
     NoResult(ImageId),
+    /// The image's result was saved and then released from memory to make room; enhance it again to see it.
+    #[error("{0}'s result was saved and released from memory; enhance it again to compare or export it")]
+    Released(ImageId),
     /// The image already has a job of this kind running or waiting.
     #[error("{0} is already being worked on")]
     Busy(ImageId),

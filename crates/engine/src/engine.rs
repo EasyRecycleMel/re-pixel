@@ -1,6 +1,6 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, Outcome, Skipped};
+use crate::commands::{Availability, Command, Outcome, SaveTo, Skipped};
 use crate::error::EngineError;
 use crate::events::Event;
 use crate::jobs::{EnhanceTask, Task, Update, Work, Worker};
@@ -21,6 +21,9 @@ const NO_DECODER: &str = "this build has no image decoder installed";
 const NO_UPSCALER: &str = "this build has no upscaler installed";
 const NO_AI: &str = "the shared AI layer is not set up in this session";
 
+/// How many bytes of enhanced pixels a session keeps before it releases saved results (oldest first).
+pub const DEFAULT_RESULT_BUDGET: u64 = 4 << 30;
+
 /// The application engine. One per session (one desktop window, one CLI invocation, one MCP server).
 pub struct Engine {
     state: State,
@@ -33,13 +36,41 @@ pub struct Engine {
     cancels: HashMap<JobId, Arc<AtomicBool>>,
     /// Each image's enhanced pixels.
     results: HashMap<ImageId, Arc<DisplayImage>>,
+    /// The images with pixels held, least recently made or selected first.
+    result_order: Vec<ImageId>,
+    /// The bytes of results held before saved ones are released.
+    result_budget: u64,
+    /// Where to save each enhancement's result once it is made.
+    saves: HashMap<JobId, SaveTo>,
+    /// The enhancement job whose result each export job writes.
+    exported_from: HashMap<JobId, JobId>,
 }
 
 impl Engine {
     /// An engine with an empty queue and default settings.
     pub fn new(services: Services) -> Self {
         let worker = Worker::new(services.upscaler.clone());
-        Engine { state: State::default(), services, events: Vec::new(), next_image: 1, next_job: 1, worker, cancels: HashMap::new(), results: HashMap::new() }
+        Engine {
+            state: State::default(),
+            services,
+            events: Vec::new(),
+            next_image: 1,
+            next_job: 1,
+            worker,
+            cancels: HashMap::new(),
+            results: HashMap::new(),
+            result_order: Vec::new(),
+            result_budget: DEFAULT_RESULT_BUDGET,
+            saves: HashMap::new(),
+            exported_from: HashMap::new(),
+        }
+    }
+
+    /// Keeps at most `bytes` of enhanced pixels before releasing saved results, oldest first; the selected image's
+    /// result and unsaved results are never released.
+    pub fn set_result_budget(&mut self, bytes: u64) {
+        self.result_budget = bytes;
+        self.release_results();
     }
 
     /// Calls `waker` (from the worker thread) whenever a background job has news for [`Engine::poll`].
@@ -89,7 +120,7 @@ impl Engine {
             return Err(EngineError::Unavailable { command: command.id(), reason: NO_DECODER });
         }
         match command {
-            Command::EnhanceRun { id } => {
+            Command::EnhanceRun { id, .. } => {
                 let image = self.target_image(*id)?;
                 if self.services.upscaler.is_none() {
                     return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
@@ -98,10 +129,13 @@ impl Engine {
                     return Err(EngineError::Busy(image.id));
                 }
             }
+            Command::EnhanceRunAll { .. } if self.services.upscaler.is_none() => {
+                return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
+            }
             Command::ExportRun { id, .. } => {
                 let image = self.target_image(*id)?;
                 if !self.results.contains_key(&image.id) {
-                    return Err(EngineError::NoResult(image.id));
+                    return Err(if image.result.is_some() { EngineError::Released(image.id) } else { EngineError::NoResult(image.id) });
                 }
             }
             Command::ModelsInstall { .. } if self.services.inference.is_none() => {
@@ -132,8 +166,10 @@ impl Engine {
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceOutputSize => self.output_size(),
-            Command::EnhanceRun { id } => self.enhance(id),
+            Command::EnhanceRun { id, save } => self.enhance(id, save),
+            Command::EnhanceRunAll { save, again } => self.enhance_all(save, again),
             Command::JobCancel { id } => self.cancel(id),
+            Command::JobCancelAll => Ok(self.cancel_all()),
             Command::JobList => Ok(Outcome::Jobs { jobs: self.state.jobs.clone() }),
             Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
@@ -221,6 +257,7 @@ impl Engine {
         if self.state.selected != Some(id) {
             self.state.selected = Some(id);
             self.events.push(Event::SelectionChanged { selected: Some(id) });
+            self.touch_result(id);
         }
         Ok(Outcome::Done)
     }
@@ -232,6 +269,7 @@ impl Engine {
         };
         self.state.images.remove(index);
         self.results.remove(&id);
+        self.result_order.retain(|i| *i != id);
         // Its unfinished jobs have nothing left to work for.
         for job in self.state.jobs.iter_mut().filter(|j| j.image == id && !j.state.is_final()) {
             if let Some(flag) = self.cancels.get(&job.id) {
@@ -266,10 +304,12 @@ impl Engine {
     fn models_status(&self) -> Outcome {
         use repixel_inference::UpscaleStatus;
         let upscale = match self.services.inference.as_ref().map(|i| i.upscale_status()) {
-            Some(UpscaleStatus::Ready { connection, model }) => Availability::Ready { connection, model },
+            Some(UpscaleStatus::Ready { connection, model }) => {
+                Availability::Ready { connection, model, devices: self.services.inference.as_ref().map(|i| i.devices_label()) }
+            }
             Some(UpscaleStatus::Unavailable { reason }) => Availability::Unavailable { reason },
             None => match self.services.upscaler.as_ref().map(|u| u.ready()) {
-                Some(Ok(model)) => Availability::Ready { connection: "this session".to_owned(), model },
+                Some(Ok(model)) => Availability::Ready { connection: "this session".to_owned(), model, devices: None },
                 Some(Err(reason)) => Availability::Unavailable { reason },
                 None => Availability::Unavailable { reason: NO_AI.to_owned() },
             },
@@ -299,27 +339,105 @@ impl Engine {
         Ok(Outcome::Started { job: entry })
     }
 
-    fn enhance(&mut self, id: Option<ImageId>) -> Result<Outcome, EngineError> {
+    fn enhance(&mut self, id: Option<ImageId>, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         let image = self.target_image(id)?.clone();
         // Refused now, not after a decode: a malformed request or a model that cannot run.
         let _ = self.state.scale.target_for(image.dimensions)?;
         if let Some(Err(reason)) = self.services.upscaler.as_ref().map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
+        self.queue_enhance(&image, save)
+    }
+
+    fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
         let task = Task::Enhance(EnhanceTask { path: image.path.clone(), request: self.state.scale, limits });
-        self.queue(JobKind::Enhance, image.id, image.file_name(), task)
+        let outcome = self.queue(JobKind::Enhance, image.id, image.file_name(), task)?;
+        if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
+            self.saves.insert(job.id, save);
+        }
+        Ok(outcome)
+    }
+
+    /// Queues every image without a result (all with `again`) that is not being enlarged already. An image whose
+    /// size the request cannot make is skipped and the rest still run; the outcome lists the jobs started.
+    fn enhance_all(&mut self, save: Option<SaveTo>, again: bool) -> Result<Outcome, EngineError> {
+        if let Some(Err(reason)) = self.services.upscaler.as_ref().map(|u| u.ready()) {
+            return Err(EngineError::NotReady(reason));
+        }
+        let todo: Vec<ImageEntry> = self
+            .state
+            .images
+            .iter()
+            .filter(|i| (again || i.result.is_none()) && self.state.active_job(i.id, JobKind::Enhance).is_none())
+            .filter(|i| self.state.scale.target_for(i.dimensions).is_ok())
+            .cloned()
+            .collect();
+        let mut jobs = Vec::with_capacity(todo.len());
+        for image in &todo {
+            if let Outcome::Started { job } = self.queue_enhance(image, save.clone())? {
+                jobs.push(job);
+            }
+        }
+        Ok(Outcome::Jobs { jobs })
+    }
+
+    /// Asks every unfinished job to stop.
+    fn cancel_all(&mut self) -> Outcome {
+        let ids: Vec<JobId> = self.state.jobs.iter().filter(|j| !j.state.is_final() && !j.cancel_requested).map(|j| j.id).collect();
+        for id in ids {
+            let _ = self.cancel(id);
+        }
+        Outcome::Done
+    }
+
+    /// Moves `image`'s result to the back of the release order (it was just made or looked at).
+    fn touch_result(&mut self, image: ImageId) {
+        if let Some(at) = self.result_order.iter().position(|i| *i == image) {
+            let id = self.result_order.remove(at);
+            self.result_order.push(id);
+        }
+    }
+
+    /// Releases saved results, least recently made or selected first, until the held pixels fit the budget. The
+    /// selected image's result and results not saved yet are kept.
+    fn release_results(&mut self) {
+        let mut held: u64 = self.results.values().map(|r| r.rgba.len() as u64).sum();
+        let mut at = 0;
+        while held > self.result_budget && at < self.result_order.len() {
+            let image = self.result_order[at];
+            let saved = self.state.image(image).and_then(|i| i.result.as_ref()).is_some_and(|r| r.saved_as.is_some());
+            if Some(image) == self.state.selected || !saved {
+                at += 1;
+                continue;
+            }
+            self.result_order.remove(at);
+            if let Some(pixels) = self.results.remove(&image) {
+                held = held.saturating_sub(pixels.rgba.len() as u64);
+            }
+            if let Some(info) = self.state.images.iter_mut().find(|i| i.id == image).and_then(|i| i.result.as_mut()) {
+                info.in_memory = false;
+            }
+            self.events.push(Event::ResultReleased { image });
+        }
     }
 
     fn export(&mut self, id: Option<ImageId>, spec: ExportSpec, folder: Option<PathBuf>) -> Result<Outcome, EngineError> {
         let image = self.target_image(id)?.clone();
-        let result = self.results.get(&image.id).cloned().ok_or(EngineError::NoResult(image.id))?;
+        let Some(result) = self.results.get(&image.id).cloned() else {
+            return Err(if image.result.is_some() { EngineError::Released(image.id) } else { EngineError::NoResult(image.id) });
+        };
         let folder = match folder {
             Some(folder) => folder,
             None => image.path.parent().map(Path::to_path_buf).ok_or(EngineError::NotReady("the source has no folder to export beside".to_owned()))?,
         };
+        let from = image.result.as_ref().map(|r| r.job);
         let task = Task::Export { image: result, spec, source: image.path.clone(), folder };
-        self.queue(JobKind::Export, image.id, image.file_name(), task)
+        let outcome = self.queue(JobKind::Export, image.id, image.file_name(), task)?;
+        if let (Outcome::Started { job }, Some(from)) = (&outcome, from) {
+            self.exported_from.insert(job.id, from);
+        }
+        Ok(outcome)
     }
 
     fn cancel(&mut self, id: JobId) -> Result<Outcome, EngineError> {
@@ -346,26 +464,66 @@ impl Engine {
         let Some(job) = self.state.jobs.iter_mut().find(|j| j.id == id) else { return };
         job.state = state;
         let finished = job.state.is_final();
+        let image_of_job = job.image;
+        let mut save = None;
         match update {
             Update::Enhanced { image, result, model, seconds, .. } => {
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
-                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds });
+                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, saved_as: None, in_memory: true });
                     self.results.insert(image, result);
+                    self.result_order.retain(|i| *i != image);
+                    self.result_order.push(image);
                     self.events.push(Event::ResultReady { image });
+                    save = self.saves.remove(&id).map(|s| (image, s));
                 }
             }
             Update::Exported { name, bytes, warnings, .. } => {
-                job.output = Some(name);
+                job.output = Some(name.clone());
                 job.output_bytes = Some(bytes);
                 job.warnings = warnings;
+                let from = self.exported_from.remove(&id);
+                if let Some(info) = self.state.images.iter_mut().find(|i| i.id == image_of_job).and_then(|i| i.result.as_mut())
+                    && Some(info.job) == from
+                {
+                    info.saved_as = Some(name);
+                }
             }
             _ => {}
         }
         if finished {
             self.cancels.remove(&id);
+            self.saves.remove(&id);
+            self.exported_from.remove(&id);
         }
+        self.events.push(Event::JobChanged { job: id });
+        if let Some((image, save)) = save {
+            // The job's own failure to queue is reported as a failed export, so a batch says what it could not save.
+            if let Err(e) = self.export(Some(image), save.spec, save.folder) {
+                self.record_failed_save(image, e.to_string());
+            }
+        }
+        self.release_results();
+    }
+
+    /// Records an export that could not even be queued as a failed export job, so the window and the CLI see it.
+    fn record_failed_save(&mut self, image: ImageId, message: String) {
+        let Some(entry) = self.state.image(image) else { return };
+        let id = JobId::new(self.next_job);
+        self.next_job += 1;
+        let job = JobEntry {
+            id,
+            kind: JobKind::Export,
+            image,
+            name: entry.file_name(),
+            state: JobState::Failed { message },
+            cancel_requested: false,
+            output: None,
+            output_bytes: None,
+            warnings: Vec::new(),
+        };
+        self.state.jobs.push(job);
         self.events.push(Event::JobChanged { job: id });
     }
 
@@ -624,7 +782,7 @@ mod tests {
         e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
         e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
         e.drain_events();
-        let job = started(e.execute(Command::EnhanceRun { id: None }));
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
         assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
         let image = e.state().selected.unwrap();
         let result = e.result(image).expect("the result is kept");
@@ -646,11 +804,11 @@ mod tests {
     #[test]
     fn without_an_upscaler_or_a_ready_model_nothing_starts() {
         let mut none = engine_with(&["10x10.png"]);
-        assert!(matches!(none.execute(Command::EnhanceRun { id: None }), Err(EngineError::Unavailable { command: "enhance.run", .. })));
+        assert!(matches!(none.execute(Command::EnhanceRun { id: None, save: None }), Err(EngineError::Unavailable { command: "enhance.run", .. })));
         let unready = Arc::new(Nearest { scale: 4, hold: false, ready: Err("No model is installed.".into()) });
         let mut e = Engine::new(Services::none().with_probe(NameProbe).with_upscaler(unready));
         e.execute(Command::FileOpen { paths: vec!["/p/10x10.png".into()] }).unwrap();
-        assert_eq!(e.execute(Command::EnhanceRun { id: None }), Err(EngineError::NotReady("No model is installed.".into())));
+        assert_eq!(e.execute(Command::EnhanceRun { id: None, save: None }), Err(EngineError::NotReady("No model is installed.".into())));
         assert!(e.state().jobs.is_empty());
         assert!(matches!(e.execute(Command::ExportRun { id: None, spec: ExportSpec::default(), folder: None }), Err(EngineError::NoResult(_))));
     }
@@ -662,13 +820,74 @@ mod tests {
         let held = Arc::new(Nearest { scale: 4, hold: true, ready: Ok("Stand-in".into()) });
         let mut e = Engine::new(Services::standard(None).with_upscaler(held));
         e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
-        let job = started(e.execute(Command::EnhanceRun { id: None }));
-        assert!(matches!(e.execute(Command::EnhanceRun { id: None }), Err(EngineError::Busy(_))), "one enhancement per image at a time");
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert!(matches!(e.execute(Command::EnhanceRun { id: None, save: None }), Err(EngineError::Busy(_))), "one enhancement per image at a time");
         e.execute(Command::JobCancel { id: job }).unwrap();
         assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Cancelled));
         assert!(e.result(e.state().selected.unwrap()).is_none());
-        assert!(e.execute(Command::EnhanceRun { id: None }).is_ok(), "a stopped job no longer holds the image");
+        assert!(e.execute(Command::EnhanceRun { id: None, save: None }).is_ok(), "a stopped job no longer holds the image");
         assert!(matches!(e.execute(Command::JobCancel { id: JobId::new(99) }), Err(EngineError::UnknownJob(_))));
+    }
+
+    /// Waits for every job to end.
+    fn settle(e: &mut Engine) {
+        let ids: Vec<JobId> = e.state().jobs.iter().map(|j| j.id).collect();
+        for id in ids {
+            e.wait(id, WAIT);
+        }
+        // An enhancement's save is queued when it ends: wait for those too.
+        let ids: Vec<JobId> = e.state().jobs.iter().filter(|j| !j.state.is_final()).map(|j| j.id).collect();
+        for id in ids {
+            e.wait(id, WAIT);
+        }
+    }
+
+    fn three_pictures(dir: &Path) -> Engine {
+        let paths = ["a", "b", "c"].map(|n| real_png(dir, n, 8, 6)).to_vec();
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths }).unwrap();
+        e
+    }
+
+    #[test]
+    fn enhance_all_runs_what_has_no_result_and_saves_each_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = three_pictures(dir.path());
+        let first = e.state().images[0].id;
+        started(e.execute(Command::EnhanceRun { id: Some(first), save: None }));
+        settle(&mut e);
+        let Outcome::Jobs { jobs } = e.execute(Command::EnhanceRunAll { save: Some(SaveTo::default()), again: false }).unwrap() else { panic!() };
+        assert_eq!(jobs.len(), 2, "the image with a result is left alone");
+        settle(&mut e);
+        let saved: Vec<_> = e.state().images.iter().map(|i| i.result.as_ref().and_then(|r| r.saved_as.clone())).collect();
+        assert_eq!(saved[0], None, "only what the batch made is saved");
+        assert!(saved[1..].iter().all(|s| s.as_ref().is_some_and(|n| dir.path().join(n).is_file())), "{saved:?}");
+        let Outcome::Jobs { jobs } = e.execute(Command::EnhanceRunAll { save: None, again: true }).unwrap() else { panic!() };
+        assert_eq!(jobs.len(), 3, "again runs every image");
+        e.execute(Command::JobCancelAll).unwrap();
+        settle(&mut e);
+        assert!(e.state().jobs.iter().all(|j| j.state.is_final()));
+    }
+
+    #[test]
+    fn saved_results_are_released_oldest_first_to_fit_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = three_pictures(dir.path());
+        let ids: Vec<ImageId> = e.state().images.iter().map(|i| i.id).collect();
+        // One result is 32 × 24 × 4 bytes: room for two.
+        e.set_result_budget(2 * 32 * 24 * 4);
+        e.execute(Command::EnhanceRun { id: Some(ids[2]), save: None }).unwrap();
+        settle(&mut e);
+        e.execute(Command::EnhanceRunAll { save: Some(SaveTo::default()), again: false }).unwrap();
+        settle(&mut e);
+        let held: Vec<bool> = ids.iter().map(|id| e.result(*id).is_some()).collect();
+        assert!(held[0], "the selected image's result is kept, saved or not");
+        assert!(!held[1], "the oldest saved result not selected is released");
+        assert!(held[2], "an unsaved result is never released");
+        let info = e.state().image(ids[1]).unwrap().result.clone().unwrap();
+        assert!(!info.in_memory && info.saved_as.is_some());
+        assert_eq!(e.execute(Command::ExportRun { id: Some(ids[1]), spec: ExportSpec::default(), folder: None }), Err(EngineError::Released(ids[1])));
+        assert!(e.drain_events().contains(&Event::ResultReleased { image: ids[1] }));
     }
 
     #[test]
@@ -678,7 +897,7 @@ mod tests {
         let held = Arc::new(Nearest { scale: 4, hold: true, ready: Ok("Stand-in".into()) });
         let mut e = Engine::new(Services::standard(None).with_upscaler(held));
         e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
-        let job = started(e.execute(Command::EnhanceRun { id: None }));
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
         e.execute(Command::ImageRemove { id: e.state().selected.unwrap() }).unwrap();
         assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Cancelled));
     }

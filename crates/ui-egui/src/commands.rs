@@ -76,9 +76,18 @@ pub enum EnhanceCommands {
     /// Enlarge the selected image with the AI model at the chosen size.
     #[command(label = "Enhance", default = "Cmd+R")]
     Run,
+    /// Enlarge every image in the queue that has no result yet.
+    #[command(label = "Enhance All", default = "Cmd+Shift+R")]
+    RunAll,
     /// Stop enhancing the selected image.
     #[command(label = "Stop Enhancing", default = "Cmd+Period")]
     Cancel,
+    /// Stop every job: the one running and every one waiting.
+    #[command(label = "Stop All", default = "Cmd+Shift+Period")]
+    CancelAll,
+    /// Choose the folder results are saved in.
+    #[command(label = "Choose Export Folder…")]
+    ChooseExportFolder,
     /// Write the selected image's result beside its source, never over an existing file.
     #[command(label = "Export Result", default = "Cmd+E")]
     Export,

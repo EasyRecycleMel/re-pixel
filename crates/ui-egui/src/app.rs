@@ -56,6 +56,7 @@ enum Pick {
     Images,
     Folder,
     Model,
+    ExportFolder,
 }
 
 /// The open Preferences window: the settings model it edits and its own state.
@@ -92,6 +93,8 @@ pub struct RePixelApp {
     last_error: Option<String>,
     /// The last thing that finished in the background ("Saved as …"), shown when there is no error.
     notice: Option<String>,
+    /// The Enhancement panel's field drafts, kept between passes.
+    pub(crate) drafts: panels::Drafts,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
     upscale: Availability,
 }
@@ -128,6 +131,7 @@ impl RePixelApp {
             status_item: StatusItem::DocumentDimensions,
             last_error: None,
             notice: None,
+            drafts: panels::Drafts::default(),
             upscale,
         };
         app.apply_settings(true);
@@ -273,12 +277,23 @@ impl RePixelApp {
         if let Availability::Unavailable { reason } = &self.upscale {
             return Some(reason.clone());
         }
-        self.unavailable(&Command::EnhanceRun { id: None })
+        self.unavailable(&Command::EnhanceRun { id: None, save: None })
     }
 
     /// The stored settings.
     pub fn settings(&self) -> &Prefs {
         self.settings.get()
+    }
+
+    /// Changes the stored settings (saved shortly after, and on quit).
+    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Prefs)) {
+        self.settings.update(change);
+    }
+
+    /// Where a result is saved when Enhance or Enhance All saves it, if the settings ask for that.
+    fn save_to(&self) -> Option<repixel_engine::SaveTo> {
+        let prefs = self.settings.get();
+        prefs.export.save_automatically.then(|| repixel_engine::SaveTo { spec: prefs.export_spec(), folder: prefs.export_folder() })
     }
 
     /// Runs `command` on the engine; the one way the interface changes application state.
@@ -353,7 +368,10 @@ impl RePixelApp {
             }
         } else if let Some(c) = EnhanceCommands::from_ref(command) {
             match c {
-                EnhanceCommands::Run => self.dispatch(Command::EnhanceRun { id: None }),
+                EnhanceCommands::Run => self.dispatch(Command::EnhanceRun { id: None, save: self.save_to() }),
+                EnhanceCommands::RunAll => self.dispatch(Command::EnhanceRunAll { save: self.save_to(), again: false }),
+                EnhanceCommands::CancelAll => self.dispatch(Command::JobCancelAll),
+                EnhanceCommands::ChooseExportFolder => self.pick_export_folder(),
                 EnhanceCommands::Cancel => {
                     let state = self.engine.state();
                     let job = state.selected.and_then(|id| state.active_job(id, JobKind::Enhance)).map(|j| j.id);
@@ -361,7 +379,11 @@ impl RePixelApp {
                         self.dispatch(Command::JobCancel { id });
                     }
                 }
-                EnhanceCommands::Export => self.dispatch(Command::ExportRun { id: None, spec: repixel_core::ExportSpec::default(), folder: None }),
+                EnhanceCommands::Export => {
+                    let prefs = self.settings.get();
+                    let (spec, folder) = (prefs.export_spec(), prefs.export_folder());
+                    self.dispatch(Command::ExportRun { id: None, spec, folder });
+                }
                 EnhanceCommands::InstallModel => self.pick_model(),
             }
         } else if let Some(c) = PanelCommands::from_ref(command) {
@@ -411,12 +433,19 @@ impl RePixelApp {
         }
         let ready = matches!(self.upscale, Availability::Ready { .. });
         let active = |kind| state.selected.and_then(|id| state.active_job(id, kind)).is_some();
-        let run = ready && self.engine.check(&Command::EnhanceRun { id: None }).is_ok();
+        let run = ready && self.engine.check(&Command::EnhanceRun { id: None, save: None }).is_ok();
         let export = self.has_result() && !active(JobKind::Export);
         let install = self.can_pick() && self.engine.check(&Command::ModelsInstall { path: PathBuf::new() }).is_ok();
+        // Enhance All has work when some image has no result and is not being enhanced.
+        let todo = state.images.iter().any(|i| i.result.is_none() && state.active_job(i.id, JobKind::Enhance).is_none());
+        let run_all = ready && todo && self.engine.check(&Command::EnhanceRunAll { save: None, again: false }).is_ok();
+        let unfinished = state.jobs.iter().any(|j| !j.state.is_final() && !j.cancel_requested);
         states.push((EnhanceCommands::Run.into(), run, None));
+        states.push((EnhanceCommands::RunAll.into(), run_all, None));
         states.push((EnhanceCommands::Cancel.into(), active(JobKind::Enhance), None));
+        states.push((EnhanceCommands::CancelAll.into(), unfinished, None));
         states.push((EnhanceCommands::Export.into(), export, None));
+        states.push((EnhanceCommands::ChooseExportFolder.into(), self.can_pick(), None));
         states.push((EnhanceCommands::InstallModel.into(), install, None));
         states
     }
@@ -453,6 +482,13 @@ impl RePixelApp {
         let request = PickRequest::open("models").title(self.tr.t("Install Model")).filter(self.tr.t("Model weights"), MODEL_EXTENSIONS);
         let id = service.pick(request);
         self.picks.push((id, Pick::Model));
+    }
+
+    /// Shows the folder dialog for where results are saved. The answer is taken on a later pass.
+    fn pick_export_folder(&mut self) {
+        let Some((service, _)) = &self.files else { return };
+        let id = service.pick(PickRequest::folder("export").title(self.tr.t("Choose Export Folder")));
+        self.picks.push((id, Pick::ExportFolder));
     }
 
     /// Opens dropped files: folders as folders, everything else as image files, each on its own so one bad file
@@ -497,6 +533,12 @@ impl RePixelApp {
                 (Pick::Model, _) => {
                     if let Some(path) = answer.first_path() {
                         self.dispatch(Command::ModelsInstall { path });
+                    }
+                }
+                (Pick::ExportFolder, _) => {
+                    if let Some(path) = answer.first_path() {
+                        let folder = path.to_string_lossy().into_owned();
+                        self.settings.update(|p| p.export.folder = folder);
                     }
                 }
             }

@@ -41,15 +41,30 @@ pub enum Command {
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
     /// Starts enlarging an image (the selected one when `id` is left out) at the current output size, in the
-    /// background. Returns the job; follow it with `job.list` (or the events).
+    /// background, and with `save` writes the result as `export.run` would once it is made. Returns the job; follow
+    /// it with `job.list` (or the events).
     #[serde(rename = "enhance.run")]
     EnhanceRun {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<ImageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save: Option<SaveTo>,
+    },
+    /// Starts enlarging every image in the queue that has no result yet (all of them with `again`) and is not being
+    /// enlarged already, in queue order, each saved as `save` says when given.
+    #[serde(rename = "enhance.run_all")]
+    EnhanceRunAll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save: Option<SaveTo>,
+        #[serde(default)]
+        again: bool,
     },
     /// Asks a job to stop.
     #[serde(rename = "job.cancel")]
     JobCancel { id: JobId },
+    /// Asks every unfinished job to stop.
+    #[serde(rename = "job.cancel_all")]
+    JobCancelAll,
     /// Lists the session's jobs.
     #[serde(rename = "job.list")]
     JobList,
@@ -74,6 +89,15 @@ pub enum Command {
     /// Sets the viewport's comparison mode.
     #[serde(rename = "view.set_comparison")]
     ViewSetComparison { mode: ComparisonMode },
+}
+
+/// How and where a result is written: the export settings and the folder (beside the source when left out).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SaveTo {
+    #[serde(default)]
+    pub spec: ExportSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 /// Whether a command reads or changes state.
@@ -102,7 +126,7 @@ pub struct CommandInfo {
 }
 
 /// The commands whose arguments are all optional, so their JSON form may leave out `args`.
-const OPTIONAL_ARGS: &[&str] = &["enhance.run", "export.run"];
+const OPTIONAL_ARGS: &[&str] = &["enhance.run", "enhance.run_all", "export.run"];
 
 /// Every registered command.
 pub const COMMANDS: &[CommandInfo] = &[
@@ -154,12 +178,20 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.run",
-        summary: "Start enlarging an image (the selected one by default) at the current output size, in the background",
+        summary: "Start enlarging an image (the selected one by default) at the current output size, in the background; with save, write the result when it is made",
         kind: CommandKind::Change,
-        args: Some(r#"{"id": <image id>} (optional)"#),
+        args: Some(r#"{"id": <image id>, "save": {"spec": <export spec>, "folder": "<folder>"}} (all optional)"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.run_all",
+        summary: "Start enlarging every image in the queue without a result (all with again), each saved when save is given",
+        kind: CommandKind::Change,
+        args: Some(r#"{"save": {"spec": <export spec>, "folder": "<folder>"}, "again": false} (all optional)"#),
         needs_selection: false,
     },
     CommandInfo { id: "job.cancel", summary: "Ask a job to stop", kind: CommandKind::Change, args: Some(r#"{"id": <job id>}"#), needs_selection: false },
+    CommandInfo { id: "job.cancel_all", summary: "Ask every unfinished job to stop", kind: CommandKind::Change, args: None, needs_selection: false },
     CommandInfo { id: "job.list", summary: "List the session's jobs and where each stands", kind: CommandKind::Query, args: None, needs_selection: false },
     CommandInfo {
         id: "export.run",
@@ -206,7 +238,9 @@ impl Command {
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceOutputSize => "enhance.output_size",
             Command::EnhanceRun { .. } => "enhance.run",
+            Command::EnhanceRunAll { .. } => "enhance.run_all",
             Command::JobCancel { .. } => "job.cancel",
+            Command::JobCancelAll => "job.cancel_all",
             Command::JobList => "job.list",
             Command::ExportRun { .. } => "export.run",
             Command::ModelsStatus => "models.status",
@@ -274,8 +308,13 @@ pub struct Skipped {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "status")]
 pub enum Availability {
-    /// It can, with this model on this connection.
-    Ready { connection: String, model: String },
+    /// It can, with this model on this connection, on these devices when known ("Metal GPU + CPU").
+    Ready {
+        connection: String,
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        devices: Option<String>,
+    },
     /// It cannot; `reason` is safe to show.
     Unavailable { reason: String },
 }
@@ -296,8 +335,10 @@ mod tests {
             Command::ImageRemove { id: ImageId::new(1) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceOutputSize,
-            Command::EnhanceRun { id: None },
+            Command::EnhanceRun { id: None, save: None },
+            Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },
             Command::JobCancel { id: JobId::new(1) },
+            Command::JobCancelAll,
             Command::JobList,
             Command::ExportRun { id: Some(ImageId::new(1)), spec: ExportSpec::default(), folder: None },
             Command::ModelsStatus,
@@ -332,7 +373,8 @@ mod tests {
         let parsed = Command::from_json(r#"{"command":"view.set_comparison","args":{"mode":"side_by_side"}}"#).unwrap();
         assert_eq!(parsed, Command::ViewSetComparison { mode: ComparisonMode::SideBySide });
         assert_eq!(Command::from_json(r#"{"command":"image.list"}"#).unwrap(), Command::ImageList);
-        assert_eq!(Command::from_json(r#"{"command":"enhance.run"}"#).unwrap(), Command::EnhanceRun { id: None });
+        assert_eq!(Command::from_json(r#"{"command":"enhance.run"}"#).unwrap(), Command::EnhanceRun { id: None, save: None });
+        assert_eq!(Command::from_json(r#"{"command":"enhance.run_all"}"#).unwrap(), Command::EnhanceRunAll { save: None, again: false });
         let parsed = Command::from_json(r#"{"command":"export.run","args":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-big"}}}"#).unwrap();
         assert!(matches!(parsed, Command::ExportRun { id: None, folder: None, spec } if spec.suffix == "-big"));
     }

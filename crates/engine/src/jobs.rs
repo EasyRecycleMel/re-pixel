@@ -1,14 +1,16 @@
-//! Background work: enhancement and export run on one worker thread, in the order they were asked for (one model
-//! run at a time keeps the GPU's memory to one job's). The engine sends work in and reads updates out with
+//! Background work: enhancement and export run on one worker thread, one at a time (one model run at a time keeps
+//! the GPU's memory to one job's), exports before enhancements and otherwise in the order they were asked for. The engine sends work in and reads updates out with
 //! [`crate::Engine::poll`]; nothing here touches the engine's state.
 
 use repixel_core::{ImageId, JobId, ScaleRequest};
 use repixel_enhancement::{Picture, TileRunner};
 use repixel_image_io::{DisplayImage, ImportLimits};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// Called from the worker after each update, so a window can repaint (and then call `poll`).
@@ -51,9 +53,46 @@ pub(crate) enum Update {
     Cancelled { job: JobId },
 }
 
-/// The worker thread and its channels. The thread starts with the first job and ends when the engine is dropped.
+/// The work waiting for the worker. Exports go before enhancements, so a result saved as it is made leaves memory
+/// before the next image is enlarged, and a batch never piles up unsaved results behind its own queue.
+#[derive(Default)]
+struct Pending {
+    exports: VecDeque<Work>,
+    enhances: VecDeque<Work>,
+    /// The engine is gone: the thread ends once nothing is left.
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: Mutex<Pending>,
+    ready: Condvar,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next work, exports first; `None` once closed and empty.
+    fn next(&self) -> Option<Work> {
+        let mut pending = self.lock();
+        loop {
+            if let Some(work) = pending.exports.pop_front().or_else(|| pending.enhances.pop_front()) {
+                return Some(work);
+            }
+            if pending.closed {
+                return None;
+            }
+            pending = self.ready.wait(pending).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// The worker thread and its queue. The thread starts with the first job and ends when the engine is dropped.
 pub(crate) struct Worker {
-    work: Option<Sender<Work>>,
+    queue: Arc<Queue>,
+    started: bool,
     updates: Receiver<Update>,
     report: Sender<Update>,
     runner: Option<Arc<dyn TileRunner>>,
@@ -63,7 +102,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(runner: Option<Arc<dyn TileRunner>>) -> Self {
         let (report, updates) = mpsc::channel();
-        Worker { work: None, updates, report, runner, waker: None }
+        Worker { queue: Arc::new(Queue::default()), started: false, updates, report, runner, waker: None }
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {
@@ -72,26 +111,39 @@ impl Worker {
 
     /// Queues `work`. Errors when the worker thread could not be started.
     pub(crate) fn send(&mut self, work: Work) -> Result<(), String> {
-        if self.work.is_none() {
-            let (tx, rx) = mpsc::channel::<Work>();
-            let (report, runner, waker) = (self.report.clone(), self.runner.clone(), self.waker.clone());
+        if !self.started {
+            let (queue, report, runner, waker) = (self.queue.clone(), self.report.clone(), self.runner.clone(), self.waker.clone());
             std::thread::Builder::new()
                 .name("repixel-jobs".to_owned())
                 .spawn(move || {
-                    for work in rx {
+                    while let Some(work) = queue.next() {
                         run(work, runner.as_deref(), &report, waker.as_ref());
                     }
                 })
                 .map_err(|e| format!("the background worker could not start: {e}"))?;
-            self.work = Some(tx);
+            self.started = true;
         }
-        let tx = self.work.as_ref().ok_or_else(|| "the background worker is not running".to_owned())?;
-        tx.send(work).map_err(|_| "the background worker has stopped".to_owned())
+        {
+            let mut pending = self.queue.lock();
+            match work.task {
+                Task::Export { .. } => pending.exports.push_back(work),
+                Task::Enhance(_) => pending.enhances.push_back(work),
+            }
+        }
+        self.queue.ready.notify_one();
+        Ok(())
     }
 
     /// The updates since the last call, oldest first.
     pub(crate) fn drain(&self) -> Vec<Update> {
         self.updates.try_iter().collect()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.queue.lock().closed = true;
+        self.queue.ready.notify_all();
     }
 }
 
@@ -139,5 +191,34 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runner: Option<&dyn T
         },
         Err(repixel_enhancement::EnhanceError::Cancelled) => Update::Cancelled { job },
         Err(e) => Update::Failed { job, message: e.to_string() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repixel_core::{Dimensions, ExportSpec};
+
+    fn work(job: u64, export: bool) -> Work {
+        let task = if export {
+            let image = DisplayImage::from_rgba(Dimensions::new(1, 1).unwrap(), vec![0; 4]).map(Arc::new);
+            Task::Export { image: image.unwrap(), spec: ExportSpec::default(), source: PathBuf::from("a.png"), folder: PathBuf::from(".") }
+        } else {
+            Task::Enhance(EnhanceTask { path: PathBuf::from("a.png"), request: ScaleRequest::default(), limits: ImportLimits::default() })
+        };
+        Work { job: JobId::new(job), image: ImageId::new(1), task, cancel: Arc::new(AtomicBool::new(false)) }
+    }
+
+    #[test]
+    fn exports_go_before_waiting_enhancements() {
+        let queue = Queue::default();
+        {
+            let mut pending = queue.lock();
+            pending.enhances.extend([work(1, false), work(2, false)]);
+            pending.exports.push_back(work(3, true));
+            pending.closed = true;
+        }
+        let order: Vec<u64> = std::iter::from_fn(|| queue.next()).map(|w| w.job.get()).collect();
+        assert_eq!(order, [3, 1, 2]);
     }
 }

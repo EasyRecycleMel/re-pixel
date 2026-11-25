@@ -119,3 +119,30 @@ fn an_installed_model_upscales_and_exports() {
     let info = repixel_image_io::probe(&written[0], &repixel_image_io::ImportLimits::default()).unwrap();
     assert_eq!((info.dimensions.width(), info.dimensions.height()), (24, 10));
 }
+
+/// With the real checkpoint: a batch in one session, each result saved as it is made, every job waited for.
+#[test]
+fn a_batch_enhances_and_saves_every_image() {
+    let pth = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache/realesr-general-x4v3-pth/realesr-general-x4v3.pth");
+    if !pth.is_file() {
+        assert_ne!(std::env::var("REPIXEL_MODELS_REQUIRED").as_deref(), Ok("1"), "{} is required but missing", pth.display());
+        eprintln!("skipped: {} is not there", pth.display());
+        return;
+    }
+    let store = tempfile::tempdir().unwrap();
+    assert_eq!(cli_in(store.path(), &["models", "install", pth.to_str().unwrap()]).0, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let a = real_png(dir.path(), 10, 6);
+    let b_dir = tempfile::tempdir().unwrap();
+    let b = real_png(b_dir.path(), 6, 4);
+    let open = serde_json::json!({"command": "file.open", "args": {"paths": [a, b]}}).to_string();
+    let batch = serde_json::json!({"command": "enhance.run_all", "args": {"save": {"folder": out_dir.path()}}}).to_string();
+    let (code, out, err) = cli_in(store.path(), &["--json", "run", &open, &batch]);
+    assert_eq!(code, 0, "{err}");
+    let last: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let jobs = last["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 4, "two enhancements and the two saves they queued: {last}");
+    assert!(jobs.iter().all(|j| j["state"]["state"] == "finished"), "{last}");
+    assert_eq!(std::fs::read_dir(out_dir.path()).unwrap().count(), 2);
+}

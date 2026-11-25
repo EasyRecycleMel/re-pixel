@@ -15,11 +15,14 @@ repixel-cli models install realesr-general-x4v3.pth   # make a weights file the 
 repixel-cli upscale photo.jpg                          # 4×, written as photo-repixel.png beside it
 repixel-cli upscale --width 6000 --format jpeg --quality 90 --out ./big *.png
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
+repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
+  '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'
 ```
 
-- `run` executes engine commands in their JSON form, in order, in one session, stopping at the first failure. A
-  command that starts a background job (`enhance.run`, `export.run`) is waited for, with progress on standard
-  error, and reported with its final state (`{"result":"jobs",…}`) before the next command runs.
+- `run` executes engine commands in their JSON form, in order, in one session, stopping at the first failure. Every
+  background job a command causes (`enhance.run`, `enhance.run_all`, `export.run`, and the saves an enhancement
+  queues when it finishes) is waited for, with progress on standard error, and reported with its final state
+  (`{"result":"jobs",…}`) before the next command runs; any that failed or stopped makes the exit code 1.
 - `upscale` opens the files, then enhances and exports each in turn. An export never replaces a file: an existing
   name gets a number. Reports carry file names, never folders.
 - `--json` prints one JSON object per command (`{"result": …}`, or `{"result":"error","message":…}`).
@@ -31,9 +34,20 @@ opened (exit code 1, the file named, never its path); `file.open_folder` opens t
 the folder and lists the others as `skipped`. The `batch`, `devices` and `benchmark` subcommands of the roadmap are
 added with the code that runs them.
 
-Engine commands for enhancement: `enhance.run` (`{"id": …}` optional, the selected image otherwise), `job.cancel`,
-`job.list`, `export.run` (`id`, `spec` and `folder` optional), `models.install`. Their events are `job_changed`,
-`result_ready` and `models_changed`.
+Engine commands for enhancement:
+- `enhance.run` (`id` optional, the selected image otherwise; `save` optional, `{"spec": …, "folder": …}`, writes
+  the result as `export.run` would as soon as it is made);
+- `enhance.run_all` (every image without a result, or all with `"again": true`; `save` as above);
+- `job.cancel`, `job.cancel_all`, `job.list`;
+- `export.run` (`id`, `spec` and `folder` optional; refused with a reason when the result was released);
+- `models.install`, and `models.status`, which also says where the model runs (`"devices": "Metal GPU + CPU"`).
+
+Their events are `job_changed`, `result_ready`, `result_released` and `models_changed`.
+
+Background work runs one job at a time, saves before enlargements, so a batch saving each result never holds more
+than one unsaved result per image in flight. A session keeps up to 4 GiB of results; past that it releases saved
+results, oldest first (never the selected image's, never an unsaved one). A released result keeps its facts
+(`result.saved_as`, `result.in_memory: false`); enhance the image again to compare or export it.
 
 ## MCP (not available)
 

@@ -146,6 +146,11 @@ impl Inference {
         }
     }
 
+    /// Where the upscaler runs on this computer, in a few words ("Metal GPU + CPU"), as the runner will load it.
+    pub fn devices_label(&self) -> String {
+        repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())
+    }
+
     /// How many pixels of real context a tile needs around the part it keeps, so tiles join without seams.
     pub fn tile_context(&self) -> u32 {
         repixel_upscale_candle::RECEPTIVE_RADIUS

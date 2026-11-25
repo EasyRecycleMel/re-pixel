@@ -19,6 +19,8 @@ pub enum Event {
     JobChanged { job: JobId },
     /// An image's enhanced result is ready to show and export.
     ResultReady { image: ImageId },
+    /// An image's saved result was released from memory to keep the session within its budget.
+    ResultReleased { image: ImageId },
     /// A model was installed, so whether upscaling can run may have changed.
     ModelsChanged,
 }

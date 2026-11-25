@@ -23,8 +23,8 @@ mod jobs;
 pub mod services;
 pub mod state;
 
-pub use commands::{Availability, COMMANDS, Command, CommandInfo, CommandKind, Outcome, Skipped};
-pub use engine::Engine;
+pub use commands::{Availability, COMMANDS, Command, CommandInfo, CommandKind, Outcome, SaveTo, Skipped};
+pub use engine::{DEFAULT_RESULT_BUDGET, Engine};
 pub use error::EngineError;
 pub use events::Event;
 pub use jobs::Waker;

@@ -151,7 +151,7 @@ fn upscale(engine: &mut Engine, files: Vec<PathBuf>, request: ScaleRequest, spec
     }
     let ids: Vec<_> = engine.state().images.iter().map(|i| i.id).collect();
     for id in ids {
-        commands.push(Ok(Command::EnhanceRun { id: Some(id) }));
+        commands.push(Ok(Command::EnhanceRun { id: Some(id), save: None }));
         commands.push(Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() }));
     }
     run_all(engine, commands, json)
@@ -171,20 +171,24 @@ fn services(ai_store: Option<&std::path::Path>) -> Result<Services, String> {
 /// progress on standard error, and reported when it ends.
 fn run_all(engine: &mut Engine, commands: Vec<Result<Command, repixel_engine::EngineError>>, json: bool) -> ExitCode {
     for command in commands {
+        let before = engine.state().jobs.len();
         let result = command.and_then(|c| engine.execute(c));
+        // Every job the command caused (an enhancement, a batch, the saves they queue as they finish) is waited for
+        // and reported, so the process never ends with work still running.
         let result = match result {
-            Ok(Outcome::Started { job }) => match follow(engine, job.id, json) {
-                Some(entry) if entry.state == JobState::Finished => Ok(Outcome::Jobs { jobs: vec![entry] }),
-                Some(entry) => {
-                    let ended = Outcome::Jobs { jobs: vec![entry] };
+            Ok(outcome @ (Outcome::Started { .. } | Outcome::Jobs { .. })) if engine.state().jobs.len() > before => {
+                let jobs = finish_jobs(engine, before, json);
+                if jobs.iter().any(|j| j.state != JobState::Finished) {
+                    let ended = Outcome::Jobs { jobs };
                     if json {
                         println!("{}", serde_json::to_string(&ended).unwrap_or_default());
                     }
                     eprintln!("repixel-cli: {}", text(&ended));
                     return ExitCode::FAILURE;
                 }
-                None => Err(repixel_engine::EngineError::UnknownJob(job.id)),
-            },
+                let _ = outcome;
+                Ok(Outcome::Jobs { jobs })
+            }
             other => other,
         };
         match result {
@@ -205,6 +209,20 @@ fn run_all(engine: &mut Engine, commands: Vec<Result<Command, repixel_engine::En
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Waits until every job from index `from` on has ended (jobs queued meanwhile included) and returns them.
+fn finish_jobs(engine: &mut Engine, from: usize, json: bool) -> Vec<JobEntry> {
+    loop {
+        engine.poll();
+        let next = engine.state().jobs.iter().skip(from).find(|j| !j.state.is_final()).map(|j| j.id);
+        match next {
+            Some(id) => {
+                let _ = follow(engine, id, json);
+            }
+            None => return engine.state().jobs.iter().skip(from).cloned().collect(),
+        }
+    }
 }
 
 /// Waits for `job` to end, showing its progress on standard error (not with `--json`).
@@ -284,8 +302,11 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
-        Outcome::ModelsStatus { upscale: Availability::Ready { connection, model } } if connection == model => format!("upscale: ready ({model})"),
-        Outcome::ModelsStatus { upscale: Availability::Ready { connection, model } } => format!("upscale: ready ({model} on {connection})"),
+        Outcome::ModelsStatus { upscale: Availability::Ready { connection, model, devices } } => {
+            let place = if connection == model { String::new() } else { format!(" on {connection}") };
+            let devices = devices.as_ref().map(|d| format!(", runs on {d}")).unwrap_or_default();
+            format!("upscale: ready ({model}{place}{devices})")
+        }
         Outcome::ModelsStatus { upscale: Availability::Unavailable { reason } } => format!("upscale: unavailable: {reason}"),
         Outcome::Started { job } => describe_job(job),
         Outcome::Jobs { jobs } if jobs.is_empty() => "no jobs".to_owned(),

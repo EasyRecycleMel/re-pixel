@@ -88,6 +88,10 @@ pub struct ResultInfo {
     pub model: String,
     /// How long the job took, decoding included, in seconds.
     pub seconds: f32,
+    /// The file it was last saved as (the name, never the folder).
+    pub saved_as: Option<String>,
+    /// Whether its pixels are still held. A saved result may be released to make room for newer ones.
+    pub in_memory: bool,
 }
 
 /// What a job does.

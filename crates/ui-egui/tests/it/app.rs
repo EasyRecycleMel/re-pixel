@@ -272,3 +272,38 @@ fn an_enhanced_result_is_compared_split_and_exported_beside_its_source() {
     assert!(shown.iter().any(|t| t == "Saved as photo-t-repixel.png"), "{shown:?}");
     assert!(dir.path().join("photo-t-repixel.png").is_file());
 }
+
+#[test]
+fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = real_png(dir.path(), 20, 12);
+    let second = real_png(dir.path(), 12, 20);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![first, second] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    let save = fixture.by_label("Save each result when it is done").expect("the save option is in the panel");
+    fixture.click(&save).settle();
+    run(&app, EnhanceCommands::RunAll);
+    let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Saved").count() == 2);
+    assert_eq!(shown.iter().filter(|t| *t == "Saved").count(), 2, "both queue tiles say they were saved: {shown:?}");
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, 4, "two originals and two results, nothing overwritten");
+}
+
+#[test]
+fn a_custom_width_sets_the_output_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    let custom = fixture.by_label("Custom").expect("the scale control has a custom size");
+    fixture.click(&custom).settle();
+    let width = fixture.by_label("Width").expect("a width field once the size is custom");
+    fixture.click(&width).settle();
+    fixture.key(craft::egui::Key::A, craft::egui::Modifiers::COMMAND).type_text("100").key(craft::egui::Key::Enter, craft::egui::Modifiers::NONE).settle();
+    let request = app.borrow().as_ref().map(|a| a.engine().state().scale);
+    assert_eq!(request, Some(repixel_core::ScaleRequest::Width { width: 100 }));
+    let shown = texts(&fixture);
+    assert!(shown.iter().any(|t| t.starts_with("100 \u{d7} 75")), "the output follows the width, in proportion: {shown:?}");
+}

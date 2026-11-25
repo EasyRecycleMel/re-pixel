@@ -23,8 +23,10 @@ Early development. What works today:
 - Reporting whether AI upscaling can run, from the shared Craft AI client.
 - **AI upscaling** with Real-ESRGAN's compact general model (`realesr-general-x4v3`, 4×) through the shared Craft AI
   client, on the Metal GPU and the processor together on macOS (the processor elsewhere), in seamless tiles, in the background with progress and Stop; any
-  output size (the model's 4× resampled to the size asked for); Original, Enhanced, Split and Side by Side views;
-  export beside the source, never over a file (`repixel-cli upscale` does the same without a window).
+  output size (a factor, or a width or height in pixels; the model's 4× resampled to the size asked for); Original,
+  Enhanced, Split and Side by Side views; Enhance All over the queue with a status per image; export as PNG or JPEG
+  beside each original or into a chosen folder, never over a file, by hand or as each result is made
+  (`repixel-cli upscale` and `run` do the same without a window).
 
 The model is used for **development only** until its weights are cleared for release, and RePixel neither ships
 nor downloads it: install a file you have with Image → Install Model… or `repixel-cli models install`. It is slow

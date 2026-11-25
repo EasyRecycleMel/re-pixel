@@ -8,7 +8,9 @@
 use craft::settings::{DocumentMut, MigrateError, Settings};
 use craft::theme::ModeChoice;
 use craft::ui::patterns::preferences::{PageInfo, SettingRule, SettingsDocument, StandardPage};
+use repixel_core::{ExportFormat, ExportSpec, JpegQuality};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// Every setting. Each top-level table is a page of the Preferences window.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -18,6 +20,30 @@ pub struct Prefs {
     pub interface: Interface,
     /// The Enhancement page.
     pub enhancement: EnhancementPrefs,
+    /// The Export page.
+    pub export: ExportPrefs,
+}
+
+/// How results are saved.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExportPrefs {
+    /// `"png"` or `"jpeg"`.
+    pub format: String,
+    /// JPEG quality, 1 to 100.
+    pub quality: i64,
+    /// Added to the original's name (`photo` → `photo-repixel.png`).
+    pub suffix: String,
+    /// The folder results are saved in; empty: beside each original.
+    pub folder: String,
+    /// Save each result as soon as it is made (Enhance and Enhance All).
+    pub save_automatically: bool,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> Self {
+        ExportPrefs { format: "png".to_owned(), quality: 92, suffix: "-repixel".to_owned(), folder: String::new(), save_automatically: false }
+    }
 }
 
 /// How the window looks and is laid out.
@@ -69,6 +95,20 @@ impl Prefs {
         }
     }
 
+    /// What an export writes: the format, the quality and the name suffix, with safe fallbacks.
+    pub fn export_spec(&self) -> ExportSpec {
+        let quality = u8::try_from(self.export.quality).ok().and_then(|q| JpegQuality::new(q).ok()).unwrap_or(JpegQuality::DEFAULT);
+        let format = if self.export.format == "jpeg" { ExportFormat::Jpeg { quality } } else { ExportFormat::Png };
+        let suffix = if self.export.suffix.trim().is_empty() { ExportSpec::default().suffix } else { self.export.suffix.trim().to_owned() };
+        ExportSpec { format, suffix }
+    }
+
+    /// The folder results go to, or `None` for beside each original.
+    pub fn export_folder(&self) -> Option<PathBuf> {
+        let folder = self.export.folder.trim();
+        (!folder.is_empty()).then(|| PathBuf::from(folder))
+    }
+
     /// The scale a session starts at, within the factors the panel offers.
     pub fn default_scale(&self) -> f64 {
         match self.enhancement.default_scale.as_str() {
@@ -93,8 +133,13 @@ pub(crate) fn document(saved: Prefs) -> Option<SettingsDocument<Prefs>> {
             ("6", "6\u{d7}"),
             ("8", "8\u{d7}"),
         ]),
+        SettingRule::new("export.format").label("Format").choices(&[("png", "PNG"), ("jpeg", "JPEG")]),
+        SettingRule::new("export.quality").label("JPEG quality").int(1..=100).shown_when("export.format", "jpeg"),
+        SettingRule::new("export.suffix").label("Name suffix").help("Added to the original's name, so a result never takes it."),
+        SettingRule::new("export.folder").label("Folder").help("Where results are saved. Empty: beside each original."),
+        SettingRule::new("export.saveAutomatically").label("Save each result when it is done"),
     ];
-    let pages = vec![StandardPage::Interface.info(), PageInfo::new("enhancement", "Enhancement")];
+    let pages = vec![StandardPage::Interface.info(), PageInfo::new("enhancement", "Enhancement"), PageInfo::new("export", "Export")];
     SettingsDocument::new(saved).ok().map(|d| d.pages(pages).rules(rules))
 }
 
@@ -109,5 +154,11 @@ mod tests {
         p.enhancement.default_scale = "3".into();
         assert_eq!(p.mode(), ModeChoice::Dark);
         assert_eq!(p.default_scale(), 4.0);
+        p.export.quality = 400;
+        p.export.format = "jpeg".into();
+        p.export.suffix = "  ".into();
+        let spec = p.export_spec();
+        assert_eq!(spec.format, ExportFormat::Jpeg { quality: JpegQuality::DEFAULT });
+        assert_eq!(spec.suffix, "-repixel", "an empty suffix would let a result take the original's name");
     }
 }
