@@ -16,8 +16,12 @@ craft-ai-client = { workspace = true }
 craft-ai-core = { workspace = true }
 craft-ai-features = { workspace = true }
 craft-ai-native = { workspace = true }
+repixel-upscale-burn = { workspace = true }
 repixel-upscale-candle = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+craft-ai-client = { workspace = true }
+craft-ai-core = { workspace = true }
+craft-ai-native = { workspace = true }

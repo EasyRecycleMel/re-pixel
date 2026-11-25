@@ -32,6 +32,7 @@ repixel-core = { path = "crates/core" }
 repixel-image-io = { path = "crates/image-io" }
 repixel-tiling = { path = "crates/tiling" }
 repixel-upscale-candle = { path = "crates/upscale-candle" }
+repixel-upscale-burn = { path = "crates/upscale-burn" }
 repixel-enhancement = { path = "crates/enhancement" }
 repixel-engine = { path = "crates/engine" }
 repixel-inference = { path = "crates/inference" }
@@ -55,13 +56,19 @@ wildcard_imports = "deny"
 dbg_macro = "warn"
 todo = "warn"
 
+# Dependencies are built optimised and without debug assertions even in dev builds: the GPU stack (Burn, cubecl,
+# wgpu) does its kernel planning on the CPU and runs about three times slower with them (docs/hardware-support.md).
+# RePixel's own crates keep their assertions.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 3
 debug = false
+debug-assertions = false
+overflow-checks = false
 
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+
 
 [profile.release]
 lto = "thin"

@@ -1,5 +1,6 @@
 //! The upscale tool as the shared catalogue describes tools: which capability it needs, what it sends, and the
-//! built-in route that runs it (the Candle runner of `repixel-upscale-candle`).
+//! built-in routes that run it (Burn on the graphics card, `repixel-upscale-burn`; Candle on the processor,
+//! `repixel-upscale-candle`).
 //!
 //! The shared client registers a model for a tool from this description (`ToolDesk::enable_native_with`), so
 //! RePixel never writes connections or bindings itself.
@@ -7,7 +8,7 @@
 use crate::{UPSCALE_CAPABILITY, UPSCALE_ROLE};
 use craft_ai_core::{CapabilityId, InputRole};
 use craft_ai_features::{AppStatus, AppUse, Feature, Licence, LocalRecipe, ModelFile, NativeRoute, Source};
-use repixel_upscale_candle::{ENGINE, MODEL_ID, MODEL_LABEL};
+use repixel_upscale_candle::{MODEL_ID, MODEL_LABEL};
 
 /// The publisher's checkpoint this route is converted from: Real-ESRGAN release v0.2.5.0.
 pub const SOURCE_FILE: &str = "realesr-general-x4v3.pth";
@@ -51,14 +52,26 @@ pub fn upscale_feature() -> Result<Feature, String> {
             models: vec![source],
             packs: Vec::new(),
             min_vram_mb: None,
-            native: vec![NativeRoute {
-                provider: ENGINE.to_owned(),
-                model: MODEL_ID.to_owned(),
-                label: MODEL_LABEL.to_owned(),
-                models: Vec::new(),
-                note: Some("The checkpoint is converted to safetensors when it is installed.".to_owned()),
-                fast_on_processor: true,
-            }],
+            // Two engines for the same file: Burn on the graphics card first, Candle on the processor (and the GPU
+            // through Candle's own kernels) where no card answers.
+            native: vec![
+                NativeRoute {
+                    provider: repixel_upscale_burn::ENGINE.to_owned(),
+                    model: MODEL_ID.to_owned(),
+                    label: format!("{MODEL_LABEL}, graphics card"),
+                    models: Vec::new(),
+                    note: Some("The checkpoint is converted to safetensors when it is installed.".to_owned()),
+                    fast_on_processor: false,
+                },
+                NativeRoute {
+                    provider: repixel_upscale_candle::ENGINE.to_owned(),
+                    model: MODEL_ID.to_owned(),
+                    label: format!("{MODEL_LABEL}, processor"),
+                    models: Vec::new(),
+                    note: Some("The checkpoint is converted to safetensors when it is installed.".to_owned()),
+                    fast_on_processor: true,
+                },
+            ],
             components: Vec::new(),
         }],
         cloud: Vec::new(),
@@ -73,6 +86,7 @@ mod tests {
     fn the_feature_is_the_role_repixel_asks_for() {
         let feature = upscale_feature().unwrap();
         assert_eq!(feature.role(), crate::upscale_role().ok());
-        assert!(feature.engine_recipe(ENGINE).is_some(), "the Candle route is usable");
+        assert!(feature.engine_recipe(repixel_upscale_candle::ENGINE).is_some(), "the Candle route is usable");
+        assert!(feature.engine_recipe(repixel_upscale_burn::ENGINE).is_some(), "the Burn route is usable");
     }
 }

@@ -305,7 +305,7 @@ impl Engine {
         use repixel_inference::UpscaleStatus;
         let upscale = match self.services.inference.as_ref().map(|i| i.upscale_status()) {
             Some(UpscaleStatus::Ready { connection, model }) => {
-                Availability::Ready { connection, model, devices: self.services.inference.as_ref().map(|i| i.devices_label()) }
+                Availability::Ready { connection, model, devices: self.services.inference.as_ref().and_then(|i| i.devices_label()) }
             }
             Some(UpscaleStatus::Unavailable { reason }) => Availability::Unavailable { reason },
             None => match self.services.upscaler.as_ref().map(|u| u.ready()) {

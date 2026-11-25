@@ -43,13 +43,47 @@ fn an_installed_checkpoint_makes_the_role_ready_and_runs_tiles() {
     let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect();
     let TilePoll::Done { rgb: out, width, height } = wait(inference.start_tile(rgb.clone(), w, h).unwrap()) else { panic!("the tile did not finish") };
     assert_eq!((width, height), (w * 4, h * 4));
-    let direct = repixel_upscale_candle::LoadedSrvgg::load(&installed.weights, repixel_upscale_candle::device()).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let direct = repixel_upscale_candle::LoadedSrvgg::load(&installed.weights, candle_cpu()).unwrap().upscale_rgb(&rgb, w, h).unwrap();
     let worst = out.iter().zip(&direct).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     assert!(worst <= 1, "the client's job and a direct run agree (largest difference {worst})");
 
     // Installing again keeps the binding and the file.
     let again = inference.install_upscaler(&pth).unwrap();
     assert!(!again.bound, "a role already bound is left as it is");
+}
+
+fn candle_cpu() -> repixel_upscale_candle::Device {
+    repixel_upscale_candle::Device::Cpu
+}
+
+/// An install from before the graphics-card route left the tool on the processor route; installing again moves
+/// RePixel's choice to the card where a card answers (macOS), and the devices readout follows.
+#[test]
+fn installing_again_moves_an_earlier_processor_choice_to_the_graphics_card() {
+    let Some(pth) = checkpoint() else { return };
+    if !(cfg!(target_os = "macos") && repixel_upscale_burn::graphics_card_answers()) {
+        eprintln!("skipped: no graphics card answers here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("connections.json");
+    let inference = Inference::with_store(&store).unwrap();
+    let first = inference.install_upscaler(&pth).unwrap();
+    assert_eq!(inference.devices_label().as_deref(), Some("Metal GPU"), "a fresh install chooses the card");
+    // What an earlier version did, in another store: the processor route alone, as the tool's choice.
+    let feature = repixel_inference::upscale_feature().unwrap();
+    let old = tempfile::tempdir().unwrap();
+    let old_store = old.path().join("connections.json");
+    let old_desk = craft_ai_client::ToolDesk::new(
+        craft_ai_client::AiClient::new(craft_ai_core::AppId::new("repixel").unwrap(), craft_ai_native::shared::SharedStore::new(&old_store), std::sync::Arc::new(craft_ai_native::secrets::EnvStore::new())),
+        craft_ai_native::shared::SharedStore::new(&old_store),
+        None,
+    );
+    old_desk.enable_native_with(&feature, "candle", &first.weights).unwrap();
+    let earlier = Inference::with_store(&old_store).unwrap();
+    assert_ne!(earlier.devices_label().as_deref(), Some("Metal GPU"), "the earlier install runs on the processor route");
+    earlier.install_upscaler(&pth).unwrap();
+    assert_eq!(earlier.devices_label().as_deref(), Some("Metal GPU"), "installing again moves it to the card");
 }
 
 #[test]

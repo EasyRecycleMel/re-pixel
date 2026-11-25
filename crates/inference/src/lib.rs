@@ -87,7 +87,7 @@ pub fn upscale_role() -> Result<Role, InferenceError> {
 fn factory() -> ProviderFactory {
     let mut factory = ProviderFactory::standard();
     let mut registry = EngineRegistry::new();
-    for runner in repixel_upscale_candle::runners() {
+    for runner in repixel_upscale_candle::runners().into_iter().chain(repixel_upscale_burn::runners()) {
         registry.register_arc(runner);
     }
     factory.register_engines(registry);
@@ -147,8 +147,19 @@ impl Inference {
     }
 
     /// Where the upscaler runs on this computer, in a few words ("Metal GPU + CPU"), as the runner will load it.
-    pub fn devices_label(&self) -> String {
-        repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())
+    pub fn devices_label(&self) -> Option<String> {
+        let route = self.client.local_route_for(&self.upscale).ok().flatten()?;
+        match route.provider.as_str() {
+            p if p == repixel_upscale_burn::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
+            p if p == repixel_upscale_candle::ENGINE => Some(repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())),
+            _ => None,
+        }
+    }
+
+    /// Whether installs make the graphics-card route RePixel's choice: where it was measured (macOS) and a card
+    /// answers now. Elsewhere it is registered as a choice but not preferred until it is measured there.
+    fn prefers_gpu() -> bool {
+        cfg!(target_os = "macos") && repixel_upscale_burn::graphics_card_answers()
     }
 
     /// How many pixels of real context a tile needs around the part it keeps, so tiles join without seams.
@@ -182,8 +193,35 @@ impl Inference {
         // A second client over the same store: the desk takes its client, and this one keeps serving.
         let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
         let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
-        let enabled = desk.enable_native_with(&feature, repixel_upscale_candle::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
-        Ok(Installed { model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound: enabled.bound })
+        // Both routes read the same file. The preferred one is registered first, so it is the one bound when the tool
+        // had no choice yet.
+        let gpu = Inference::prefers_gpu();
+        let card = repixel_upscale_burn::graphics_card_answers();
+        let mut engines = vec![repixel_upscale_candle::ENGINE];
+        if card {
+            engines.insert(usize::from(!gpu), repixel_upscale_burn::ENGINE);
+        }
+        let mut bound = false;
+        let mut connections = Vec::new();
+        for engine in engines {
+            let enabled = desk.enable_native_with(&feature, engine, &weights).map_err(|e| install(e.to_string()))?;
+            bound |= enabled.bound;
+            connections.push((engine, enabled.connection, enabled.model));
+        }
+        // An earlier install may have left this model on its processor route as the tool's choice. Where the graphics
+        // card is preferred, RePixel's own choice moves to it; a model chosen elsewhere is never replaced.
+        if gpu {
+            let current = self.client.local_route_for(&self.upscale).ok().flatten();
+            let ours = |engine: &str| connections.iter().find(|(e, ..)| *e == engine).map(|(_, c, m)| (c.clone(), m.clone()));
+            if let (Some(route), Some((cpu, _)), Some((card_connection, model))) =
+                (current, ours(repixel_upscale_candle::ENGINE), ours(repixel_upscale_burn::ENGINE))
+                && route.connection == cpu
+            {
+                self.client.bind(&self.upscale, &card_connection, &model).map_err(|e| install(e.to_string()))?;
+                bound = true;
+            }
+        }
+        Ok(Installed { model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound })
     }
 
     /// Starts one tile — `w × h` RGB8 pixels — as a job of the shared client. The tile must be at most
