@@ -75,7 +75,11 @@ fn installing_again_moves_an_earlier_processor_choice_to_the_graphics_card() {
     let old = tempfile::tempdir().unwrap();
     let old_store = old.path().join("connections.json");
     let old_desk = craft_ai_client::ToolDesk::new(
-        craft_ai_client::AiClient::new(craft_ai_core::AppId::new("repixel").unwrap(), craft_ai_native::shared::SharedStore::new(&old_store), std::sync::Arc::new(craft_ai_native::secrets::EnvStore::new())),
+        craft_ai_client::AiClient::new(
+            craft_ai_core::AppId::new("repixel").unwrap(),
+            craft_ai_native::shared::SharedStore::new(&old_store),
+            std::sync::Arc::new(craft_ai_native::secrets::EnvStore::new()),
+        ),
         craft_ai_native::shared::SharedStore::new(&old_store),
         None,
     );

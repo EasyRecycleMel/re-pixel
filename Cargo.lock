@@ -1081,7 +1081,6 @@ dependencies = [
  "burn-std",
  "burn-store",
  "burn-vision",
- "cubecl",
 ]
 
 [[package]]
@@ -1139,7 +1138,6 @@ dependencies = [
  "burn-backend",
  "burn-backend-extension",
  "burn-cpu",
- "burn-cubecl",
  "burn-cuda",
  "burn-derive",
  "burn-dispatch",

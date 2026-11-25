@@ -1,7 +1,9 @@
 # Licence and source policy for `cargo deny check` (cargo-deny). The allowlist is storytold/craft-contrib
 # standards/licences.md as of 2026-11-24; a repository may enforce a shorter list but must not add identifiers.
-# MPL-2.0 is allowed there only for unmodified third-party dependencies, with conditions; it is left out here
-# until a dependency needs it, so that adding one is a deliberate change.
+# MPL-2.0 is allowed there only for unmodified third-party dependencies, with conditions (named crates, their
+# source named in NOTICE, their licence files kept). Added deliberately on 2026-11-24 for Burn's GPU stack:
+# `colored` (burn-tensor's `std`) and `buildid` (cubecl-runtime), both unmodified; `option-ext` (through `dirs`,
+# in the shared AI layer) was already in the graph.
 
 [graph]
 all-features = false
@@ -30,6 +32,7 @@ allow = [
     "Ubuntu-font-1.0",
     "Bitstream-Vera",
     "LicenseRef-Public-Domain",
+    "MPL-2.0",
 ]
 
 [bans]

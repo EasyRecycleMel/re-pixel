@@ -51,6 +51,8 @@ uses the framework's default faces and has no font pin yet.
 | `tempfile` (dev) | MIT OR Apache-2.0 | image-io, engine, inference, CLI, UI tests | Isolated stores and generated fixtures |
 | `raw-window-handle` 0.6 | MIT OR Apache-2.0 OR Zlib | ui-egui | Names the "no parent window" type craft-dialogs' `pump` takes (already in the graph through craft-dialogs) |
 | `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` and `accelerate` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal and the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
+| `burn` `=0.22.1` (default features off; `std`, `wgpu`, `autotune`, `fusion`, and `metal` on macOS; not `persistence`, which brings an embedded database with a cloud-sync client) | MIT OR Apache-2.0 | upscale-burn | The network on the graphics card: wgpu (Metal, Vulkan, DirectX 12), native Metal shaders on macOS, kernels chosen by measurement. The version the shared Burn engine pins. Brings the GPU stack (cubecl, wgpu) and two unmodified MPL-2.0 crates, `colored` and `buildid` (see `deny.toml` and `NOTICE`) |
+| `safetensors` 0.6 | Apache-2.0 | upscale-burn | Reads the weights file into Burn tensors after checking every name, shape and type |
 | `accelerate-src` 0.3.2 (macOS, through Candle's `accelerate`) | MIT OR Apache-2.0 | upscale-candle | Links Apple's Accelerate framework, which Candle's CPU matrix multiply then uses |
 | `rten`, `rten-tensor` `=0.28.0` (dev) | MIT OR Apache-2.0 | upscale-candle tests | An independent ONNX runtime (the shared rten engine's) to cross-check the network against an ONNX export of the same weights |
 
@@ -59,4 +61,7 @@ been run in this environment (cargo-deny is not installed here); run it before a
 2026-11-24 (every resolved package's `license` field from `cargo metadata` against the allowlist, 907 packages)
 found two outside it, both already in the graph before the AI runner and both pulled in by the shared
 `craft-ai-client`: `option-ext` 0.2.0 (MPL-2.0, through `dirs`) and `libbz2-rs-sys` 0.2.7 (`bzip2-1.0.6`, through
-`craft-ai-comfy-env`'s archive support). They are for the shared layer's maintainers to clear or replace.
+`craft-ai-comfy-env`'s archive support). They are for the shared layer's maintainers to clear or replace. With the
+Burn runner (2026-11-24) the graph also holds `colored` and `buildid` (MPL-2.0, unmodified, now allowed in
+`deny.toml` under the standard's MPL-2.0 conditions and listed in `NOTICE`). `option-ext` is MPL-2.0 too and is
+covered by the same entry.

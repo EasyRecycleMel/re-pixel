@@ -62,7 +62,8 @@ fn the_runner_passes_the_shared_engine_conformance_suite() {
     let good = Request::new(capability.clone()).with_input(InputRole::Source, Payload::inline("image/png", png(picture(8, 6), 8, 6)).unwrap());
     let bad = Request::new(capability);
     // The first run measures kernels (autotune) and compiles shaders: 50 ms between the suite's polls allows 50 s.
-    check_runner_paced(Arc::new(SrvggBurnRunner::new().unwrap()), &weights, &good, &bad, ErrorKind::InvalidRequest, std::time::Duration::from_millis(50)).unwrap();
+    check_runner_paced(Arc::new(SrvggBurnRunner::new().unwrap()), &weights, &good, &bad, ErrorKind::InvalidRequest, std::time::Duration::from_millis(50))
+        .unwrap();
 }
 
 #[test]

@@ -22,7 +22,7 @@ Early development. What works today:
 - Output-size planning that keeps the model's native scale apart from conventional resampling.
 - Reporting whether AI upscaling can run, from the shared Craft AI client.
 - **AI upscaling** with Real-ESRGAN's compact general model (`realesr-general-x4v3`, 4×) through the shared Craft AI
-  client, on the Metal GPU and the processor together on macOS (the processor elsewhere), in seamless tiles, in the background with progress and Stop; any
+  client, on the graphics card through Burn (Metal shaders) on macOS and on the processor elsewhere, in seamless tiles, in the background with progress and Stop; any
   output size (a factor, or a width or height in pixels; the model's 4× resampled to the size asked for); Original,
   Enhanced, Split and Side by Side views; Enhance All over the queue with a status per image; export as PNG or JPEG
   beside each original or into a chosen folder, never over a file, by hand or as each result is made
@@ -30,7 +30,8 @@ Early development. What works today:
 
 The model is used for **development only** until its weights are cleared for release, and RePixel neither ships
 nor downloads it: install a file you have with Image → Install Model… or `repixel-cli models install`. It is slow
-for now (about 10 µs per source pixel on an Apple M4: a 1920×1280 photo takes about 40 seconds). See [docs/model-integration.md](docs/model-integration.md),
+on the graphics card: about 4 µs per source pixel end to end on an Apple M4, so a 1920×1280 photo becomes 7680×5120
+in about 10 seconds, plus a few seconds for the first picture of a run. See [docs/model-integration.md](docs/model-integration.md),
 [docs/model-licensing.md](docs/model-licensing.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Build

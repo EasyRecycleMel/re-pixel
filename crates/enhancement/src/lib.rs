@@ -151,7 +151,8 @@ pub fn upscale(
     let context = runner.context();
     let core = tile_core(runner.max_tile_pixels(), context)?;
     let rgb: Vec<u8> = picture.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let tiles = repixel_tiling::plan(w, h, core, context)?;
+    // One input size per picture: a GPU route tunes its kernels per size, once.
+    let tiles = repixel_tiling::plan_uniform(w, h, core + 2 * context, context)?;
     let total = u32::try_from(tiles.len()).map_err(|_| EnhanceError::Invalid("too many tiles".to_owned()))?;
     progress(0, total);
     let mut scale = None;

@@ -15,5 +15,12 @@ licences.
 This repository bundles no fonts, icons, images or model weights. Release packages will list here every
 font, icon and translation catalog they embed, with its licence file.
 
+MPL-2.0 components. RePixel depends, unmodified, on these crates under the Mozilla Public License 2.0; their
+source is at the addresses given, and their licence files ship with them:
+- colored 3.1.1 (https://github.com/mackwic/colored), through Burn
+- buildid 1.1.0 (https://github.com/jmesmon/buildid), through Burn's GPU runtime (cubecl)
+- option-ext 0.2.0 (https://github.com/soc/option-ext), through the shared AI layer
+Shipped in the repixel desktop app and repixel-cli.
+
 AI model weights are downloaded by the user from their publishers and are not distributed with RePixel;
 their licences are listed in docs/model-licensing.md.

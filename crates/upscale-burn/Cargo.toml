@@ -13,8 +13,10 @@ workspace = true
 [dependencies]
 # The Burn the shared Burn engine (craft-ai-engine-burn) pins. Autotune picks each convolution's kernel by measuring
 # it, and fusion joins the element-wise passes; together with native Metal shaders on macOS they take this network
-# from 17 to 2 µs per pixel on an Apple M4 (docs/hardware-support.md).
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion", "persistence"] }
+# from 17 to 2 µs per pixel on an Apple M4 (docs/hardware-support.md). `persistence` (autotune results on disk) is
+# left off: it brings an embedded database with a cloud-sync client into a local-only app; RePixel gives each picture
+# one tile size instead, so a picture is measured once.
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion"] }
 craft = { workspace = true, features = ["image-codecs"] }
 craft-ai-core = { workspace = true }
 craft-ai-engine = { workspace = true }
@@ -23,7 +25,7 @@ safetensors = "0.6"
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion", "persistence", "metal"] }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion", "metal"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

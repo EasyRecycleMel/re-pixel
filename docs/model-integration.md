@@ -25,14 +25,21 @@ How the first real model reaches RePixel, given what exists upstream on 2026-11-
 Waiting for an upstream runner would leave the app without its core function, so the runner is written in this
 repository **to the shared contract**, in crates meant to move upstream unchanged:
 
+- `repixel-upscale-burn` (L1): the same network on Burn 0.22.1 — the version the shared Burn engine pins — on the
+  graphics card through wgpu, with native Metal shaders on macOS, autotuned kernels, fused element-wise passes and
+  the autotune results kept on disk. Engine `burn`; it reads the same safetensors file and passes the shared runner
+  conformance suite. Every call into Burn is guarded, so a GPU failure is an error, not a crash.
 - `repixel-upscale-candle` (L1): SRVGGNetCompact on Candle (the Metal GPU and the processor together on macOS, the processor elsewhere) as a
   `craft_ai_engine::ModelRunner` (engine `candle`, model `realesr-general-x4v3`, capability `image.upscale`, one
   `Source` image in as an inline PNG, one PNG out). It passes the shared runner conformance suite. It also holds the
   `.pth` → safetensors converter ([model-licensing.md](model-licensing.md)).
 - `repixel-tiling` (L1): overlapped tile plans and exact reassembly, model-independent.
-- `repixel-inference` (L2) registers the runner with the shared client's engine registry
-  (`ProviderFactory::register_engines`), describes the tool as a catalogue `Feature` with a Candle `NativeRoute`, and
-  installs a weights file through the shared `ToolDesk::enable_native_with` — the same calls the launcher's setup
+- `repixel-inference` (L2) registers both runners with the shared client's engine registry
+  (`ProviderFactory::register_engines`), describes the tool as a catalogue `Feature` with two `NativeRoute`s (Burn on
+  the graphics card first, Candle on the processor), and installs a weights file for both through the shared
+  `ToolDesk::enable_native_with`. Where a card answers on macOS the graphics-card route is RePixel's choice: on a new
+  tool it is the one bound, and an install over an earlier processor-route choice moves RePixel's own binding
+  (`AiClient::bind`) to it; a model chosen elsewhere is never replaced — the same calls the launcher's setup
   makes — so the binding lives in the shared store and other Craft apps and the launcher see it. Each tile is a job
   of the shared client (`plan`, `start`, `poll`, `cancel`); the client keeps one loaded model per connection.
 - `repixel-enhancement` (L3) runs the tiles, reassembles them, resamples to the size asked for with craft-develop's

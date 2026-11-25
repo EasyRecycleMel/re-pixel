@@ -14,6 +14,7 @@ workspace crate missing from the table in `xtask/src/layers.rs` fails the check.
 | L0 | `repixel-core` | Ids, validated `Dimensions`, `ScaleRequest`/`ScalePlan` (native AI scale vs. conventional resampling), comparison modes, export settings, job states | built |
 | L1 | `repixel-image-io` | Import/export over craft-image-codecs, craft-cms and craft-atomic: bounded reads, header probes, upright decode, sRGB display buffers, thumbnails, never-overwrite exports | built |
 | L1 | `repixel-tiling` | Overlapped tile plans, extraction and exact reassembly at a model's scale; model-independent, for upstream extraction | built |
+| L1 | `repixel-upscale-burn` | The same network on Burn (graphics card through wgpu, Metal shaders on macOS) as a second `craft-ai-engine` runner; for upstream extraction | built |
 | L1 | `repixel-upscale-candle` | Real-ESRGAN's SRVGGNetCompact on Candle (Metal / CPU) as a `craft-ai-engine` runner, and the `.pth` → safetensors converter; for upstream extraction | built |
 | L2 | `repixel-inference` | The `AiClient` (with the Candle runner registered), RePixel's `upscale-image` role and tool, model install through the shared tool desk, one tile as one client job | built |
 | L3 | `repixel-enhancement` | The upscale pipeline: tiles through a `TileRunner`, reassembly, resampling to the size asked for (craft-develop), alpha, progress and cancellation | built |

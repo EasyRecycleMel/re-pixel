@@ -1,10 +1,11 @@
 # Hardware support
 
 **Verified today:** the desktop window builds and runs on macOS on Apple Silicon (Rust 1.100.0), and the
-`realesr-general-x4v3` runner runs there on the **Metal** GPU and the **CPU** together (Candle 0.11.1, the CPU's
-matrix work through Apple's Accelerate): each tile's rows are shared between them by their measured speed, and the
-result matches either device alone within 1/255. Nothing else is verified: Windows and Linux builds of the runner use
-Candle's CPU path and have not been run.
+`realesr-general-x4v3` model runs there on the **graphics card through Burn** (wgpu with native Metal shaders): the
+route RePixel prefers on macOS. The processor route (Candle, with Apple's Accelerate, sharing tiles with Candle's own
+Metal kernels) remains for computers where no card answers. Both match an independent ONNX runtime within 1/255.
+Nothing else is verified: on Windows and Linux the graphics-card route is registered where a card answers but not
+preferred, and neither route has been run there.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
 (a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it.
@@ -13,46 +14,50 @@ Desired targets, none verified:
 
 | Platform | Inference goal | Upstream engine facts (2026-11-24) |
 |---|---|---|
-| macOS Apple Silicon | Metal | **verified** (Candle Metal together with the CPU); Burn: wgpu (Metal) |
-| Windows / Linux NVIDIA | CUDA or wgpu | Burn: wgpu (Vulkan/DX12); no CUDA build in any Craft engine |
-| Windows / Linux AMD, Intel | wgpu | Burn: wgpu (Vulkan/DX12) |
+| macOS Apple Silicon | Metal | **verified**: Burn on wgpu with Metal shaders (preferred); Candle Metal with the CPU (fallback) |
+| Windows / Linux NVIDIA | CUDA or wgpu | RePixel's Burn route builds for wgpu (Vulkan/DX12) but is not measured there; no CUDA build in any Craft engine |
+| Windows / Linux AMD, Intel | wgpu | as above |
 | Any | CPU baseline | Candle CPU (RePixel's runner, alone when there is no GPU; verified on macOS only); rten (SIMD), Burn ndarray |
 | FreeBSD | CPU | not built |
 
-The runner uses the Metal GPU and the CPU together when `Device::new_metal(0)` succeeds, and the CPU alone otherwise.
-`REPIXEL_DEVICES=cpu`, `gpu` or `both` overrides that, for measuring and diagnosing. The status bar names the model,
+Which route runs is the shared client's choice for the upscale tool; `repixel-cli models status`, the Enhancement
+panel and the status bar name its devices ("Metal GPU", or the Candle route's "Metal GPU + CPU" or "CPU"). On the
+Candle route, `REPIXEL_DEVICES=cpu`, `gpu` or `both` overrides the devices, for measuring and diagnosing. The status bar names the model,
 not the devices; a diagnostics view showing the devices actually used, the precision and any fallback is still to
 come. CPU inference is never presented as GPU acceleration.
 
 ## Measured speed (2026-11-24, Apple M4, `realesr-general-x4v3`, float32)
 
-Per source pixel, one 580-px tile repeated (release build):
+Per tile pixel (context included), one 580-px tile repeated, release build:
 
-| Path | Per source pixel | 580-px tile |
+| Route | Per pixel | 580-px tile |
 |---|---|---|
+| **Burn, wgpu with Metal shaders, autotune and fusion** (preferred) | **2.0 µs** | **0.69 s** |
+| Burn, wgpu with WGSL, no autotune or fusion | 17 µs | 5.75 s |
 | Candle Metal | 20–21 µs | 6.8–7.2 s |
-| Candle Metal, float16 (tried, not used) | 19 µs | — |
-| Candle CPU, Candle's own matrix multiply | 16 µs | — |
 | Candle CPU with Accelerate | 10.6 µs | 3.6 s |
-| **Metal and CPU together** (default) | **9.9 µs** | 3.3 s |
+| Candle Metal and CPU sharing each tile | 9.9 µs | 3.3 s |
 
-Whole jobs (`repixel-cli upscale`, with decode, warm-up and PNG export; run-to-run spread of about 10%):
+Whole pictures (`repixel-cli`, dev build, quiet machine):
 
-| Picture | Metal alone, before | CPU alone, with Accelerate | Metal and CPU together |
+| Picture | Candle Metal (first runner) | Candle Metal + CPU | Burn on the graphics card |
 |---|---|---|---|
-| 960×640 → 3840×2560 | 15.9 s | — | 9.7 s |
-| 1920×1280 → 7680×5120 | 63.9 s | 55.7 s | 40.5–45.6 s |
+| 960×640 → 3840×2560, enhance only | 15.9 s with export | 9.7 s with export | 2.5 s warm; about 7 s for the first picture of a run |
+| 1920×1280 → 7680×5120, enhance only | — | — | 9.8–10.2 s warm; 12.7–15.3 s first of a run |
+| 1920×1280 → 7680×5120, with PNG export, first of a run | 63.9 s | 40.5–45.6 s | 14.6 s |
+
+End to end that is about 4 µs per source pixel on the graphics card against 16–18 µs before, and the tile's context
+borders (34 px each side) are a third of the work at the current 512-px tile cores; larger cores would suit the
+graphics card but not the processor route's memory, so the size is the same for both for now.
 
 What the numbers say:
-- Candle's Metal convolution (im2col and a matrix multiply) reaches about 0.1 TFLOPS on this network's 64-channel
-  layers, and even its element-wise passes are slower than the CPU's. With Accelerate, the processor is about twice
-  as fast as the GPU here. Half precision does not help.
-- Sharing a tile costs about 12% extra work (each part carries 34 rows of context) and the two devices compete for
-  memory bandwidth, so together they gain little over the CPU in a short test; over a whole job the shared mode
-  stays clearly ahead, likely because the CPU alone heats up and slows down. The shares start equal and follow the
-  measured speeds from the second tile on, so the first tile of a session is the slowest.
-- A tile's PNG round trip (sending it to the shared client and back) costs about 40 ms against 3–7 s of work, so
-  sending raw pixels instead would not be worth it.
-- For comparison, LightCraft reports about 4 µs per pixel for the same network on its own wgpu runner (Apple M2).
-  Faster still needs a better GPU path: the shared Burn engine on wgpu, or LightCraft's runner moved into a shared
-  crate.
+- Burn's speed comes from its build features: `metal` (native Metal shaders, which reach the GPU's matrix units),
+  `autotune` (each convolution's kernel chosen by measuring) and `fusion` (element-wise passes joined). Without them
+  it was no faster than Candle.
+- The first picture of a run pays for autotune: a few seconds, once per tile size. Each picture is cut into tiles of
+  one size, so that is once per picture size. Keeping the measurements on disk (Burn's `persistence`) would remove it
+  between runs but brings an embedded database with a cloud-sync client, so it is left off.
+- Dev builds compile dependencies without debug assertions; with them, the GPU route ran about three times slower.
+- Candle's Metal convolution reaches about 0.1 TFLOPS on this network's 64-channel layers; with Accelerate, the
+  processor is about twice as fast as Candle's GPU path. Half precision did not help Candle. A tile's PNG round trip
+  costs about 40 ms, so raw tiles are not worth it.

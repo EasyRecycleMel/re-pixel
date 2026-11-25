@@ -100,6 +100,43 @@ pub fn plan(width: u32, height: u32, tile: u32, context: u32) -> Result<Vec<Tile
     Ok(tiles)
 }
 
+/// Tiles whose inputs all have one size: at most `window` × `window`, cores balanced so the picture splits evenly,
+/// each core with at least `context` pixels of real picture around it. A window near an edge is shifted inward
+/// instead of cut short, so it carries more context there, never less. A model that prepares its work per input size
+/// (a GPU kernel tuned by measurement) then meets one size per picture instead of one per edge. A picture no larger
+/// than the window in one direction is one tile across that way.
+pub fn plan_uniform(width: u32, height: u32, window: u32, context: u32) -> Result<Vec<Tile>, TileError> {
+    if width == 0 || height == 0 || window <= context.saturating_mul(2) {
+        return Err(TileError::Empty);
+    }
+    let (xs, ys) = (axis(width, window, context), axis(height, window, context));
+    let mut tiles = Vec::with_capacity(xs.len() * ys.len());
+    for &((y, h), (iy, ih)) in &ys {
+        for &((x, w), (ix, iw)) in &xs {
+            tiles.push(Tile { core: Rect { x, y, w, h }, input: Rect { x: ix, y: iy, w: iw, h: ih } });
+        }
+    }
+    Ok(tiles)
+}
+
+/// One direction of [`plan_uniform`]: each core's start and length, and its window's start and length.
+fn axis(len: u32, window: u32, context: u32) -> Vec<((u32, u32), (u32, u32))> {
+    if len <= window {
+        return vec![((0, len), (0, len))];
+    }
+    let most = window - 2 * context;
+    let core = len.div_ceil(len.div_ceil(most));
+    let span = (core + 2 * context).min(len);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < len {
+        let length = core.min(len - start);
+        out.push(((start, length), (start.saturating_sub(context).min(len - span), span)));
+        start += length;
+    }
+    out
+}
+
 /// The pixels of `rect` from an interleaved `width`-wide picture with `channels` bytes per pixel.
 pub fn extract(src: &[u8], width: u32, height: u32, channels: usize, rect: Rect) -> Result<Vec<u8>, TileError> {
     let expected = buffer_len(width, height, channels)?;
@@ -219,8 +256,35 @@ mod tests {
         assert!(matches!(place(&mut result, 4, 4, 1, 2, &t, &[0; 5]), Err(TileError::BufferSize { .. })));
     }
 
+    fn tiled_uniform(src: &[u8], w: u32, h: u32, window: u32, context: u32, radius: i64, scale: u32) -> Vec<u8> {
+        let mut result = vec![0u8; (w * scale * h * scale) as usize];
+        for t in plan_uniform(w, h, window, context).unwrap() {
+            let input = extract(src, w, h, 1, t.input).unwrap();
+            let output = box_model(&input, t.input.w, t.input.h, radius, scale);
+            place(&mut result, w, h, 1, scale, &t, &output).unwrap();
+        }
+        result
+    }
+
+    #[test]
+    fn uniform_tiles_share_one_input_size_and_cover_every_pixel_once() {
+        let tiles = plan_uniform(1000, 700, 580, 34).unwrap();
+        let first = tiles[0].input;
+        assert!(tiles.iter().all(|t| (t.input.w, t.input.h) == (first.w, first.h)), "one input size for the picture");
+        assert!(first.w <= 580 && first.h <= 580);
+        assert_eq!(tiles.iter().map(|t| t.core.area()).sum::<u64>(), 700_000);
+        assert_eq!(plan_uniform(10, 10, 4, 2), Err(TileError::Empty), "a window with no room for a core");
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+        #[test]
+        fn uniform_tiling_with_enough_context_is_exact(w in 1u32..60, h in 1u32..60, core in 1u32..16, radius in 0i64..4, scale in 1u32..4) {
+            let src = picture(w, h);
+            let window = core + 2 * radius as u32;
+            prop_assert_eq!(tiled_uniform(&src, w, h, window, radius as u32, radius, scale), box_model(&src, w, h, radius, scale));
+        }
 
         #[test]
         fn tiling_with_enough_context_is_exact(w in 1u32..40, h in 1u32..40, tile in 1u32..16, radius in 0i64..4, scale in 1u32..4) {

@@ -37,8 +37,14 @@ memory only, which is what to use for experiments and automated runs.
 - `CRAFT_AI_DIR=/some/folder` moves the shared AI folder (the store and the installed models) for an isolated
   session, so experiments never touch the real shared store. `repixel-cli --ai-store FILE` does the same for one
   store file.
-- `REPIXEL_DEVICES=cpu`, `gpu` or `both` chooses where the model runs (default: both where there is a GPU), for
-  measuring and diagnosing ([hardware-support.md](hardware-support.md)).
+- Two routes run the model: Burn on the graphics card (preferred on macOS) and Candle on the processor. `repixel-cli
+  models status` says which one RePixel uses. Installing the model again moves an earlier processor-route install to
+  the graphics card. `REPIXEL_DEVICES=cpu`, `gpu` or `both` chooses the devices of the Candle route, for measuring
+  and diagnosing ([hardware-support.md](hardware-support.md)).
+- The graphics-card route measures its kernels the first time it meets a tile size in a run (autotune, a few
+  seconds); the pipeline gives every tile of a picture one size, so that happens once per picture size and run.
+- Dev builds compile dependencies optimised and without debug assertions (the GPU stack is about three times slower
+  with them). Changing that setting rebuilds every dependency once, which takes several minutes.
 
 ## Before a change
 
