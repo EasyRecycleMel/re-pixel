@@ -70,6 +70,26 @@ fn files_that_are_not_this_network_are_refused() {
     assert!(!dir.path().join("out.safetensors").exists(), "a failed conversion leaves no file");
 }
 
+#[test]
+fn a_tile_shared_between_devices_is_one_run() {
+    // Two lanes on the processor give the same numbers as one, so any difference is the split's: a part without
+    // its context rows, or a part stitched in the wrong place. The second run uses the measured shares.
+    let dir = tempfile::tempdir().unwrap();
+    let weights = synthetic_weights(dir.path());
+    let (w, h) = (24, 70);
+    let rgb = picture(w, h);
+    let one = LoadedSrvgg::load(&weights, Device::Cpu).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let shared = LoadedSrvgg::load_on(&weights, &[Device::Cpu, Device::Cpu]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(shared.upscale_rgb(&rgb, w, h).unwrap(), one);
+    }
+    // Too few rows to share: run whole on one device, still the same picture.
+    assert_eq!(
+        shared.upscale_rgb(&rgb[..(w * 10 * 3) as usize], w, 10).unwrap(),
+        LoadedSrvgg::load(&weights, Device::Cpu).unwrap().upscale_rgb(&rgb[..(w * 10 * 3) as usize], w, 10).unwrap()
+    );
+}
+
 /// The real model's files, or `None` (with a printed reason) when they are not there.
 fn real(name: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("REPIXEL_MODELS_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache"), PathBuf::from);
@@ -140,6 +160,23 @@ fn the_real_model_agrees_on_metal_and_the_processor() {
     let gpu = LoadedSrvgg::load(&weights, device).unwrap().upscale_rgb(&rgb, w, h).unwrap();
     let diff = max_diff(&cpu, &gpu);
     eprintln!("largest difference Metal vs processor: {diff}/255");
+    assert!(diff <= 1);
+}
+
+#[test]
+fn the_real_model_shared_by_metal_and_the_processor_matches_one_device() {
+    let Some((_dir, weights)) = converted() else { return };
+    let device = repixel_upscale_candle::device();
+    if !device.is_metal() {
+        eprintln!("skipped: no Metal device on this computer");
+        return;
+    }
+    let (w, h) = (48, 120);
+    let rgb = picture(w, h);
+    let cpu = LoadedSrvgg::load(&weights, Device::Cpu).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let both = LoadedSrvgg::load_on(&weights, &[device, Device::Cpu]).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let diff = max_diff(&cpu, &both);
+    eprintln!("largest difference Metal and processor together vs processor alone: {diff}/255");
     assert!(diff <= 1);
 }
 

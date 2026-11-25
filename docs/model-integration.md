@@ -25,7 +25,7 @@ How the first real model reaches RePixel, given what exists upstream on 2026-11-
 Waiting for an upstream runner would leave the app without its core function, so the runner is written in this
 repository **to the shared contract**, in crates meant to move upstream unchanged:
 
-- `repixel-upscale-candle` (L1): SRVGGNetCompact on Candle (Metal on macOS, CPU elsewhere) as a
+- `repixel-upscale-candle` (L1): SRVGGNetCompact on Candle (the Metal GPU and the processor together on macOS, the processor elsewhere) as a
   `craft_ai_engine::ModelRunner` (engine `candle`, model `realesr-general-x4v3`, capability `image.upscale`, one
   `Source` image in as an inline PNG, one PNG out). It passes the shared runner conformance suite. It also holds the
   `.pth` → safetensors converter ([model-licensing.md](model-licensing.md)).

@@ -50,7 +50,8 @@ uses the framework's default faces and has no font pin yet.
 | `proptest` (dev) | MIT OR Apache-2.0 | core | Property tests for overflow and validation |
 | `tempfile` (dev) | MIT OR Apache-2.0 | image-io, engine, inference, CLI, UI tests | Isolated stores and generated fixtures |
 | `raw-window-handle` 0.6 | MIT OR Apache-2.0 OR Zlib | ui-egui | Names the "no parent window" type craft-dialogs' `pump` takes (already in the graph through craft-dialogs) |
-| `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal or the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
+| `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` and `accelerate` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal and the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
+| `accelerate-src` 0.3.2 (macOS, through Candle's `accelerate`) | MIT OR Apache-2.0 | upscale-candle | Links Apple's Accelerate framework, which Candle's CPU matrix multiply then uses |
 | `rten`, `rten-tensor` `=0.28.0` (dev) | MIT OR Apache-2.0 | upscale-candle tests | An independent ONNX runtime (the shared rten engine's) to cross-check the network against an ONNX export of the same weights |
 
 The licence policy for the whole graph is `deny.toml` (the Craft allowlist). `cargo deny check licenses` has not

@@ -40,7 +40,9 @@ Preset names are RePixel's own descriptive words; checkpoints differ in architec
    model (the pipeline enlarges it from the source).
 5. Validation: against an independent ONNX export run by rten, largest difference 1/255; tiled against untiled
    0/255 (see [model-licensing.md](model-licensing.md)).
-6. Hardware: Metal on macOS (Apple Silicon, measured), CPU elsewhere (measured on macOS CPU: within 1/255 of
+6. Hardware: the Metal GPU and the processor together on macOS, each tile's rows shared by their measured speed
+   (Apple Silicon, measured; a shared tile matches one device within 1/255), the processor elsewhere (measured on
+   macOS: within 1/255 of
    Metal). See [hardware-support.md](hardware-support.md).
 7. Cancellation stops before the next tile and cancels the running tile's job; failures (unreadable file, wrong
    network, a tile the model refuses) are reported, never replaced by a conventional resize. Tested in the

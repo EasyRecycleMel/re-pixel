@@ -27,6 +27,19 @@ Settings live in `config.toml` (craft-settings), next to `windows.toml` (window 
 `REPIXEL_CONFIG_DIR=/some/folder` uses another folder; set and empty (`REPIXEL_CONFIG_DIR=`) keeps settings in
 memory only, which is what to use for experiments and automated runs.
 
+## AI model, devices and tests
+
+- The model is not in the repository. Tests that need it read `models/cache/` (git-ignored): the publisher's
+  `realesr-general-x4v3-pth/realesr-general-x4v3.pth` and, for the cross-check, LightCraft's ONNX export in
+  `realesr-general-x4v3-onnx/` (sources and SHA-256 in [model-licensing.md](model-licensing.md)). Without them those
+  tests print why and pass; `REPIXEL_MODELS_DIR` points elsewhere, and `REPIXEL_MODELS_REQUIRED=1` makes a missing
+  file a failure.
+- `CRAFT_AI_DIR=/some/folder` moves the shared AI folder (the store and the installed models) for an isolated
+  session, so experiments never touch the real shared store. `repixel-cli --ai-store FILE` does the same for one
+  store file.
+- `REPIXEL_DEVICES=cpu`, `gpu` or `both` chooses where the model runs (default: both where there is a GPU), for
+  measuring and diagnosing ([hardware-support.md](hardware-support.md)).
+
 ## Before a change
 
 - Read `AGENTS.md` (shared Craft rules first, then this repository's section).

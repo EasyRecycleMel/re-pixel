@@ -8,6 +8,8 @@ use craft_ai_core::{AiError, CapabilityId, CapabilitySpec, InputRole, ModelId, M
 use craft_ai_engine::{LoadedModel, ModelRunner, RunContext};
 use craft_ai_features::GpuVendor;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// The largest weights file the runner loads.
 const MAX_WEIGHTS_BYTES: u64 = 256 << 20;
@@ -43,23 +45,38 @@ impl ModelRunner for SrvggRunner {
     }
 
     fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
-        Ok(Box::new(LoadedSrvgg::load(weights, device())?))
+        Ok(Box::new(LoadedSrvgg::load_on(weights, &devices())?))
     }
 
     fn memory_needed(&self, weights: &Path) -> Option<u64> {
-        // The weights, plus the activations of one 1024-pixel-square tile: 64 features × 4 bytes, twice.
+        // A copy of the weights per device, plus the activations of one 1024-pixel-square tile shared between
+        // them: 64 features × 4 bytes, twice.
         let file = std::fs::metadata(weights).ok()?.len();
-        Some(file + MAX_INPUT_PIXELS * 64 * 4 * 2)
+        Some(file * devices().len() as u64 + MAX_INPUT_PIXELS * 64 * 4 * 2)
     }
 }
 
-/// The device the model runs on: the Metal GPU on macOS when there is one, else the processor.
+/// The GPU when there is one (Metal on macOS), else the processor.
 pub fn device() -> Device {
     #[cfg(target_os = "macos")]
     if let Ok(d) = Device::new_metal(0) {
         return d;
     }
     Device::Cpu
+}
+
+/// The devices a loaded model runs on, which share each tile between them: the GPU and the processor where there
+/// is a GPU, the processor alone otherwise. `REPIXEL_DEVICES` set to `cpu`, `gpu` or `both` overrides it (for
+/// measuring and for diagnosing a device); `gpu` without a GPU is the processor.
+pub fn devices() -> Vec<Device> {
+    let gpu = device();
+    let has_gpu = !matches!(gpu, Device::Cpu);
+    match std::env::var("REPIXEL_DEVICES").as_deref() {
+        Ok("cpu") => vec![Device::Cpu],
+        Ok("gpu") => vec![gpu],
+        _ if has_gpu => vec![gpu, Device::Cpu],
+        _ => vec![Device::Cpu],
+    }
 }
 
 /// Checks that `weights` is a safetensors file of this network, on the processor.
@@ -72,15 +89,49 @@ pub fn device_label(device: &Device) -> &'static str {
     if device.is_metal() { "Apple GPU (Metal)" } else { "processor (CPU)" }
 }
 
-/// The loaded network and its device.
-pub struct LoadedSrvgg {
+/// The fewest rows of its own a part of a split tile gets; below this the tile runs on the fastest device alone.
+const MIN_PART_ROWS: u32 = 16;
+
+/// One device's copy of the network and how fast it has been.
+struct Lane {
     net: Srvgg,
     device: Device,
+    /// Seconds per input pixel, as an `f64`'s bits; 0 until measured.
+    cost: AtomicU64,
+}
+
+impl Lane {
+    fn cost(&self) -> f64 {
+        f64::from_bits(self.cost.load(Ordering::Relaxed))
+    }
+
+    /// Folds a run of `pixels` input pixels that took `seconds` into the estimate.
+    fn record(&self, pixels: u64, seconds: f64) {
+        if pixels == 0 || seconds <= 0.0 {
+            return;
+        }
+        let now = seconds / pixels as f64;
+        let before = self.cost();
+        let next = if before > 0.0 { 0.5 * before + 0.5 * now } else { now };
+        self.cost.store(next.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The loaded network, on one or more devices.
+pub struct LoadedSrvgg {
+    lanes: Vec<Lane>,
+    scale: u32,
+    radius: u32,
 }
 
 impl LoadedSrvgg {
     /// Loads the safetensors file at `weights` onto `device`, checking that it is this network.
     pub fn load(weights: &Path, device: Device) -> Result<Self, AiError> {
+        LoadedSrvgg::load_on(weights, &[device])
+    }
+
+    /// Loads the network onto each of `devices`; a tile is then shared between them in proportion to their speed.
+    pub fn load_on(weights: &Path, devices: &[Device]) -> Result<Self, AiError> {
         let len = std::fs::metadata(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?.len();
         if len > MAX_WEIGHTS_BYTES {
             return Err(AiError::unsupported("The model file is far larger than Real-ESRGAN General v3."));
@@ -88,53 +139,137 @@ impl LoadedSrvgg {
         let bytes = std::fs::read(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?;
         let tensors = candle_core::safetensors::load_buffer(&bytes, &Device::Cpu)
             .map_err(|e| AiError::unsupported(format!("The model file is not a safetensors file: {e}")))?;
-        let net = Srvgg::from_tensors(&tensors, &device).map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?;
-        Ok(LoadedSrvgg { net, device })
+        let mut lanes = Vec::with_capacity(devices.len());
+        for device in devices {
+            let net = Srvgg::from_tensors(&tensors, device).map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?;
+            lanes.push(Lane { net, device: device.clone(), cost: AtomicU64::new(0) });
+        }
+        let first = lanes.first().ok_or_else(|| AiError::invalid("no device to run the model on"))?;
+        let (scale, radius) = (first.net.scale as u32, first.net.radius() as u32);
+        Ok(LoadedSrvgg { lanes, scale, radius })
     }
 
-    /// The device it runs on.
-    pub fn device(&self) -> &Device {
-        &self.device
+    /// The devices it runs on, in the order given.
+    pub fn devices(&self) -> Vec<Device> {
+        self.lanes.iter().map(|l| l.device.clone()).collect()
     }
 
-    /// Upscales one RGB8 picture (`w × h × 3` bytes) by the model's scale, on this model's device.
+    /// Upscales one RGB8 picture (`w × h × 3` bytes) by the model's scale. With several devices the rows are
+    /// shared out in proportion to each device's measured speed (equally at first); each part carries the
+    /// network's receptive radius of real rows around it, so the parts join exactly as one run would.
     pub fn upscale_rgb(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, AiError> {
         let (wu, hu) = (w as usize, h as usize);
         if rgb.len() != wu * hu * 3 || w == 0 || h == 0 {
             return Err(AiError::invalid("The picture's size and its pixels do not match."));
         }
-        let fail = |e: candle_core::Error| AiError::unsupported(format!("The model could not run: {e}"));
-        let x = Tensor::from_vec(rgb.to_vec(), (hu, wu, 3), &Device::Cpu)
-            .and_then(|t| t.to_dtype(DType::F32))
-            .and_then(|t| t.affine(1.0 / 255.0, 0.0))
-            .and_then(|t| t.permute((2, 0, 1)))
-            .and_then(|t| t.unsqueeze(0))
-            .and_then(|t| t.to_device(&self.device))
-            .map_err(fail)?;
-        let y = self
-            .net
-            .forward(&x)
-            .and_then(|t| t.clamp(0.0f32, 1.0f32))
-            .and_then(|t| t.affine(255.0, 0.5))
-            .and_then(|t| t.squeeze(0))
-            .and_then(|t| t.permute((1, 2, 0)))
-            .and_then(|t| t.to_device(&Device::Cpu))
-            .and_then(|t| t.to_dtype(DType::U8))
-            .and_then(|t| t.flatten_all())
-            .and_then(|t| t.to_vec1::<u8>())
-            .map_err(fail)?;
-        Ok(y)
+        let parts = self.parts(h);
+        if parts.len() <= 1 {
+            let lane = parts.first().and_then(|p| self.lanes.get(p.lane)).ok_or_else(|| AiError::invalid("no device to run the model on"))?;
+            return self.run_lane(lane, rgb, w, h);
+        }
+        let row = wu * 3;
+        let outputs: Vec<Result<Vec<u8>, AiError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = parts
+                .iter()
+                .map(|part| {
+                    let input = rgb.get(part.input.0 as usize * row..part.input.1 as usize * row).unwrap_or_default();
+                    let lane = self.lanes.get(part.lane);
+                    scope.spawn(move || match lane {
+                        Some(lane) => self.run_lane(lane, input, w, part.input.1 - part.input.0),
+                        None => Err(AiError::invalid("no device to run the model on")),
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(AiError::invalid("a device's worker stopped")))).collect()
+        });
+        let s = self.scale as usize;
+        let out_row = wu * s * 3;
+        let mut result = Vec::with_capacity(rgb.len() * s * s);
+        for (part, output) in parts.iter().zip(outputs) {
+            let output = output?;
+            let from = (part.core.0 - part.input.0) as usize * s * out_row;
+            let to = (part.core.1 - part.input.0) as usize * s * out_row;
+            result.extend_from_slice(output.get(from..to).ok_or_else(|| AiError::invalid("a device's output is the wrong size"))?);
+        }
+        Ok(result)
+    }
+
+    /// How the rows of an `h`-row picture are shared out: each part's lane, its own rows and the rows it is run on.
+    fn parts(&self, h: u32) -> Vec<Part> {
+        let costs: Vec<f64> = self.lanes.iter().map(Lane::cost).collect();
+        let fastest = (0..self.lanes.len()).min_by(|&a, &b| costs[a].total_cmp(&costs[b])).unwrap_or(0);
+        let alone = vec![Part { lane: fastest, core: (0, h), input: (0, h) }];
+        if self.lanes.len() < 2 || h < MIN_PART_ROWS * self.lanes.len() as u32 {
+            return alone;
+        }
+        // Speed is 1 / cost; a device not measured yet counts as fast as the others, so every device gets measured.
+        let known: Vec<f64> = costs.iter().copied().filter(|c| *c > 0.0).collect();
+        let typical = if known.is_empty() { 1.0 } else { known.iter().sum::<f64>() / known.len() as f64 };
+        let speeds: Vec<f64> = costs.iter().map(|&c| 1.0 / if c > 0.0 { c } else { typical }).collect();
+        let total: f64 = speeds.iter().sum();
+        let mut parts = Vec::new();
+        let mut start = 0u32;
+        let mut share = 0.0;
+        for (lane, speed) in speeds.iter().enumerate() {
+            share += speed / total;
+            let end = if lane + 1 == speeds.len() { h } else { ((f64::from(h) * share).round() as u32).min(h) };
+            if end > start {
+                parts.push(Part { lane, core: (start, end), input: (start.saturating_sub(self.radius), (end + self.radius).min(h)) });
+            }
+            start = end;
+        }
+        // A part too small to be worth its context runs with its neighbour on the fastest device.
+        if parts.iter().any(|p| p.core.1 - p.core.0 < MIN_PART_ROWS) { alone } else { parts }
+    }
+
+    /// Runs the whole of `rgb` on one lane and records how long it took.
+    fn run_lane(&self, lane: &Lane, rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, AiError> {
+        let started = Instant::now();
+        let out = run_on(&lane.net, &lane.device, rgb, w, h)?;
+        lane.record(u64::from(w) * u64::from(h), started.elapsed().as_secs_f64());
+        Ok(out)
     }
 
     /// The network's scale.
     pub fn scale(&self) -> u32 {
-        self.net.scale as u32
+        self.scale
     }
 
     /// The parameter count.
     pub fn parameters(&self) -> usize {
-        self.net.parameters()
+        self.lanes.first().map_or(0, |l| l.net.parameters())
     }
+}
+
+/// A share of a split tile: its lane, its own rows `[core.0, core.1)` and the rows it is run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    lane: usize,
+    core: (u32, u32),
+    input: (u32, u32),
+}
+
+/// One run of the network on one device: RGB8 in, RGB8 at the network's scale out.
+fn run_on(net: &Srvgg, device: &Device, rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, AiError> {
+    let (wu, hu) = (w as usize, h as usize);
+    let fail = |e: candle_core::Error| AiError::unsupported(format!("The model could not run: {e}"));
+    let x = Tensor::from_vec(rgb.to_vec(), (hu, wu, 3), &Device::Cpu)
+        .and_then(|t| t.to_dtype(DType::F32))
+        .and_then(|t| t.affine(1.0 / 255.0, 0.0))
+        .and_then(|t| t.permute((2, 0, 1)))
+        .and_then(|t| t.unsqueeze(0))
+        .and_then(|t| t.to_device(device))
+        .map_err(fail)?;
+    net.forward(&x)
+        .and_then(|t| t.clamp(0.0f32, 1.0f32))
+        .and_then(|t| t.affine(255.0, 0.5))
+        .and_then(|t| t.squeeze(0))
+        .and_then(|t| t.permute((1, 2, 0)))
+        .and_then(|t| t.to_device(&Device::Cpu))
+        .and_then(|t| t.to_dtype(DType::U8))
+        .and_then(|t| t.flatten_all())
+        .and_then(|t| t.to_vec1::<u8>())
+        .map_err(fail)
 }
 
 impl LoadedModel for LoadedSrvgg {

@@ -93,6 +93,11 @@ impl Srvgg {
         out + base
     }
 
+    /// How far an output pixel sees into the input, in input pixels: one per 3×3 convolution.
+    pub(crate) fn radius(&self) -> usize {
+        self.convs.len()
+    }
+
     /// The parameter count, for memory estimates.
     pub(crate) fn parameters(&self) -> usize {
         self.convs.iter().map(|c| c.weight().elem_count() + c.bias().map_or(0, Tensor::elem_count)).sum::<usize>()

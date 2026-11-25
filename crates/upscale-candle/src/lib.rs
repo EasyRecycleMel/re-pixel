@@ -1,5 +1,6 @@
 //! Real-ESRGAN's compact general-purpose upscaler (`realesr-general-x4v3`, SRVGGNetCompact, 4×) as a Craft AI
-//! engine runner on Candle: the Metal GPU on macOS, the processor elsewhere.
+//! engine runner on Candle: the Metal GPU and the processor together on macOS (each tile shared between them by
+//! their measured speed), the processor elsewhere.
 //!
 //! - [`SrvggRunner`] implements `craft_ai_engine::ModelRunner` (engine `candle`, model `realesr-general-x4v3`,
 //!   capability `image.upscale`, one `Source` image in, a PNG out), so the shared AI client plans, starts, cancels
@@ -20,7 +21,7 @@ mod runner;
 
 pub use convert::{ConvertError, Converted, pth_to_safetensors};
 pub use net::ShapeError;
-pub use runner::{LoadedSrvgg, MAX_INPUT_PIXELS, SrvggRunner, check_weights, device, device_label};
+pub use runner::{LoadedSrvgg, MAX_INPUT_PIXELS, SrvggRunner, check_weights, device, device_label, devices};
 
 use std::sync::Arc;
 
