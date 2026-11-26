@@ -208,7 +208,17 @@ impl Inference {
 
     /// Where `model` runs on this computer, in a few words ("Metal GPU").
     pub fn devices_for(&self, model: UpscaleModel) -> Option<String> {
-        let route = self.client.local_route_for(self.role(model)).ok().flatten()?;
+        self.devices_of(self.role(model))
+    }
+
+    /// Where the face tool runs on this computer, in a few words ("Metal GPU").
+    pub fn face_devices(&self) -> Option<String> {
+        self.devices_of(&self.faces)
+    }
+
+    /// Where `role`'s chosen route runs.
+    fn devices_of(&self, role: &Role) -> Option<String> {
+        let route = self.client.local_route_for(role).ok().flatten()?;
         match route.provider.as_str() {
             p if p == repixel_upscale_burn::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
             p if p == repixel_upscale_candle::ENGINE => Some(repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())),

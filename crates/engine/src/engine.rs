@@ -360,7 +360,7 @@ impl Engine {
         use repixel_inference::UpscaleStatus;
         match (self.services.inference.as_ref(), self.services.faces.as_ref()) {
             (Some(inference), _) => match inference.face_status() {
-                UpscaleStatus::Ready { connection, model } => Availability::Ready { connection, model, devices: inference.devices_for(UpscaleModel::WebPhoto) },
+                UpscaleStatus::Ready { connection, model } => Availability::Ready { connection, model, devices: inference.face_devices() },
                 UpscaleStatus::Unavailable { reason } => Availability::Unavailable { reason },
             },
             (None, Some(restorer)) => match restorer.ready() {
