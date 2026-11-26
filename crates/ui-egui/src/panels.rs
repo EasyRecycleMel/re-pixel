@@ -228,7 +228,8 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         empty_state(ui, app);
         return;
     };
-    let mode = state.comparison;
+    // Space held shows the original in place of any comparison (the view stays where it is).
+    let mode = if app.viewport.holding_original() { ComparisonMode::Original } else { state.comparison };
     let result = app.engine().result(id).zip(state.image(id).and_then(|i| i.result.as_ref()).map(|r| r.job));
     // Modes that show a result say there is none (automation can still set them).
     if mode.needs_result() && result.is_none() {

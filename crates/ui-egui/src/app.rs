@@ -629,6 +629,7 @@ impl RePixelApp {
         if self.engine.poll() {
             self.take_events();
         }
+        self.hold_space(ui);
         if let Some(loader) = self.loader.as_mut() {
             loader.update(ui.ctx(), self.engine.state());
         }
@@ -650,6 +651,26 @@ impl RePixelApp {
         self.show_preferences(ui);
         self.show_about(ui);
         self.show_face_download(ui);
+    }
+
+    /// Space held shows the original in place of the comparison, while the pointer is over the image or no control
+    /// has the keyboard; not while a text field takes typing. The press is taken before the window is drawn, so a
+    /// button that has the focus is not pressed by it as well.
+    fn hold_space(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let space = ctx.input(|i| i.key_down(craft::egui::Key::Space));
+        let over_image = ctx.pointer_hover_pos().is_some_and(|p| self.viewport.contains(p));
+        let free = ctx.memory(|m| m.focused()).is_none();
+        let hold = space && !ctx.text_edit_focused() && (over_image || free) && self.engine.state().selected.is_some();
+        if hold {
+            ctx.input_mut(|i| {
+                let _ = i.consume_key(craft::egui::Modifiers::NONE, craft::egui::Key::Space);
+            });
+            if !self.viewport.holding_original() {
+                self.say(&self.tr.t("Showing the original"));
+            }
+        }
+        self.viewport.hold_original(hold);
     }
 
     /// The face model's download window: what it fetches and from where, each file's terms, the box that accepts

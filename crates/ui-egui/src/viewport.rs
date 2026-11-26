@@ -112,11 +112,23 @@ pub(crate) struct Viewport {
     shown: Option<(ImageId, Size)>,
     /// Where the split divider is, from 0 (left edge) to 1 (right edge).
     split: f32,
+    /// Where the viewport was last drawn, for the pointer test of the Space comparison.
+    room: Option<Rect>,
+    /// Whether the original is shown in place of the comparison while Space is held.
+    hold_original: bool,
 }
 
 impl Viewport {
     pub(crate) fn new() -> Self {
-        Viewport { view: fresh_view(), hand: HandTool::new(NavigationOptions::default()), requests: Vec::new(), shown: None, split: 0.5 }
+        Viewport {
+            view: fresh_view(),
+            hand: HandTool::new(NavigationOptions::default()),
+            requests: Vec::new(),
+            shown: None,
+            split: 0.5,
+            room: None,
+            hold_original: false,
+        }
     }
 
     /// Queues a view command (Fit on Screen, 100%, zoom in or out) for the next pass.
@@ -127,6 +139,7 @@ impl Viewport {
     /// Shows `scene` for image `id`, filling the room `ui` offers. A different image than last time opens fitted;
     /// the same image at another document size (its result is shown, or no longer) keeps the part in view.
     pub(crate) fn show(&mut self, ui: &mut Ui, id: ImageId, scene: Scene<'_>) {
+        self.room = Some(ui.available_rect_before_wrap());
         let document = match &scene {
             Scene::Single(layer) => size_of(layer.image),
             Scene::Split { result, .. } | Scene::SideBySide { result, .. } => size_of(result.image),
@@ -141,6 +154,10 @@ impl Viewport {
                 self.pane(ui, Pane { label: &label, room, view: self.view }, document, &requests, |ui, rect| {
                     let _ = RasterDisplay::new(label.clone(), &source).checkerboard(Checker::new()).picture().show_at(ui, rect);
                 });
+                if self.hold_original {
+                    // Said in words as well as shown, while Space holds the original.
+                    tag(&ui.painter_at(room), ui, pos2(room.left() + 8.0, room.top() + 8.0), Align2::LEFT_TOP, &label);
+                }
                 ui.advance_cursor_after_rect(room);
             }
             Scene::Split { source, result } => self.split_view(ui, &source, &result, document, &requests),
@@ -177,9 +194,11 @@ impl Viewport {
             if let Some(frame) = frame {
                 let _ = RasterDisplay::new(under_label.clone(), &under).checkerboard(Checker::new()).picture().mapped(frame, 1).show_at(ui, rect);
             }
+            // The result paints in place, under this scope's clip: in the canvas's picture slot (`picture()`) it would
+            // take the whole canvas as its clip and cover the original on both sides of the divider.
             ui.scope(|ui| {
                 ui.set_clip_rect(Rect::from_min_max(pos2(x, rect.top()), rect.max).intersect(ui.clip_rect()));
-                let _ = RasterDisplay::new(over_label.clone(), &over).checkerboard(Checker::new()).picture().show_at(ui, rect);
+                let _ = RasterDisplay::new(over_label.clone(), &over).checkerboard(Checker::new()).show_at(ui, rect);
             });
         });
         self.divider(ui, room, x, &source.label, &result.label);
@@ -264,6 +283,21 @@ impl Viewport {
         self.shown = Some((id, document));
     }
 
+    /// Whether `point` is over the viewport as it was last drawn.
+    pub(crate) fn contains(&self, point: Pos2) -> bool {
+        self.room.is_some_and(|room| room.contains(point))
+    }
+
+    /// Shows the original in place of the comparison (while Space is held), or the comparison again.
+    pub(crate) fn hold_original(&mut self, on: bool) {
+        self.hold_original = on;
+    }
+
+    /// Whether the original is shown in place of the comparison.
+    pub(crate) fn holding_original(&self) -> bool {
+        self.hold_original
+    }
+
     /// The view, for readouts that show and set the zoom (the status bar's).
     pub(crate) fn view_mut(&mut self) -> &mut CanvasView {
         &mut self.view
@@ -272,6 +306,7 @@ impl Viewport {
     /// Forgets the shown image (none is selected).
     pub(crate) fn clear(&mut self) {
         self.shown = None;
+        self.room = None;
     }
 }
 

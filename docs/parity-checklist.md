@@ -10,7 +10,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Workspace | Queue with thumbnails and per-image status | ✅ thumbnails, selection, and a badge per image: waiting, tile count, saving, done, saved, failed |
 | Workspace | Image information (size, format, depth, colour model, file size, colour handling) | ✅ |
 | Viewport | Zoom, pan, fit, actual pixels, large images beyond one texture | ✅ framework canvas |
-| Viewport | Original / enhanced / split / side by side | ✅ split divider dragged or moved by keyboard; side by side panes pan and zoom together |
+| Viewport | Original / enhanced / split / side by side | ✅ split divider dragged or moved by keyboard; side by side panes pan and zoom together; Space held shows the original in place of any comparison |
 | Viewport | Quick preview of a region before the whole image | ⬜ |
 | Enhancement | Model choice through the shared AI picker | 🟡 two models (General, Web photo), each its own shared-client tool, chosen in the panel, the engine and the CLI; not the shared picker widget |
 | Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | 🟡 Web photo (downscaled, recompressed photos); face recovery (GFPGAN v1.4, downloaded by the person after accepting its terms, with a strength); no generative restoration |

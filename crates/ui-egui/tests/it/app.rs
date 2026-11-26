@@ -385,3 +385,59 @@ fn with_the_face_model_restore_faces_is_switched_on_from_the_panel() {
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Strength"));
     assert!(shown.iter().any(|t| t == "Strength"), "the strength shows once faces are restored: {shown:?}");
 }
+
+/// One textured mesh the viewport painted: its texture, where it lies and where it is clipped.
+struct Painted {
+    texture: craft::egui::TextureId,
+    bounds: craft::egui::Rect,
+    clip: craft::egui::Rect,
+}
+
+/// The textured meshes of the viewport (tall clips left of the side panels): the pictures and their checkerboards,
+/// not the queue's thumbnails or the panels' icons.
+fn viewport_pictures(fixture: &mut Fixture) -> Vec<Painted> {
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .filter_map(|(clip, shape)| match shape {
+            craft::egui::Shape::Mesh(mesh) if mesh.texture_id != craft::egui::TextureId::default() => {
+                Some(Painted { texture: mesh.texture_id, bounds: mesh.calc_bounds(), clip })
+            }
+            _ => None,
+        })
+        .filter(|p| p.clip.height() > 300.0 && p.clip.min.x < 1000.0)
+        .collect()
+}
+
+/// The pictures cut by the split divider (their clip starts inside them), and the textures drawn whole.
+fn cut_and_whole(pictures: &[Painted]) -> (Vec<craft::egui::TextureId>, Vec<craft::egui::TextureId>) {
+    let cut = pictures.iter().filter(|p| p.clip.min.x > p.bounds.min.x && p.clip.min.x < p.bounds.max.x).map(|p| p.texture).collect();
+    let whole = pictures.iter().filter(|p| p.clip.min.x <= p.bounds.min.x).map(|p| p.texture).collect();
+    (cut, whole)
+}
+
+#[test]
+fn split_shows_the_original_left_of_the_divider_and_space_held_shows_it_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    run(&app, EnhanceCommands::Run);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "160 px x 120 px"));
+    // Split: the result is cut at the divider, and the original is drawn whole under it, so its left part shows.
+    let (cut, whole) = cut_and_whole(&viewport_pictures(&mut fixture));
+    assert!(!cut.is_empty(), "the result is cut at the divider");
+    assert!(whole.iter().any(|t| !cut.contains(t)), "a picture other than the cut one, the original, shows whole: cut {cut:?}, whole {whole:?}");
+    // Space held: the original alone, said in a tag; the comparison setting is untouched.
+    fixture.frame(vec![craft::ui::testing::input::key_press(craft::egui::Key::Space, craft::egui::Modifiers::NONE)]).settle();
+    let (cut, _) = cut_and_whole(&viewport_pictures(&mut fixture));
+    assert!(cut.is_empty(), "nothing is cut while Space is held");
+    assert!(!texts(&fixture).iter().any(|t| t == "Showing the original"), "the announcement is spoken, not painted");
+    let mode = app.borrow().as_ref().map(|a| a.engine().state().comparison);
+    assert_eq!(mode, Some(ComparisonMode::Split));
+    // Released: the split again.
+    fixture.frame(vec![craft::ui::testing::focus::key_release(craft::egui::Key::Space, craft::egui::Modifiers::NONE)]).settle();
+    let (cut, _) = cut_and_whole(&viewport_pictures(&mut fixture));
+    assert!(!cut.is_empty(), "the split is back once Space is let go");
+}
