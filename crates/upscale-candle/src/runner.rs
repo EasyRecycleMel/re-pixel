@@ -7,6 +7,7 @@ use craft::image_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, 
 use craft_ai_core::{AiError, CapabilityId, CapabilitySpec, InputRole, ModelId, ModelInfo, Output, Payload, Request};
 use craft_ai_engine::{LoadedModel, ModelRunner, RunContext};
 use craft_ai_features::GpuVendor;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -128,6 +129,36 @@ pub struct LoadedSrvgg {
     lanes: Vec<Lane>,
     scale: u32,
     radius: u32,
+    /// For the General model with its weak-denoise sibling beside it: both sets of weights (on the processor), and the
+    /// denoise strength the lanes were last built at (1: as published).
+    denoise: Option<Denoise>,
+}
+
+/// What a denoise strength is blended from, and the strength the lanes have.
+struct Denoise {
+    strong: HashMap<String, Tensor>,
+    weak: HashMap<String, Tensor>,
+    strength: f32,
+}
+
+/// Denoise strengths closer than this run as one (the lanes are rebuilt only when the strength moves further).
+const DENOISE_STEP: f32 = 0.01;
+
+/// `strong` and `weak` blended at `strength`, parameter by parameter (Deep Network Interpolation, Wang et al. 2019);
+/// `None` when they are not the same network.
+fn blend(strong: &HashMap<String, Tensor>, weak: &HashMap<String, Tensor>, strength: f32) -> Option<HashMap<String, Tensor>> {
+    if strong.len() != weak.len() {
+        return None;
+    }
+    let t = f64::from(strength.clamp(0.0, 1.0));
+    strong
+        .iter()
+        .map(|(name, a)| {
+            let b = weak.get(name).filter(|b| b.dims() == a.dims())?;
+            let mixed = a.affine(t, 0.0).and_then(|x| b.affine(1.0 - t, 0.0).and_then(|y| x + y)).ok()?;
+            Some((name.clone(), mixed))
+        })
+        .collect()
 }
 
 impl LoadedSrvgg {
@@ -145,14 +176,33 @@ impl LoadedSrvgg {
         let bytes = std::fs::read(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?;
         let tensors = candle_core::safetensors::load_buffer(&bytes, &Device::Cpu)
             .map_err(|e| AiError::unsupported(format!("The model file is not a safetensors file: {e}")))?;
-        let mut lanes = Vec::with_capacity(devices.len());
-        for device in devices {
-            let net = Srvgg::from_tensors(&tensors, device).map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?;
-            lanes.push(Lane { net, device: device.clone(), cost: AtomicU64::new(0) });
-        }
+        let lanes = lanes_for(&tensors, devices)?;
         let first = lanes.first().ok_or_else(|| AiError::invalid("no device to run the model on"))?;
         let (scale, radius) = (first.net.scale as u32, first.net.radius() as u32);
-        Ok(LoadedSrvgg { lanes, scale, radius })
+        // Only the General model's file has the weak-denoise sibling the denoise strength blends with.
+        let general = weights.file_name().is_some_and(|n| n == crate::GENERAL_WEIGHTS);
+        let denoise = general
+            .then(|| std::fs::read(weights.with_file_name(crate::WEAK_DENOISE_WEIGHTS)).ok())
+            .flatten()
+            .and_then(|bytes| candle_core::safetensors::load_buffer(&bytes, &Device::Cpu).ok())
+            .map(|weak| Denoise { strong: tensors, weak, strength: 1.0 });
+        Ok(LoadedSrvgg { lanes, scale, radius, denoise })
+    }
+
+    /// Rebuilds the General model at denoise `strength` (0 to 1) when it has its weak-denoise sibling and the strength
+    /// moved; any other model is left as it is.
+    fn set_denoise(&mut self, strength: f32) -> Result<(), AiError> {
+        let Some(denoise) = self.denoise.as_mut() else { return Ok(()) };
+        let strength = strength.clamp(0.0, 1.0);
+        if (denoise.strength - strength).abs() < DENOISE_STEP {
+            return Ok(());
+        }
+        let blended = blend(&denoise.strong, &denoise.weak, strength)
+            .ok_or_else(|| AiError::unsupported("The weak-denoise weights are not the General model's network."))?;
+        let devices: Vec<Device> = self.lanes.iter().map(|l| l.device.clone()).collect();
+        self.lanes = lanes_for(&blended, &devices)?;
+        denoise.strength = strength;
+        Ok(())
     }
 
     /// The devices it runs on, in the order given.
@@ -278,6 +328,17 @@ fn run_on(net: &Srvgg, device: &Device, rgb: &[u8], w: u32, h: u32) -> Result<Ve
         .map_err(fail)
 }
 
+/// The network built from `tensors` on each of `devices`.
+fn lanes_for(tensors: &HashMap<String, Tensor>, devices: &[Device]) -> Result<Vec<Lane>, AiError> {
+    devices
+        .iter()
+        .map(|device| {
+            let net = Srvgg::from_tensors(tensors, device).map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?;
+            Ok(Lane { net, device: device.clone(), cost: AtomicU64::new(0) })
+        })
+        .collect()
+}
+
 impl LoadedModel for LoadedSrvgg {
     fn run(&mut self, request: &Request, ctx: &RunContext) -> Result<Vec<Output>, AiError> {
         ctx.check_cancelled()?;
@@ -291,6 +352,9 @@ impl LoadedModel for LoadedSrvgg {
             return Err(AiError::invalid("The picture is larger than one tile; send it in tiles."));
         }
         let rgb = image.convert(ChannelLayout::Rgb, codecs::SampleType::U8).into_data();
+        // The denoise strength the request asks for (the General model only); without one, as published.
+        let strength = request.params.get(crate::DENOISE_PARAM).and_then(|v| v.as_f64()).map_or(1.0, |v| v as f32);
+        self.set_denoise(strength)?;
         ctx.progress(10);
         let out = self.upscale_rgb(&rgb, w, h)?;
         ctx.check_cancelled()?;

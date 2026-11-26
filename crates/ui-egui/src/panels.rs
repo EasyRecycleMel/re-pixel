@@ -81,6 +81,8 @@ fn model_use(model: UpscaleModel) -> &'static str {
     match model {
         UpscaleModel::General => "Most photos and pictures; fast",
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
+        UpscaleModel::Art => "Drawings, anime and cartoons",
+        UpscaleModel::Text => "Screenshots, scans and text; 2\u{d7} per pass",
     }
 }
 
@@ -386,20 +388,23 @@ fn centered(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The image list: a row per open image with its thumbnail, its size, the scale and output size it is enhanced at,
-/// the model, faces, where it stands and its remove button. Picking a row selects the image.
+/// The image list: a row per open image with its thumbnail, its size, and its own settings (the scale and output size
+/// it is enhanced at, the model, faces), where it stands and its remove button. Picking a row selects the image.
 pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
-    let request = state.scale;
-    let planned = tr.t(state.model.label());
-    let faces_on = state.faces.restore;
     let rows: Vec<QueueRow> = state
         .images
         .iter()
         .map(|image| {
-            let target =
-                image.result.as_ref().and_then(|r| repixel_core::Dimensions::new(r.width, r.height).ok()).or_else(|| request.target_for(image.dimensions).ok());
+            let settings = image.settings;
+            let planned = tr.t(settings.model.label());
+            let faces_on = settings.faces.restore;
+            let target = image
+                .result
+                .as_ref()
+                .and_then(|r| repixel_core::Dimensions::new(r.width, r.height).ok())
+                .or_else(|| settings.scale.target_for(image.dimensions).ok());
             let scale = target.map(|t| f64::from(t.width()) / f64::from(image.dimensions.width().max(1)));
             QueueRow {
                 id: image.id,
@@ -576,10 +581,23 @@ pub(crate) struct Drafts {
     face_strength_of: Option<u8>,
     sharpen: Option<f64>,
     sharpen_of: Option<u8>,
+    denoise: Option<f64>,
+    denoise_of: Option<u8>,
+    compression: Option<f64>,
+    compression_of: Option<u8>,
 }
 
 impl Drafts {
-    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, face_strength: u8, sharpen: u8) {
+    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, levels: Levels) {
+        let Levels { face_strength, sharpen, denoise, compression } = levels;
+        if self.compression_of != Some(compression) {
+            self.compression_of = Some(compression);
+            self.compression = Some(f64::from(compression));
+        }
+        if self.denoise_of != Some(denoise) {
+            self.denoise_of = Some(denoise);
+            self.denoise = Some(f64::from(denoise));
+        }
         if self.sharpen_of != Some(sharpen) {
             self.sharpen_of = Some(sharpen);
             self.sharpen = Some(f64::from(sharpen));
@@ -634,6 +652,14 @@ fn download_progress(ui: &mut Ui, tr: &crate::tr::Tr, job: &JobEntry) {
     let _ = Text::new(line).shade(Shade::Muted).show(ui);
 }
 
+/// The slider levels the drafts follow, in percent.
+struct Levels {
+    face_strength: u8,
+    sharpen: u8,
+    denoise: u8,
+    compression: u8,
+}
+
 /// What the settings column asks of the app after it is drawn.
 #[derive(Default)]
 struct PanelEdits {
@@ -650,6 +676,9 @@ struct PanelEdits {
     beside_originals: bool,
     faces: Option<FaceRestore>,
     sharpen: Option<u8>,
+    denoise: Option<u8>,
+    compression: Option<u8>,
+    apply_to_all: bool,
     download: Option<DownloadModel>,
 }
 
@@ -731,24 +760,36 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let facts = image_facts(app);
     let prefs = app.settings().export.clone();
     let state = app.engine().state();
-    let request = state.scale;
+    // The selected image's own settings, or with none selected those the next image opened starts with.
+    let current = state.current();
+    let request = current.scale;
     let selected = state.selected_image().cloned();
+    let several = state.images.len() > 1;
     let target = selected.as_ref().and_then(|i| request.target_for(i.dimensions).ok());
     let scale_key = match request {
         ScaleRequest::Factor { factor } => FACTORS.iter().copied().find(|&f| f64::from(f) == factor).unwrap_or(CUSTOM),
         _ => CUSTOM,
     };
     let jobs: Vec<JobEntry> = selected.as_ref().map(|i| state.jobs.iter().filter(|j| j.image == Some(i.id)).cloned().collect()).unwrap_or_default();
-    let faces = state.faces;
-    let sharpen = state.sharpen;
+    let faces = current.faces;
+    let sharpen = current.sharpen;
+    let denoise = current.denoise;
+    let compression = current.compression;
+    let repair_model = app.compression().clone();
+    let repair_job = latest_download(DownloadModel::Compression);
+    let compression_bytes = app.download_size(DownloadModel::Compression);
+    let denoise_ready = app.denoise_ready();
+    let denoise_job = latest_download(DownloadModel::General);
+    // The General download fetches its model and the denoise weights; with the model there, only the latter come.
+    let denoise_bytes = app.download_size(DownloadModel::General).map(|b| if models.first().is_some_and(|m| m.ready) { b / 2 } else { b });
     let face_model = app.faces().clone();
     let download = latest_download(DownloadModel::Faces);
     let active = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance && !j.state.is_final()).cloned();
     let last_enhance = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance).cloned();
     let last_export = jobs.iter().rev().find(|j| j.kind == JobKind::Export).cloned();
     let waiting = state.jobs.iter().filter(|j| j.kind == JobKind::Enhance && !j.state.is_final()).count();
-    let current_model = state.model;
-    let detail_key = match state.detail {
+    let current_model = current.model;
+    let detail_key = match current.detail {
         SourceDetail::Auto => DETAIL_AUTO,
         SourceDetail::Full => DETAIL_FULL,
         SourceDetail::Shrink { factor } => factor,
@@ -757,7 +798,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut edits = PanelEdits::default();
     let mut actions: Vec<EnhanceCommands> = Vec::new();
     let mut drafts = std::mem::take(&mut app.drafts);
-    drafts.sync(target, prefs.quality, &prefs.suffix, faces.strength, sharpen);
+    drafts.sync(target, prefs.quality, &prefs.suffix, Levels { face_strength: faces.strength, sharpen, denoise, compression });
     let busy = active.is_some();
 
     let _ = Panel::new(tr.t("Enhancement"))
@@ -921,6 +962,52 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             });
 
             let _ = Section::new(tr.t("Adjustments")).show(ui, |ui, _| {
+                // Denoise: the General model's strength, once its denoise weights are installed.
+                match (current_model, denoise_ready, &denoise_job) {
+                    (UpscaleModel::General, true, _) => {
+                        let mut amount = drafts.denoise.unwrap_or(f64::from(denoise));
+                        let out = SliderField::new(tr.t("Denoise"), Bind::bound(&mut amount), 0.0..=100.0).step(1.0).unit("%").enabled(!busy).show(ui);
+                        drafts.denoise = Some(amount);
+                        if let Some(amount) = out.edit.events.committed().copied() {
+                            edits.denoise = Some(amount.round().clamp(0.0, 100.0) as u8);
+                        }
+                        let _ = Text::new(tr.t("100% removes noise as the General model does; lower keeps more of the grain.")).shade(Shade::Muted).show(ui);
+                    }
+                    (UpscaleModel::General, false, Some(job)) if !job.state.is_final() => download_progress(ui, &tr, job),
+                    (UpscaleModel::General, false, _) => {
+                        let _ = Text::new(tr.t("Denoise needs the General model's denoise weights.")).shade(Shade::Muted).show(ui);
+                        let size = denoise_bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
+                        if Button::new(format!("{}{size}", tr.t("Download Denoise Weights"))).icon(IconId::new("cloud")).show(ui).clicked() {
+                            edits.download = Some(DownloadModel::General);
+                        }
+                    }
+                    _ => {
+                        let _ = Text::new(tr.t("Denoise strength is for the General model.")).shade(Shade::Muted).show(ui);
+                    }
+                }
+                // Compression repair: a 1× pass before enlarging, for any model, once its model is installed.
+                match (&repair_model, &repair_job) {
+                    (Availability::Ready { .. }, _) => {
+                        let mut amount = drafts.compression.unwrap_or(f64::from(compression));
+                        let out =
+                            SliderField::new(tr.t("Compression repair"), Bind::bound(&mut amount), 0.0..=100.0).step(1.0).unit("%").enabled(!busy).show(ui);
+                        drafts.compression = Some(amount);
+                        if let Some(amount) = out.edit.events.committed().copied() {
+                            edits.compression = Some(amount.round().clamp(0.0, 100.0) as u8);
+                        }
+                    }
+                    (Availability::Unavailable { .. }, Some(job)) if !job.state.is_final() => download_progress(ui, &tr, job),
+                    (Availability::Unavailable { .. }, _) => {
+                        let _ = Text::new(tr.t("Compression repair removes JPEG blocks and ringing before enlarging.")).shade(Shade::Muted).show(ui);
+                        let size = compression_bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
+                        if Button::new(format!("{}{size}", tr.t("Download Compression Repair Model"))).icon(IconId::new("cloud")).show(ui).clicked() {
+                            edits.download = Some(DownloadModel::Compression);
+                        }
+                        if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &repair_job {
+                            let _ = Text::new(format!("{} {message}", tr.t("Download failed:"))).show(ui);
+                        }
+                    }
+                }
                 let mut amount = drafts.sharpen.unwrap_or(f64::from(sharpen));
                 let out = SliderField::new(tr.t("Sharpen"), Bind::bound(&mut amount), 0.0..=100.0).step(1.0).unit("%").enabled(!busy).show(ui);
                 drafts.sharpen = Some(amount);
@@ -959,6 +1046,14 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     }
                 }
             });
+
+            if several {
+                // Each image keeps its own settings; this copies the selected image's to every one.
+                if Button::new(tr.t("Apply to All Images")).enabled(selected.is_some() && !busy).show(ui).clicked() {
+                    edits.apply_to_all = true;
+                }
+                let _ = Text::new(tr.t("Each image keeps its own settings; Enhance All uses each one's.")).shade(Shade::Muted).show(ui);
+            }
 
             let _ = Section::new(tr.t("Export")).initially_open(false).show(ui, |ui, _| {
                 let formats = [Entry::new("png", "PNG".to_owned()), Entry::new("jpeg", "JPEG".to_owned())];
@@ -1041,6 +1136,15 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     }
     if let Some(amount) = edits.sharpen {
         app.dispatch(Command::EnhanceSetSharpen { amount });
+    }
+    if let Some(amount) = edits.compression {
+        app.dispatch(Command::EnhanceSetCompression { amount });
+    }
+    if let Some(amount) = edits.denoise {
+        app.dispatch(Command::EnhanceSetDenoise { amount });
+    }
+    if edits.apply_to_all {
+        app.dispatch(Command::EnhanceApplyToAll);
     }
     if let Some(model) = edits.download {
         app.open_download(model);

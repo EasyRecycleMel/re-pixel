@@ -18,11 +18,13 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod blend;
 mod gfpgan;
 mod net;
 mod plksr;
 mod runner;
 
+pub use blend::{GENERAL_WEIGHTS, WEAK_DENOISE_WEIGHTS, blend_weights};
 pub use gfpgan::FACE_SIDE;
 pub use net::NetError;
 pub use runner::{GfpganBurnRunner, Kind, LoadedBurn, MAX_INPUT_PIXELS, PlksrBurnRunner, SrvggBurnRunner, graphics_card_answers};
@@ -51,6 +53,8 @@ pub const FACE_MODEL_ID: &str = "gfpgan-v1.4";
 pub const FACE_LABEL: &str = "GFPGAN v1.4 (TencentARC)";
 /// The capability the face restorer answers: one aligned 512 × 512 face in, restored out.
 pub const FACE_CAPABILITY: &str = "image.restore-face";
+/// The request option that sets the General model's denoise strength (a number from 0 to 1; 1 as published).
+pub const DENOISE_PARAM: &str = "denoise";
 
 /// The runners this crate offers, for an `EngineRegistry`.
 pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {

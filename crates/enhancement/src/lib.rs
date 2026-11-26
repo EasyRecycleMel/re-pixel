@@ -71,6 +71,58 @@ pub trait TileRunner: Send + Sync {
     }
     /// Starts `w × h` RGB8 pixels.
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String>;
+
+    /// Starts one tile with `options`; a runner that takes none starts it as [`TileRunner::start`] does.
+    fn start_with(&self, rgb: Vec<u8>, w: u32, h: u32, options: &TileOptions) -> Result<Box<dyn RunningTile>, String> {
+        let _ = options;
+        self.start(rgb, w, h)
+    }
+}
+
+/// What one job asks of every tile it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TileOptions {
+    /// The General model's denoise strength, 0 to 1 (1 as published); `None` leaves the model as it is.
+    pub denoise: Option<f32>,
+}
+
+/// `runner` with `options` on every tile it starts.
+pub struct WithOptions<'a> {
+    runner: &'a dyn TileRunner,
+    options: TileOptions,
+}
+
+impl<'a> WithOptions<'a> {
+    /// `runner`, starting each tile with `options`.
+    pub fn new(runner: &'a dyn TileRunner, options: TileOptions) -> Self {
+        WithOptions { runner, options }
+    }
+}
+
+impl TileRunner for WithOptions<'_> {
+    fn ready(&self) -> Result<String, String> {
+        self.runner.ready()
+    }
+
+    fn context(&self) -> u32 {
+        self.runner.context()
+    }
+
+    fn max_tile_pixels(&self) -> u64 {
+        self.runner.max_tile_pixels()
+    }
+
+    fn scale(&self) -> u32 {
+        self.runner.scale()
+    }
+
+    fn blends(&self) -> bool {
+        self.runner.blends()
+    }
+
+    fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
+        self.runner.start_with(rgb, w, h, &self.options)
+    }
 }
 
 /// A started tile.
@@ -88,6 +140,47 @@ impl RunningTile for TileJob {
 
     fn cancel(&self) {
         TileJob::cancel(self);
+    }
+}
+
+/// The compression-repair model (1×) through the shared AI client, as a [`TileRunner`].
+pub struct RepairTiles {
+    inference: std::sync::Arc<Inference>,
+}
+
+impl RepairTiles {
+    /// The repair model's tiles, run by `inference`.
+    pub fn new(inference: std::sync::Arc<Inference>) -> Self {
+        RepairTiles { inference }
+    }
+}
+
+impl TileRunner for RepairTiles {
+    fn ready(&self) -> Result<String, String> {
+        match self.inference.repair_status() {
+            UpscaleStatus::Ready { model, .. } => Ok(model),
+            UpscaleStatus::Unavailable { reason } => Err(reason),
+        }
+    }
+
+    fn context(&self) -> u32 {
+        self.inference.repair_tiling().context
+    }
+
+    fn max_tile_pixels(&self) -> u64 {
+        self.inference.repair_tiling().max_pixels
+    }
+
+    fn scale(&self) -> u32 {
+        1
+    }
+
+    fn blends(&self) -> bool {
+        self.inference.repair_tiling().blends
+    }
+
+    fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
+        self.inference.start_repair_tile(rgb, w, h).map(|job| Box::new(job) as Box<dyn RunningTile>).map_err(|e| e.to_string())
     }
 }
 
@@ -121,7 +214,7 @@ impl TileRunner for ModelTiles {
     }
 
     fn scale(&self) -> u32 {
-        4
+        self.inference.native_scale(self.model)
     }
 
     fn blends(&self) -> bool {
@@ -129,7 +222,11 @@ impl TileRunner for ModelTiles {
     }
 
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
-        self.inference.start_tile_for(self.model, rgb, w, h).map(|job| Box::new(job) as Box<dyn RunningTile>).map_err(|e| e.to_string())
+        self.start_with(rgb, w, h, &TileOptions::default())
+    }
+
+    fn start_with(&self, rgb: Vec<u8>, w: u32, h: u32, options: &TileOptions) -> Result<Box<dyn RunningTile>, String> {
+        self.inference.start_tile_with(self.model, rgb, w, h, options.denoise).map(|job| Box::new(job) as Box<dyn RunningTile>).map_err(|e| e.to_string())
     }
 }
 
@@ -274,6 +371,45 @@ fn passes(start: (u32, u32), target: (u32, u32), scale: u32) -> Vec<(u32, u32)> 
 
 /// The tile window: for a model that tiles exactly, a core of at most [`MAX_CORE`] with its context around it; for
 /// one whose tiles are blended, the largest tile it takes, so most pictures run whole.
+/// Runs a 1× restoring model (compression repair) over `picture`, tile by tile, and blends its result with the
+/// picture at `strength` (0 to 1; 0 leaves it as it is). Alpha is kept. Returns the repaired RGBA8 pixels at the
+/// picture's size.
+pub fn repair(
+    runner: &dyn TileRunner,
+    picture: Picture<'_>,
+    strength: f32,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<Vec<u8>, EnhanceError> {
+    runner.ready().map_err(EnhanceError::NotReady)?;
+    let (w, h) = (picture.dimensions.width(), picture.dimensions.height());
+    if picture.rgba.len() != repixel_tiling::buffer_len(w, h, 4)? {
+        return Err(EnhanceError::Invalid(format!("{} bytes of pixels for a {} picture", picture.rgba.len(), picture.dimensions)));
+    }
+    if runner.scale() != 1 {
+        return Err(EnhanceError::Model(format!("a repair model must keep the size, not scale by {}", runner.scale())));
+    }
+    let strength = strength.clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return Ok(picture.rgba.to_vec());
+    }
+    let tiles = repixel_tiling::plan_uniform(w, h, tile_window(runner)?, runner.context())?;
+    let total = u32::try_from(tiles.len()).map_err(|_| EnhanceError::Invalid("too many tiles".to_owned()))?;
+    let mut counter = Counter { done: 0, total, report: progress };
+    (counter.report)(0, total);
+    let rgb: Vec<u8> = picture.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let cleaned = run_pass(runner, Pass { rgb: &rgb, size: (w, h), tiles: &tiles }, &mut counter, cancel)?;
+    let mix = |original: u8, repaired: u8| (strength * f32::from(repaired) + (1.0 - strength) * f32::from(original)).round().clamp(0.0, 255.0) as u8;
+    Ok(picture
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cleaned.as_chunks::<3>().0)
+        .flat_map(|(p, q)| [mix(p[0], q[0]), mix(p[1], q[1]), mix(p[2], q[2]), p[3]])
+        .collect())
+}
+
 fn tile_window(runner: &dyn TileRunner) -> Result<u32, EnhanceError> {
     let context = runner.context();
     if runner.blends() {

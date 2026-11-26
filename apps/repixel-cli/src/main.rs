@@ -72,8 +72,9 @@ enum Cmd {
         /// Added to each source's name.
         #[arg(long, default_value = "-repixel")]
         suffix: String,
-        /// The model: general (small and fast, for slightly soft photos) or web-photo (downscaled, recompressed
-        /// web photos; needs a graphics card).
+        /// The model: general (small and fast, for slightly soft photos), web-photo (downscaled, recompressed web
+        /// photos; needs a graphics card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass;
+        /// needs a graphics card).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
         /// The picture's real detail: auto (shrink a picture that was enlarged before), full (as it is), or 2, 3, 4
@@ -89,6 +90,14 @@ enum Cmd {
         /// Sharpen the enlarged picture by this much, in percent (0: not at all).
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
         sharpen: u8,
+        /// How strongly the General model removes noise, in percent (100: as published; lower keeps grain; needs its
+        /// denoise weights, which `models download general` fetches).
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u8).range(0..=100))]
+        denoise: u8,
+        /// Repair JPEG artefacts before enlarging by this much, in percent (0: off; needs the repair model, which
+        /// `models download compression` fetches).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
+        repair_compression: u8,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -132,6 +141,12 @@ enum DownloadArg {
     General,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR by Philip Hofmann, CC-BY-4.0).
     WebPhoto,
+    /// The art upscale model (Real-ESRGAN Anime v3, BSD-3-Clause).
+    Art,
+    /// The text upscale model (2x Text2HD RealPLKSR by asterixcool, CC-BY-SA-4.0; needs a graphics card).
+    Text,
+    /// The compression-repair model (1xDeJPG RealPLKSR by Philip Hofmann, CC-BY-4.0; needs a graphics card).
+    Compression,
     /// The face restorer (GFPGAN v1.4) and its face finder (YuNet).
     Faces,
 }
@@ -141,6 +156,9 @@ impl From<DownloadArg> for DownloadModel {
         match m {
             DownloadArg::General => DownloadModel::General,
             DownloadArg::WebPhoto => DownloadModel::WebPhoto,
+            DownloadArg::Art => DownloadModel::Art,
+            DownloadArg::Text => DownloadModel::Text,
+            DownloadArg::Compression => DownloadModel::Compression,
             DownloadArg::Faces => DownloadModel::Faces,
         }
     }
@@ -150,6 +168,8 @@ impl From<DownloadArg> for DownloadModel {
 enum ModelArg {
     General,
     WebPhoto,
+    Art,
+    Text,
 }
 
 impl From<ModelArg> for UpscaleModel {
@@ -157,6 +177,8 @@ impl From<ModelArg> for UpscaleModel {
         match m {
             ModelArg::General => UpscaleModel::General,
             ModelArg::WebPhoto => UpscaleModel::WebPhoto,
+            ModelArg::Art => UpscaleModel::Art,
+            ModelArg::Text => UpscaleModel::Text,
         }
     }
 }
@@ -201,7 +223,23 @@ fn main() -> ExitCode {
             vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true })]
         }
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
-        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail, faces, face_strength, sharpen } => {
+        Cmd::Upscale {
+            files,
+            scale,
+            width,
+            height,
+            out,
+            format,
+            quality,
+            suffix,
+            model,
+            detail,
+            faces,
+            face_strength,
+            sharpen,
+            denoise,
+            repair_compression,
+        } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
                 (_, _, Some(height)) => ScaleRequest::Height { height },
@@ -224,6 +262,8 @@ fn main() -> ExitCode {
                 Command::EnhanceSetDetail { detail },
                 Command::EnhanceSetFaces { faces: FaceRestore { restore: faces, strength: face_strength } },
                 Command::EnhanceSetSharpen { amount: sharpen },
+                Command::EnhanceSetDenoise { amount: denoise },
+                Command::EnhanceSetCompression { amount: repair_compression },
             ];
             return upscale(&mut engine, files, setup, ExportSpec { format, suffix }, out, cli.json);
         }
@@ -234,8 +274,9 @@ fn main() -> ExitCode {
 
 /// Opens `files`, then enlarges and exports each in turn, stopping at the first failure.
 fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
-    let mut commands = vec![Ok(Command::FileOpen { paths: files })];
-    commands.extend(setup.into_iter().map(Ok));
+    // The settings first, with nothing selected: every image opened after starts with them.
+    let mut commands: Vec<Result<Command, repixel_engine::EngineError>> = setup.into_iter().map(Ok).collect();
+    commands.push(Ok(Command::FileOpen { paths: files }));
     let status = run_all(engine, std::mem::take(&mut commands), json);
     if status != ExitCode::SUCCESS {
         return status;
@@ -397,8 +438,12 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
-        Outcome::ModelsStatus { upscale, web_photo, faces } => {
-            format!("upscale: {}\nweb photo: {}\nfaces: {}", availability(upscale), availability(web_photo), availability(faces))
+        Outcome::ModelsStatus { models, faces, denoise, compression } => {
+            let mut lines: Vec<String> = models.iter().map(|(model, a)| format!("{}: {}", model.label().to_lowercase(), availability(a))).collect();
+            lines.push(format!("faces: {}", availability(faces)));
+            lines.push(format!("compression repair: {}", availability(compression)));
+            lines.push(format!("denoise strength: {}", if *denoise { "available" } else { "needs the General model's denoise weights" }));
+            lines.join("\n")
         }
         Outcome::Started { job } => describe_job(job),
         Outcome::Jobs { jobs } if jobs.is_empty() => "no jobs".to_owned(),

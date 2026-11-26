@@ -1,5 +1,6 @@
 //! The runner on the Craft AI engine contract: `ModelRunner` describes and loads, `LoadedModel` runs one request.
 
+use crate::blend::blend_weights;
 use crate::gfpgan::{FACE_SIDE, Gfpgan};
 use crate::net::Net;
 use crate::plksr::RealPlksr;
@@ -198,7 +199,20 @@ enum Network {
 pub struct LoadedBurn {
     net: Network,
     device: Device,
+    /// For the General model with its weak-denoise sibling beside it: both files, and the denoise strength the network
+    /// was last built at (1: the General model as published).
+    denoise: Option<Denoise>,
 }
+
+/// What a denoise strength is blended from, and the strength the loaded network has.
+struct Denoise {
+    strong: Vec<u8>,
+    weak: Vec<u8>,
+    strength: f32,
+}
+
+/// Denoise strengths closer than this run as one (the network is rebuilt only when the strength moves further).
+const DENOISE_STEP: f32 = 0.01;
 
 impl LoadedBurn {
     /// Loads the safetensors file at `weights` onto the default GPU device as whichever network it holds.
@@ -219,6 +233,11 @@ impl LoadedBurn {
             return Err(AiError::unsupported("No graphics card answered, so this route cannot run here. Use the processor route."));
         }
         let device = Device::default();
+        // Only the General model's file has the weak-denoise sibling the denoise strength blends with.
+        let sibling = weights.with_file_name(crate::WEAK_DENOISE_WEIGHTS);
+        let general = weights.file_name().is_some_and(|n| n == crate::GENERAL_WEIGHTS);
+        let denoise =
+            (kind == Kind::Srvgg && general).then(|| std::fs::read(&sibling).ok()).flatten().map(|weak| Denoise { strong: bytes.clone(), weak, strength: 1.0 });
         let net = match kind {
             Kind::Srvgg => guarded(|| Net::from_safetensors(&bytes, &device))
                 .ok_or_else(|| card_failed("loading the model"))?
@@ -233,7 +252,26 @@ impl LoadedBurn {
                 .map(|net| Network::Gfpgan(Box::new(net)))
                 .map_err(|e| AiError::unsupported(format!("This is not GFPGAN v1.4: {e}")))?,
         };
-        Ok(LoadedBurn { net, device })
+        Ok(LoadedBurn { net, device, denoise })
+    }
+
+    /// Rebuilds the General model at denoise `strength` (0 to 1) when it has its weak-denoise sibling and the strength
+    /// moved; any other model is left as it is.
+    fn set_denoise(&mut self, strength: f32) -> Result<(), AiError> {
+        let Some(denoise) = self.denoise.as_mut() else { return Ok(()) };
+        let strength = strength.clamp(0.0, 1.0);
+        if (denoise.strength - strength).abs() < DENOISE_STEP {
+            return Ok(());
+        }
+        let blended = blend_weights(&denoise.strong, &denoise.weak, strength)
+            .ok_or_else(|| AiError::unsupported("The weak-denoise weights are not the General model's network."))?;
+        let device = &self.device;
+        let net = guarded(|| Net::from_safetensors(&blended, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map_err(|e| AiError::unsupported(format!("The blended weights are not Real-ESRGAN General v3: {e}")))?;
+        self.net = Network::Srvgg(net);
+        denoise.strength = strength;
+        Ok(())
     }
 
     /// Upscales one RGB8 picture (`w × h × 3` bytes) by the model's scale.
@@ -297,6 +335,9 @@ impl LoadedModel for LoadedBurn {
             return Err(AiError::invalid("The face restorer takes one aligned face of 512 × 512 pixels."));
         }
         let rgb = image.convert(ChannelLayout::Rgb, codecs::SampleType::U8).into_data();
+        // The denoise strength the request asks for (the General model only); without one, as published.
+        let strength = request.params.get(crate::DENOISE_PARAM).and_then(|v| v.as_f64()).map_or(1.0, |v| v as f32);
+        self.set_denoise(strength)?;
         ctx.progress(10);
         let out = self.upscale_rgb(&rgb, w, h)?;
         ctx.check_cancelled()?;

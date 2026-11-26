@@ -39,6 +39,10 @@ pub(crate) struct EnhanceTask {
     pub faces: Option<f32>,
     /// How much the enlarged picture is sharpened (0 to 1), before faces are put back.
     pub sharpen: f32,
+    /// The General model's denoise strength (0 to 1), sent with each tile; `None` for other models.
+    pub denoise: Option<f32>,
+    /// The compression repair's strength (0 to 1) before enlarging; `None` when it is off.
+    pub repair: Option<f32>,
 }
 
 /// One job for the worker.
@@ -116,6 +120,7 @@ pub(crate) struct Worker {
 pub(crate) struct Runners {
     pub upscalers: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
     pub faces: Option<Arc<dyn FaceRestorer>>,
+    pub repair: Option<Arc<dyn TileRunner>>,
 }
 
 impl Worker {
@@ -209,9 +214,12 @@ fn run(work: Work, runners: &Runners, report: &Sender<Update>, waker: Option<&Wa
 }
 
 fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, cancel: &AtomicBool, send: &dyn Fn(Update)) -> Update {
-    let Some(runner) = runners.upscalers.get(&task.model).map(|r| r.as_ref()) else {
+    let Some(model) = runners.upscalers.get(&task.model).map(|r| r.as_ref()) else {
         return Update::Failed { job, message: "this build has no upscaler installed".to_owned() };
     };
+    // Every tile of this job carries its options (the General model's denoise strength).
+    let tuned = repixel_enhancement::WithOptions::new(model, repixel_enhancement::TileOptions { denoise: task.denoise });
+    let runner: &dyn TileRunner = &tuned;
     let faces = match (task.faces, runners.faces.as_deref()) {
         (Some(strength), Some(restorer)) => Some((strength, restorer)),
         (Some(_), None) => return Update::Failed { job, message: "this build cannot restore faces".to_owned() },
@@ -222,7 +230,20 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         Ok(s) => s,
         Err(e) => return Update::Failed { job, message: e.to_string() },
     };
-    let picture = Picture { dimensions: source.dimensions, rgba: &source.rgba };
+    // Compression repaired first, at the source's size, when it is on; its tiles count before the enlarging ones.
+    let repaired = match (task.repair, runners.repair.as_deref()) {
+        (Some(strength), Some(repairer)) => {
+            let mut progress = |done: u32, total: u32| send(Update::Progress { job, done, total });
+            match repixel_enhancement::repair(repairer, Picture { dimensions: source.dimensions, rgba: &source.rgba }, strength, cancel, &mut progress) {
+                Ok(rgba) => Some(rgba),
+                Err(repixel_enhancement::EnhanceError::Cancelled) => return Update::Cancelled { job },
+                Err(e) => return Update::Failed { job, message: format!("compression repair: {e}") },
+            }
+        }
+        (Some(_), None) => return Update::Failed { job, message: "this build cannot repair compression".to_owned() },
+        (None, _) => None,
+    };
+    let picture = Picture { dimensions: source.dimensions, rgba: repaired.as_deref().unwrap_or(&source.rgba) };
     let mut tiles = 0;
     let mut progress = |done: u32, total: u32| {
         tiles = total;
@@ -278,6 +299,8 @@ mod tests {
                 limits: ImportLimits::default(),
                 faces: None,
                 sharpen: 0.0,
+                denoise: None,
+                repair: None,
             })
         };
         Work { job: JobId::new(job), image: Some(ImageId::new(1)), task, cancel: Arc::new(AtomicBool::new(false)) }

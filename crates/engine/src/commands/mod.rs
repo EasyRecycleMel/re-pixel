@@ -34,7 +34,8 @@ pub enum Command {
     /// Removes an image from the queue (the file is untouched).
     #[serde(rename = "image.remove")]
     ImageRemove { id: ImageId },
-    /// Sets the output size asked for.
+    /// Sets the output size asked for. Every `enhance.set_*` command changes the selected image's settings and the
+    /// ones the next image opened starts with (only those when nothing is selected); other images keep their own.
     #[serde(rename = "enhance.set_scale")]
     EnhanceSetScale { request: ScaleRequest },
     /// Sets what is treated as each picture's real detail: measured (auto), the picture as it is (full), or a
@@ -51,6 +52,15 @@ pub enum Command {
     /// Sets how much the enlarged picture is sharpened, 0 to 100 percent (0: not at all).
     #[serde(rename = "enhance.set_sharpen")]
     EnhanceSetSharpen { amount: u8 },
+    /// Sets how strongly the General model removes noise, 0 to 100 percent (100: as published; lower keeps grain).
+    #[serde(rename = "enhance.set_denoise")]
+    EnhanceSetDenoise { amount: u8 },
+    /// Sets how strongly JPEG artefacts are repaired before enlarging, 0 to 100 percent (0: off; needs the repair model).
+    #[serde(rename = "enhance.set_compression")]
+    EnhanceSetCompression { amount: u8 },
+    /// Gives every open image the selected image's settings (each image otherwise keeps its own).
+    #[serde(rename = "enhance.apply_to_all")]
+    EnhanceApplyToAll,
     /// Reports the output size the current request gives the selected image.
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
@@ -124,6 +134,12 @@ pub enum DownloadModel {
     General,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR).
     WebPhoto,
+    /// The art upscale model (Real-ESRGAN Anime v3).
+    Art,
+    /// The text upscale model (2x Text2HD RealPLKSR).
+    Text,
+    /// The compression-repair model (1xDeJPG RealPLKSR).
+    Compression,
     /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
     Faces,
 }
@@ -134,6 +150,8 @@ impl DownloadModel {
         match model {
             UpscaleModel::General => DownloadModel::General,
             UpscaleModel::WebPhoto => DownloadModel::WebPhoto,
+            UpscaleModel::Art => DownloadModel::Art,
+            UpscaleModel::Text => DownloadModel::Text,
         }
     }
 
@@ -142,6 +160,9 @@ impl DownloadModel {
         match self {
             DownloadModel::General => "Real-ESRGAN General v3",
             DownloadModel::WebPhoto => "4xNomosWebPhoto RealPLKSR",
+            DownloadModel::Art => "Real-ESRGAN Anime v3",
+            DownloadModel::Text => "2x Text2HD RealPLKSR",
+            DownloadModel::Compression => "1xDeJPG RealPLKSR",
             DownloadModel::Faces => "GFPGAN v1.4",
         }
     }
@@ -151,6 +172,9 @@ impl DownloadModel {
         match self {
             DownloadModel::General => repixel_inference::Downloadable::Upscaler(UpscaleModel::General),
             DownloadModel::WebPhoto => repixel_inference::Downloadable::Upscaler(UpscaleModel::WebPhoto),
+            DownloadModel::Art => repixel_inference::Downloadable::Upscaler(UpscaleModel::Art),
+            DownloadModel::Text => repixel_inference::Downloadable::Upscaler(UpscaleModel::Text),
+            DownloadModel::Compression => repixel_inference::Downloadable::Repair,
             DownloadModel::Faces => repixel_inference::Downloadable::Faces,
         }
     }
@@ -249,6 +273,27 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "enhance.set_denoise",
+        summary: "Set how strongly the General model removes noise, 0 to 100 percent (100: as published; needs its denoise weights)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"amount": 50}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.set_compression",
+        summary: "Set how strongly JPEG artefacts are repaired before enlarging, 0 to 100 percent (0: off; needs the repair model)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"amount": 60}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.apply_to_all",
+        summary: "Give every open image the selected image's settings (each image otherwise keeps its own)",
+        kind: CommandKind::Change,
+        args: None,
+        needs_selection: true,
+    },
+    CommandInfo {
         id: "enhance.set_sharpen",
         summary: "Set how much the enlarged picture is sharpened, 0 to 100 percent (0: not at all)",
         kind: CommandKind::Change,
@@ -304,7 +349,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "models.download",
-        summary: "Download a model (general, web_photo or faces) from its publisher and install it, in the background; the face model's terms must be accepted",
+        summary: "Download a model (general, web_photo, art, text, compression or faces) from its publisher and install it, in the background; the face model's terms must be accepted",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "faces", "accept_terms": true}"#),
         needs_selection: false,
@@ -347,6 +392,9 @@ impl Command {
             Command::EnhanceSetModel { .. } => "enhance.set_model",
             Command::EnhanceSetFaces { .. } => "enhance.set_faces",
             Command::EnhanceSetSharpen { .. } => "enhance.set_sharpen",
+            Command::EnhanceApplyToAll => "enhance.apply_to_all",
+            Command::EnhanceSetDenoise { .. } => "enhance.set_denoise",
+            Command::EnhanceSetCompression { .. } => "enhance.set_compression",
             Command::EnhanceOutputSize => "enhance.output_size",
             Command::EnhanceRun { .. } => "enhance.run",
             Command::EnhanceRunAll { .. } => "enhance.run_all",
@@ -400,7 +448,14 @@ pub enum Outcome {
     OutputSize { source: Dimensions, target: Dimensions },
     /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model, `faces` the face
     /// restorer.
-    ModelsStatus { upscale: Availability, web_photo: Availability, faces: Availability },
+    ModelsStatus {
+        models: std::collections::BTreeMap<UpscaleModel, Availability>,
+        faces: Availability,
+        /// Whether the General model's weak-denoise weights are installed, so its denoise strength can change.
+        denoise: bool,
+        /// Whether compression can be repaired.
+        compression: Availability,
+    },
     /// A background job was queued.
     Started { job: JobEntry },
     /// The session's jobs.
@@ -477,6 +532,9 @@ mod tests {
             Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },
             Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 60 } },
             Command::EnhanceSetSharpen { amount: 30 },
+            Command::EnhanceApplyToAll,
+            Command::EnhanceSetDenoise { amount: 50 },
+            Command::EnhanceSetCompression { amount: 60 },
             Command::EnhanceOutputSize,
             Command::EnhanceRun { id: None, save: None },
             Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },

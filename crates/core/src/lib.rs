@@ -21,6 +21,7 @@ pub mod ids;
 pub mod job;
 pub mod model;
 pub mod scale;
+pub mod settings;
 
 pub use comparison::ComparisonMode;
 pub use detail::{MAX_SHRINK, SourceDetail};
@@ -32,3 +33,4 @@ pub use ids::{ImageId, JobId};
 pub use job::JobState;
 pub use model::UpscaleModel;
 pub use scale::{NativeScale, Resample, ScalePlan, ScaleRequest};
+pub use settings::EnhanceSettings;

@@ -77,6 +77,8 @@ pub struct Services {
     pub upscalers: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
     /// What finds and restores faces when face restoration is on: the shared client in the app, a stand-in in tests.
     pub faces: Option<Arc<dyn FaceRestorer>>,
+    /// What repairs compression (a 1× model) before enlarging, when that is on.
+    pub repair: Option<Arc<dyn TileRunner>>,
 }
 
 impl Services {
@@ -102,6 +104,7 @@ impl Services {
             self.upscalers.insert(model, Arc::new(repixel_enhancement::ModelTiles::new(inference.clone(), model)));
         }
         self.faces = Some(Arc::new(repixel_enhancement::ModelFaces::new(inference.clone())));
+        self.repair = Some(Arc::new(repixel_enhancement::RepairTiles::new(inference.clone())));
         self.inference = Some(inference);
         self
     }

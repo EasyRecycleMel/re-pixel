@@ -13,17 +13,23 @@ pub enum UpscaleModel {
     /// 4xNomosWebPhoto RealPLKSR: trained on downscaled, recompressed web photos (blur, noise, JPEG and WebP
     /// artefacts). Slower; needs a graphics card.
     WebPhoto,
+    /// Real-ESRGAN Anime v3: the General model's compact network trained for drawings, anime and cartoons.
+    Art,
+    /// 2x Text2HD (RealPLKSR, 2×): screenshots, scans and graphics with text. Needs a graphics card.
+    Text,
 }
 
 impl UpscaleModel {
     /// Every model, in the order they are offered.
-    pub const ALL: [UpscaleModel; 2] = [UpscaleModel::General, UpscaleModel::WebPhoto];
+    pub const ALL: [UpscaleModel; 4] = [UpscaleModel::General, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text];
 
     /// The short English name the interface translates.
     pub fn label(self) -> &'static str {
         match self {
             UpscaleModel::General => "General",
             UpscaleModel::WebPhoto => "Web photo",
+            UpscaleModel::Art => "Art",
+            UpscaleModel::Text => "Text",
         }
     }
 }

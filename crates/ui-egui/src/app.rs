@@ -99,6 +99,10 @@ pub struct RePixelApp {
     models: BTreeMap<UpscaleModel, Availability>,
     /// Whether faces can be restored, as `models.status` last reported.
     faces: Availability,
+    /// Whether the General model's denoise weights are installed, as `models.status` last reported.
+    denoise: bool,
+    /// Whether compression can be repaired, as `models.status` last reported.
+    compression: Availability,
     /// The download window of a model whose terms must be accepted first (the face model's), while it is open.
     pub(crate) download_window: Option<DownloadWindow>,
     /// Download jobs started from the window, and the model each makes the one in use when it is done.
@@ -116,21 +120,20 @@ pub(crate) struct DownloadWindow {
 }
 
 /// Whether each model can run, and whether faces can be restored, as the engine reports it.
-fn model_statuses(engine: &mut Engine) -> (BTreeMap<UpscaleModel, Availability>, Availability) {
+fn model_statuses(engine: &mut Engine) -> (BTreeMap<UpscaleModel, Availability>, Availability, bool, Availability) {
     let none = |reason: String| Availability::Unavailable { reason };
-    let (general, web, faces) = match engine.execute(Command::ModelsStatus) {
-        Ok(Outcome::ModelsStatus { upscale, web_photo, faces }) => (upscale, web_photo, faces),
-        Ok(_) => (none(String::new()), none(String::new()), none(String::new())),
-        Err(e) => (none(e.to_string()), none(e.to_string()), none(e.to_string())),
-    };
-    (BTreeMap::from([(UpscaleModel::General, general), (UpscaleModel::WebPhoto, web)]), faces)
+    match engine.execute(Command::ModelsStatus) {
+        Ok(Outcome::ModelsStatus { models, faces, denoise, compression }) => (models, faces, denoise, compression),
+        Ok(_) => (UpscaleModel::ALL.iter().map(|&m| (m, none(String::new()))).collect(), none(String::new()), false, none(String::new())),
+        Err(e) => (UpscaleModel::ALL.iter().map(|&m| (m, none(e.to_string()))).collect(), none(e.to_string()), false, none(e.to_string())),
+    }
 }
 
 impl RePixelApp {
     /// An app over `engine` with settings in memory and no host services: no dialogs, menus or background
     /// decoding (tests).
     pub fn new(mut engine: Engine, tr: Tr) -> Self {
-        let (models, faces) = model_statuses(&mut engine);
+        let (models, faces, denoise, compression) = model_statuses(&mut engine);
         let (settings, _) = SettingsStore::open(Location::Memory);
         let mut env = RootEnv::default();
         if let Ok(theme) = ThemeId::parse(THEME) {
@@ -157,12 +160,16 @@ impl RePixelApp {
             drafts: panels::Drafts::default(),
             models,
             faces,
+            denoise,
+            compression,
             download_window: None,
             downloads_after: Vec::new(),
             download_bytes: Vec::new(),
         };
-        app.download_bytes = [DownloadModel::General, DownloadModel::WebPhoto, DownloadModel::Faces]
+        app.download_bytes = UpscaleModel::ALL
+            .map(DownloadModel::upscaler)
             .into_iter()
+            .chain([DownloadModel::Compression, DownloadModel::Faces])
             .filter_map(|m| match app.engine.execute(Command::ModelsTerms { model: m }) {
                 Ok(Outcome::Terms { bytes, .. }) => Some((m, bytes)),
                 _ => None,
@@ -236,13 +243,23 @@ impl RePixelApp {
 
     /// Whether AI upscaling can run, as the engine last reported (at start and after an install).
     pub fn upscale(&self) -> &Availability {
-        self.availability(self.engine.state().model)
+        self.availability(self.engine.state().current().model)
     }
 
     /// Whether `model` can run, as the engine last reported.
     pub fn availability(&self, model: UpscaleModel) -> &Availability {
         static NONE: Availability = Availability::Unavailable { reason: String::new() };
         self.models.get(&model).unwrap_or(&NONE)
+    }
+
+    /// Whether the General model's denoise strength can change (its denoise weights are installed).
+    pub fn denoise_ready(&self) -> bool {
+        self.denoise
+    }
+
+    /// Whether compression can be repaired, as the engine last reported.
+    pub fn compression(&self) -> &Availability {
+        &self.compression
     }
 
     /// Whether faces can be restored, as the engine last reported.
@@ -257,7 +274,7 @@ impl RePixelApp {
 
     /// Asks the engine again whether upscaling can run.
     fn refresh_upscale(&mut self) {
-        (self.models, self.faces) = model_statuses(&mut self.engine);
+        (self.models, self.faces, self.denoise, self.compression) = model_statuses(&mut self.engine);
     }
 
     /// What `model`'s download fetches, in bytes.
@@ -308,7 +325,7 @@ impl RePixelApp {
                             let after = self.downloads_after.iter().position(|(job, _)| *job == entry.id).map(|at| self.downloads_after.remove(at).1);
                             match after {
                                 Some(DownloadModel::Faces) => {
-                                    let strength = self.engine.state().faces.strength;
+                                    let strength = self.engine.state().current().faces.strength;
                                     let _ = self.engine.execute(Command::EnhanceSetFaces { faces: repixel_core::FaceRestore { restore: true, strength } });
                                 }
                                 Some(DownloadModel::General) => {
@@ -316,6 +333,16 @@ impl RePixelApp {
                                 }
                                 Some(DownloadModel::WebPhoto) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::WebPhoto });
+                                }
+                                Some(DownloadModel::Art) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Art });
+                                }
+                                Some(DownloadModel::Text) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Text });
+                                }
+                                Some(DownloadModel::Compression) => {
+                                    // Downloaded to be used: the selected image's repair starts at half strength.
+                                    let _ = self.engine.execute(Command::EnhanceSetCompression { amount: 50 });
                                 }
                                 None => {}
                             }

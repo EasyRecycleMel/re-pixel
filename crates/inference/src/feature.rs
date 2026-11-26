@@ -18,6 +18,13 @@ pub const SOURCE_BYTES: u64 = 4_885_111;
 pub const SOURCE_SHA256: &str = "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292";
 /// The file the runner loads, converted from the checkpoint on install.
 pub const WEIGHTS_FILE: &str = "realesr-general-x4v3.safetensors";
+/// The General model's weak-denoise sibling (Real-ESRGAN release v0.2.5.0): the same network trained to keep more
+/// noise. Blended with the General model's weights it sets the denoise strength.
+pub const WEAK_DENOISE_FILE: &str = "realesr-general-wdn-x4v3.pth";
+/// Its size in bytes.
+pub const WEAK_DENOISE_BYTES: u64 = 4_885_111;
+/// Its SHA-256, taken from the release file (GitHub publishes none).
+pub const WEAK_DENOISE_SHA256: &str = "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca";
 /// The folder under the models directory that holds it.
 pub const WEIGHTS_FOLDER: &str = "upscale_models";
 
@@ -41,6 +48,13 @@ pub fn upscale_feature() -> Result<Feature, String> {
             ),
         },
     };
+    let weak = ModelFile {
+        filename: WEAK_DENOISE_FILE.to_owned(),
+        size_bytes: WEAK_DENOISE_BYTES,
+        sha256: WEAK_DENOISE_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth".to_owned() },
+        ..source.clone()
+    };
     Ok(Feature {
         id: UPSCALE_ROLE.to_owned(),
         title: "Upscale image".to_owned(),
@@ -53,7 +67,7 @@ pub fn upscale_feature() -> Result<Feature, String> {
             usable: true,
             workflow: "realesrgan-upscale".to_owned(),
             comfyui: false,
-            models: vec![source],
+            models: vec![source, weak],
             packs: Vec::new(),
             min_vram_mb: None,
             // Two engines for the same file: Burn on the graphics card first, Candle on the processor (and the GPU
@@ -136,6 +150,167 @@ pub fn web_photo_feature() -> Result<Feature, String> {
         }],
         cloud: Vec::new(),
     })
+}
+
+/// The art model's checkpoint: Real-ESRGAN's anime video model v3 (release v0.2.5.0), the same compact network as the
+/// General model with 16 layers.
+pub const ART_FILE: &str = "realesr-animevideov3.pth";
+/// Its size in bytes.
+pub const ART_BYTES: u64 = 2_504_012;
+/// Its SHA-256, taken from the release file (GitHub publishes none).
+pub const ART_SHA256: &str = "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d";
+/// The file the runners load, converted from the checkpoint on install.
+pub const ART_WEIGHTS_FILE: &str = "realesr-animevideov3.safetensors";
+/// The art model's name for people.
+pub const ART_LABEL: &str = "Real-ESRGAN Anime v3 (4\u{d7})";
+
+/// The text model's checkpoint: asterixcool's 2x_Text2HD v1 (RealPLKSR, 2×).
+pub const TEXT_FILE: &str = "2x_Text2HD_v.1-RealPLKSR.pth";
+/// Its size in bytes.
+pub const TEXT_BYTES: u64 = 29_580_290;
+/// Its SHA-256, taken from the release file.
+pub const TEXT_SHA256: &str = "1aeb4f5816fa2fd302a2c8aef49c3252cc14a5e22c4d9359f5c266a823ceb269";
+/// The file the runner loads, converted from the checkpoint on install.
+pub const TEXT_WEIGHTS_FILE: &str = "2x_Text2HD_v1_RealPLKSR.safetensors";
+/// The text model's name for people.
+pub const TEXT_LABEL: &str = "2x Text2HD RealPLKSR (2\u{d7}), by asterixcool";
+
+/// An upscale tool of RePixel's: capability `image.upscale`, one source picture, `file` run by `routes`.
+fn upscale_tool(id: &str, title: &str, summary: &str, label: &str, workflow: &str, file: ModelFile, routes: Vec<NativeRoute>) -> Result<Feature, String> {
+    Ok(Feature {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        summary: summary.to_owned(),
+        capability: CapabilityId::parse(UPSCALE_CAPABILITY).map_err(|e| e.to_string())?,
+        inputs: vec![InputRole::Source],
+        uses: vec![AppUse { app: crate::APP_ID.to_owned(), tool: id.to_owned(), status: AppStatus::Shipped }],
+        locals: vec![LocalRecipe {
+            label: label.to_owned(),
+            usable: true,
+            workflow: workflow.to_owned(),
+            comfyui: false,
+            models: vec![file],
+            packs: Vec::new(),
+            min_vram_mb: None,
+            native: routes,
+            components: Vec::new(),
+        }],
+        cloud: Vec::new(),
+    })
+}
+
+/// A route of `engine` running `model` (a runner's model id), shown as `label` with where it runs.
+fn route(engine: &str, model: &str, label: &str, processor: bool, note: &str) -> NativeRoute {
+    let place = if processor { "processor" } else { "graphics card" };
+    NativeRoute {
+        provider: engine.to_owned(),
+        model: model.to_owned(),
+        label: format!("{label}, {place}"),
+        models: Vec::new(),
+        note: Some(note.to_owned()),
+        fast_on_processor: processor,
+    }
+}
+
+/// The art tool: drawings, anime and cartoons, on the graphics card through Burn or the processor through Candle (the
+/// same runners as the General model, which read the network's size from the file).
+pub fn art_feature() -> Result<Feature, String> {
+    let file = ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: ART_FILE.to_owned(),
+        size_bytes: ART_BYTES,
+        sha256: ART_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth".to_owned() },
+        licence: Licence {
+            name: "BSD-3-Clause (code); weights' terms not separately stated".to_owned(),
+            url: Some("https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE".to_owned()),
+            accept_required: false,
+            note: Some("By Xintao Wang and others (Real-ESRGAN). The weights come with no terms of their own; their training data is not stated.".to_owned()),
+        },
+    };
+    let note = "The checkpoint is converted to safetensors when it is installed.";
+    upscale_tool(
+        crate::ART_ROLE,
+        "Upscale art",
+        "Enlarges drawings, anime and cartoons, keeping flat colours and clean lines.",
+        ART_LABEL,
+        "realesrgan-upscale",
+        file,
+        vec![route(repixel_upscale_burn::ENGINE, MODEL_ID, ART_LABEL, false, note), route(repixel_upscale_candle::ENGINE, MODEL_ID, ART_LABEL, true, note)],
+    )
+}
+
+/// The text tool: screenshots, scans and graphics with text, at 2×, on the graphics card through Burn.
+pub fn text_feature() -> Result<Feature, String> {
+    let file = ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: TEXT_FILE.to_owned(),
+        size_bytes: TEXT_BYTES,
+        sha256: TEXT_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/starinspace/StarinspaceUpscale/releases/download/Models/2x_Text2HD_v.1-RealPLKSR.pth".to_owned() },
+        licence: Licence {
+            name: "CC-BY-SA-4.0".to_owned(),
+            url: Some("https://github.com/starinspace/StarinspaceUpscale#readme".to_owned()),
+            accept_required: false,
+            note: Some("By asterixcool (github.com/starinspace); credit them where results are shown. Weights made from it must keep the licence.".to_owned()),
+        },
+    };
+    upscale_tool(
+        crate::TEXT_ROLE,
+        "Upscale text",
+        "Enlarges screenshots, scans and graphics so text stays legible.",
+        TEXT_LABEL,
+        "realplksr-upscale",
+        file,
+        vec![route(
+            repixel_upscale_burn::ENGINE,
+            repixel_upscale_burn::WEB_PHOTO_MODEL_ID,
+            TEXT_LABEL,
+            false,
+            "Needs a graphics card. The checkpoint is converted to safetensors when it is installed.",
+        )],
+    )
+}
+
+/// The compression-repair model: Philip Hofmann's 1xDeJPG_realplksr_otf (RealPLKSR at 1×), which removes JPEG blocking
+/// and ringing without changing the size.
+pub const REPAIR_FILE: &str = "1xDeJPG_realplksr_otf.safetensors";
+/// Its size in bytes.
+pub const REPAIR_BYTES: u64 = 29_486_580;
+/// Its SHA-256, taken from the release file.
+pub const REPAIR_SHA256: &str = "bfc0b9a1163bf20eb18479e1f4faa0ece1b4d5ce59759be8b843d6ef32d1890f";
+/// The repair model's name for people.
+pub const REPAIR_LABEL: &str = "1xDeJPG RealPLKSR, by Philip Hofmann";
+
+/// The compression-repair tool: one picture in, the same size out, JPEG artefacts removed; on the graphics card
+/// through Burn.
+pub fn repair_feature() -> Result<Feature, String> {
+    let file = ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: REPAIR_FILE.to_owned(),
+        size_bytes: REPAIR_BYTES,
+        sha256: REPAIR_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/Phhofm/models/releases/download/1xDeJPG_realplksr_otf/1xDeJPG_realplksr_otf.safetensors".to_owned() },
+        licence: Licence {
+            name: "CC-BY-4.0".to_owned(),
+            url: Some("https://github.com/Phhofm/models/releases/tag/1xDeJPG_realplksr_otf".to_owned()),
+            accept_required: false,
+            note: Some(
+                "By Philip Hofmann (github.com/Phhofm/models); credit him where results are shown. The release notes write the licence as \
+                 \"CC-BY-0.4\", read here as CC-BY-4.0, which his other releases state."
+                    .to_owned(),
+            ),
+        },
+    };
+    upscale_tool(
+        crate::REPAIR_ROLE,
+        "Repair compression",
+        "Removes JPEG blocking and ringing before a picture is enlarged.",
+        REPAIR_LABEL,
+        "realplksr-upscale",
+        file,
+        vec![route(repixel_upscale_burn::ENGINE, repixel_upscale_burn::WEB_PHOTO_MODEL_ID, REPAIR_LABEL, false, "Needs a graphics card.")],
+    )
 }
 
 /// GFPGAN v1.4 as TencentARC publishes it (GitHub release v1.3.4): PyTorch's older checkpoint layout.

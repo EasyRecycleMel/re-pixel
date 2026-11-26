@@ -73,8 +73,11 @@ fn models_status_reports_upscaling_unavailable_with_a_reason() {
     let (code, out, _) = cli(&["--json", "models", "status"]);
     assert_eq!(code, 0);
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-    assert_eq!(v["upscale"]["status"], "unavailable");
-    assert!(!v["upscale"]["reason"].as_str().unwrap_or("").is_empty());
+    // Every model is reported under its own name.
+    for model in ["general", "web_photo", "art", "text"] {
+        assert_eq!(v["models"][model]["status"], "unavailable", "{model}: {v}");
+        assert!(!v["models"][model]["reason"].as_str().unwrap_or("").is_empty(), "{model}");
+    }
 }
 
 #[test]

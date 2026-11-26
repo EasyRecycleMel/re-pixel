@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, FaceRestore, ImageId, JobId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -25,6 +25,8 @@ pub struct ImageEntry {
     pub has_alpha: Option<bool>,
     /// Its enhanced result, when one was made (the pixels are held by the engine: [`crate::Engine::result`]).
     pub result: Option<ResultInfo>,
+    /// The settings it is enhanced with.
+    pub settings: EnhanceSettings,
 }
 
 impl ImageEntry {
@@ -46,6 +48,7 @@ impl ImageEntry {
             color_model: self.color_model.clone(),
             has_alpha: self.has_alpha,
             result: self.result.clone(),
+            settings: self.settings,
         }
     }
 }
@@ -73,6 +76,9 @@ pub struct ImageSummary {
     pub has_alpha: Option<bool>,
     /// Its enhanced result, when one was made.
     pub result: Option<ResultInfo>,
+    /// The settings it is enhanced with.
+    #[serde(default)]
+    pub settings: EnhanceSettings,
 }
 
 /// An enhanced result, as reports describe it.
@@ -143,16 +149,8 @@ pub struct State {
     pub images: Vec<ImageEntry>,
     /// The selected image, if any.
     pub selected: Option<ImageId>,
-    /// The output size asked for.
-    pub scale: ScaleRequest,
-    /// What the enhancement treats as each picture's real detail.
-    pub detail: SourceDetail,
-    /// The model enhancements use.
-    pub model: UpscaleModel,
-    /// Whether faces are restored after enlarging, and how strongly.
-    pub faces: FaceRestore,
-    /// How much the enlarged picture is sharpened, in percent (0: not at all).
-    pub sharpen: u8,
+    /// The settings an image opened next starts with: the last ones chosen.
+    pub settings: EnhanceSettings,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
     /// Every job of the session, oldest first.
@@ -168,6 +166,12 @@ impl State {
     /// The selected image.
     pub fn selected_image(&self) -> Option<&ImageEntry> {
         self.selected.and_then(|id| self.image(id))
+    }
+
+    /// The settings the panel shows and the setting commands change: the selected image's, or with none selected,
+    /// the ones the next image opened starts with.
+    pub fn current(&self) -> EnhanceSettings {
+        self.selected_image().map_or(self.settings, |i| i.settings)
     }
 
     /// The job with this id.

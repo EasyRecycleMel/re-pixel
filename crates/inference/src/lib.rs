@@ -22,8 +22,9 @@ mod tile;
 pub use download::{Download, Downloadable, Downloaded, Terms, download_terms};
 pub use faces::FacesInstalled;
 pub use feature::{
-    FACE_DETECTOR_FILE, FACE_FILE, FACE_FOLDER, FACE_WEIGHTS_FILE, SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256,
-    WEIGHTS_FILE, WEIGHTS_FOLDER, face_feature, upscale_feature, web_photo_feature,
+    ART_FILE, ART_LABEL, ART_WEIGHTS_FILE, FACE_DETECTOR_FILE, FACE_FILE, FACE_FOLDER, FACE_WEIGHTS_FILE, REPAIR_FILE, REPAIR_LABEL, SOURCE_BYTES, SOURCE_FILE,
+    SOURCE_SHA256, TEXT_FILE, TEXT_LABEL, TEXT_WEIGHTS_FILE, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256, WEIGHTS_FILE, WEIGHTS_FOLDER, art_feature,
+    face_feature, repair_feature, text_feature, upscale_feature, web_photo_feature,
 };
 pub use repixel_core::UpscaleModel;
 pub use tile::{TileJob, TilePoll};
@@ -45,6 +46,12 @@ pub const UPSCALE_ROLE: &str = "upscale-image";
 
 /// The role id of the web-photo model.
 pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
+/// The role id of the art model.
+pub const ART_ROLE: &str = "upscale-art";
+/// The role id of the text model.
+pub const TEXT_ROLE: &str = "upscale-text";
+/// The role id of compression repair.
+pub const REPAIR_ROLE: &str = "repair-compression";
 
 /// The role id of face restoration.
 pub const FACE_ROLE: &str = "restore-faces";
@@ -120,6 +127,28 @@ pub fn web_photo_role() -> Result<Role, InferenceError> {
     Ok(Role { id, label: "Upscale web photo".to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
+/// The role of an upscale tool: capability `image.upscale`, one source image in.
+fn upscale_tool_role(id: &str, label: &str) -> Result<Role, InferenceError> {
+    let id = RoleId::new(id).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    let capability = CapabilityId::parse(UPSCALE_CAPABILITY).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    Ok(Role { id, label: label.to_owned(), capability, inputs: vec![InputRole::Source] })
+}
+
+/// The art model's role.
+pub fn art_role() -> Result<Role, InferenceError> {
+    upscale_tool_role(ART_ROLE, "Upscale art")
+}
+
+/// The text model's role.
+pub fn text_role() -> Result<Role, InferenceError> {
+    upscale_tool_role(TEXT_ROLE, "Upscale text")
+}
+
+/// The compression-repair role: one picture in, the same size out.
+pub fn repair_role() -> Result<Role, InferenceError> {
+    upscale_tool_role(REPAIR_ROLE, "Repair compression")
+}
+
 /// The face role: capability `image.restore-face`, one aligned face in.
 pub fn face_role() -> Result<Role, InferenceError> {
     let id = RoleId::new(FACE_ROLE).map_err(|e| InferenceError::Setup(e.to_string()))?;
@@ -144,6 +173,9 @@ pub struct Inference {
     client: AiClient,
     upscale: Role,
     web_photo: Role,
+    art: Role,
+    text: Role,
+    repair: Role,
     faces: Role,
     /// The shared store file, for installs.
     store: PathBuf,
@@ -161,7 +193,18 @@ impl Inference {
         let models =
             craft_ai_native::paths::suggested_models_dir().ok_or_else(|| InferenceError::Setup("this system reports no settings folder".to_owned()))?;
         let client = AiClient::standard(app.clone()).map_err(|e| InferenceError::Setup(e.to_string()))?.with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, faces: face_role()?, store, models })
+        Ok(Inference {
+            app,
+            client,
+            upscale: upscale_role()?,
+            web_photo: web_photo_role()?,
+            art: art_role()?,
+            text: text_role()?,
+            repair: repair_role()?,
+            faces: face_role()?,
+            store,
+            models,
+        })
     }
 
     /// A client over the shared store file at `store`, with secrets read only from the environment and installed
@@ -171,7 +214,18 @@ impl Inference {
         let store = store.into();
         let models = store.parent().map_or_else(|| PathBuf::from("models"), |p| p.join("models"));
         let client = AiClient::new(app.clone(), SharedStore::new(&store), Arc::new(EnvStore::new())).with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, faces: face_role()?, store, models })
+        Ok(Inference {
+            app,
+            client,
+            upscale: upscale_role()?,
+            web_photo: web_photo_role()?,
+            art: art_role()?,
+            text: text_role()?,
+            repair: repair_role()?,
+            faces: face_role()?,
+            store,
+            models,
+        })
     }
 
     /// The role of `model`.
@@ -179,6 +233,8 @@ impl Inference {
         match model {
             UpscaleModel::General => &self.upscale,
             UpscaleModel::WebPhoto => &self.web_photo,
+            UpscaleModel::Art => &self.art,
+            UpscaleModel::Text => &self.text,
         }
     }
 
@@ -188,6 +244,60 @@ impl Inference {
             RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
+    }
+
+    /// Whether compression can be repaired now, as the shared client resolves its tool.
+    pub fn repair_status(&self) -> UpscaleStatus {
+        match self.client.status(&self.repair) {
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
+        }
+    }
+
+    /// How the repair model's tiles are cut: blended, as the other RealPLKSR models.
+    pub fn repair_tiling(&self) -> Tiling {
+        Tiling { context: repixel_upscale_burn::WEB_PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::WEB_PHOTO_MAX_PIXELS, blends: true }
+    }
+
+    /// Starts one tile of compression repair (`w × h` RGB8 in, the same size out) as a job of the shared client.
+    pub fn start_repair_tile(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<TileJob, InferenceError> {
+        if u64::from(w) * u64::from(h) > self.repair_tiling().max_pixels {
+            return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
+        }
+        let png = tile::encode_rgb(rgb, w, h).map_err(InferenceError::Run)?;
+        let payload = Payload::inline("image/png", png).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let request = Request::new(self.repair.capability.clone()).with_input(InputRole::Source, payload);
+        let plan = self.client.plan(&self.repair, request).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
+        Ok(TileJob::new(job))
+    }
+
+    /// Installs the compression-repair model from its published file (checked against it): kept in the models folder,
+    /// checked by loading it on the graphics card, and registered for its own tool.
+    pub fn install_repair(&self, file: &Path) -> Result<Downloaded, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        let published = download::files(Downloadable::Repair)?.into_iter().next().ok_or_else(|| install("the repair tool lists no file".to_owned()))?;
+        download::check(file, &published)?;
+        if !repixel_upscale_burn::graphics_card_answers() {
+            return Err(install("compression repair needs a graphics card, and none answered".to_owned()));
+        }
+        let folder = self.models.join(WEIGHTS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+        let weights = std::path::absolute(folder.join(REPAIR_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        if std::path::absolute(file).ok().as_deref() != Some(weights.as_path()) {
+            let partial = weights.with_extension("safetensors.partial");
+            std::fs::copy(file, &partial).map_err(|e| install(format!("the model could not be copied: {}", e.kind())))?;
+            std::fs::rename(&partial, &weights).map_err(|e| install(format!("the model could not be put in place: {}", e.kind())))?;
+        }
+        let loaded = repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::RealPlksr).map_err(|e| install(e.to_string()))?;
+        if loaded.scale() != 1 {
+            return Err(install("this RealPLKSR model enlarges; compression repair keeps the size".to_owned()));
+        }
+        let feature = repair_feature().map_err(install)?;
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Downloaded { model: REPAIR_LABEL.to_owned(), bound: enabled.bound })
     }
 
     /// Whether faces can be restored now, as the shared client resolves the face tool.
@@ -213,6 +323,18 @@ impl Inference {
         self.devices_of(self.role(model))
     }
 
+    /// Whether the General model's weak-denoise weights sit beside its installed file, so its denoise strength can
+    /// change.
+    pub fn denoise_available(&self) -> bool {
+        [repixel_upscale_burn::ENGINE, repixel_upscale_candle::ENGINE].iter().any(|engine| {
+            self.client
+                .local_file_for(&self.upscale, engine)
+                .ok()
+                .flatten()
+                .is_some_and(|weights| weights.with_file_name(repixel_upscale_candle::WEAK_DENOISE_WEIGHTS).is_file())
+        })
+    }
+
     /// Where the face tool runs on this computer, in a few words ("Metal GPU").
     pub fn face_devices(&self) -> Option<String> {
         self.devices_of(&self.faces)
@@ -232,10 +354,21 @@ impl Inference {
     /// model), the largest tile, and whether tiles are blended (the web-photo model normalises over the whole tile).
     pub fn tiling(&self, model: UpscaleModel) -> Tiling {
         match model {
-            UpscaleModel::General => Tiling { context: repixel_upscale_candle::RECEPTIVE_RADIUS, max_pixels: MAX_TILE_PIXELS, blends: false },
-            UpscaleModel::WebPhoto => {
+            // The art model is the same network with half the layers: the General model's context covers it.
+            UpscaleModel::General | UpscaleModel::Art => {
+                Tiling { context: repixel_upscale_candle::RECEPTIVE_RADIUS, max_pixels: MAX_TILE_PIXELS, blends: false }
+            }
+            UpscaleModel::WebPhoto | UpscaleModel::Text => {
                 Tiling { context: repixel_upscale_burn::WEB_PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::WEB_PHOTO_MAX_PIXELS, blends: true }
             }
+        }
+    }
+
+    /// How many times larger `model` makes a picture.
+    pub fn native_scale(&self, model: UpscaleModel) -> u32 {
+        match model {
+            UpscaleModel::Text => 2,
+            UpscaleModel::General | UpscaleModel::WebPhoto | UpscaleModel::Art => 4,
         }
     }
 
@@ -277,16 +410,40 @@ impl Inference {
     /// folder, without executing it) or an already converted `.safetensors`. Checks that it is the network before
     /// registering it with the shared client. The role is bound to it only if nothing else was chosen.
     pub fn install_upscaler(&self, file: &Path) -> Result<Installed, InferenceError> {
-        let install = |e: String| InferenceError::Install(e);
         let extension = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if download::files(Downloadable::Repair)?.first().is_some_and(|f| download::check(file, f).is_ok()) {
+            return Err(InferenceError::Install(
+                "this is the compression-repair model: download it with Compression repair's Download, or `repixel-cli models download compression`".to_owned(),
+            ));
+        }
+        // A file a model's download fetches is that model; any other is told apart by what it holds.
+        match download::pinned_upscaler(file) {
+            Some(UpscaleModel::WebPhoto) => return self.install_web_photo(file),
+            Some(UpscaleModel::Text) => return self.install_text(file),
+            Some(UpscaleModel::Art) => return self.install_srvgg(UpscaleModel::Art, file),
+            Some(UpscaleModel::General) => return self.install_srvgg(UpscaleModel::General, file),
+            None => {}
+        }
         if extension.as_deref() == Some("safetensors") && repixel_upscale_burn::Kind::of_file(file) == Some(repixel_upscale_burn::Kind::RealPlksr) {
             return self.install_web_photo(file);
         }
+        self.install_srvgg(UpscaleModel::General, file)
+    }
+
+    /// Installs a compact Real-ESRGAN network (the General or the art model) from its checkpoint (converted into the
+    /// models folder without executing it) or a converted safetensors file, on both routes.
+    fn install_srvgg(&self, which: UpscaleModel, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        let extension = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        let (weights_file, label, feature) = match which {
+            UpscaleModel::Art => (ART_WEIGHTS_FILE, ART_LABEL, art_feature()),
+            _ => (WEIGHTS_FILE, repixel_upscale_candle::MODEL_LABEL, upscale_feature()),
+        };
         let weights = match extension.as_deref() {
             Some("pth") => {
                 let folder = self.models.join(WEIGHTS_FOLDER);
                 std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
-                let out = folder.join(WEIGHTS_FILE);
+                let out = folder.join(weights_file);
                 repixel_upscale_candle::pth_to_safetensors(file, &out).map_err(|e| install(e.to_string()))?;
                 out
             }
@@ -298,7 +455,10 @@ impl Inference {
             _ => return Err(install("choose the model's .pth or .safetensors file".to_owned())),
         };
         let weights = std::path::absolute(&weights).map_err(|e| install(e.kind().to_string()))?;
-        let feature = upscale_feature().map_err(install)?;
+        if which == UpscaleModel::General {
+            self.install_weak_denoise(file, &weights)?;
+        }
+        let feature = feature.map_err(install)?;
         // A second client over the same store: the desk takes its client, and this one keeps serving.
         let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
         let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
@@ -320,17 +480,52 @@ impl Inference {
         // An earlier install may have left this model on its processor route as the tool's choice. Where the graphics
         // card is preferred, RePixel's own choice moves to it; a model chosen elsewhere is never replaced.
         if gpu {
-            let current = self.client.local_route_for(&self.upscale).ok().flatten();
+            let current = self.client.local_route_for(self.role(which)).ok().flatten();
             let ours = |engine: &str| connections.iter().find(|(e, ..)| *e == engine).map(|(_, c, m)| (c.clone(), m.clone()));
             if let (Some(route), Some((cpu, _)), Some((card_connection, model))) =
                 (current, ours(repixel_upscale_candle::ENGINE), ours(repixel_upscale_burn::ENGINE))
                 && route.connection == cpu
             {
-                self.client.bind(&self.upscale, &card_connection, &model).map_err(|e| install(e.to_string()))?;
+                self.client.bind(self.role(which), &card_connection, &model).map_err(|e| install(e.to_string()))?;
                 bound = true;
             }
         }
-        Ok(Installed { which: UpscaleModel::General, model: repixel_upscale_candle::MODEL_LABEL.to_owned(), weights, bound })
+        Ok(Installed { which, model: label.to_owned(), weights, bound })
+    }
+
+    /// Converts the General model's weak-denoise sibling beside its installed `weights` when its published checkpoint
+    /// is beside the `source` file or already in the models folder (the download fetches both). Without it the denoise
+    /// strength stays at the model as published.
+    fn install_weak_denoise(&self, source: &Path, weights: &Path) -> Result<(), InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        let Some(file) = download::files(Downloadable::Upscaler(UpscaleModel::General))?.into_iter().find(|f| f.filename == feature::WEAK_DENOISE_FILE) else {
+            return Ok(());
+        };
+        let candidates = [source.with_file_name(&file.filename), self.models.join(&file.folder).join(&file.filename)];
+        let Some(pth) = candidates.into_iter().find(|p| download::check(p, &file).is_ok()) else { return Ok(()) };
+        let out = weights.with_file_name(repixel_upscale_candle::WEAK_DENOISE_WEIGHTS);
+        repixel_upscale_candle::pth_to_safetensors(&pth, &out).map_err(|e| install(format!("{}: {e}", file.filename)))?;
+        Ok(())
+    }
+
+    /// Installs the text model from its checkpoint: converted into the models folder (without executing it), checked
+    /// by loading it on the graphics card, and registered for its own tool.
+    fn install_text(&self, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        if !repixel_upscale_burn::graphics_card_answers() {
+            return Err(install("the text model needs a graphics card, and none answered".to_owned()));
+        }
+        let folder = self.models.join(WEIGHTS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+        let weights = std::path::absolute(folder.join(TEXT_WEIGHTS_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        // The converter writes the checkpoint's tensors as they are; the runner checks every name and shape on load.
+        repixel_upscale_candle::face_pth_to_safetensors(file, &weights).map_err(|e| install(e.to_string()))?;
+        repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::RealPlksr).map_err(|e| install(e.to_string()))?;
+        let feature = text_feature().map_err(install)?;
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Installed { which: UpscaleModel::Text, model: TEXT_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
     /// Installs a RealPLKSR safetensors file as the web-photo model: checked by loading it on the graphics card,
@@ -364,13 +559,22 @@ impl Inference {
 
     /// Starts one tile of `model`, as [`Inference::start_tile`] does for the General model.
     pub fn start_tile_for(&self, model: UpscaleModel, rgb: Vec<u8>, w: u32, h: u32) -> Result<TileJob, InferenceError> {
+        self.start_tile_with(model, rgb, w, h, None)
+    }
+
+    /// Starts one tile of `model` with the General model's denoise strength `denoise` (0 to 1; `None` or another
+    /// model: as published).
+    pub fn start_tile_with(&self, model: UpscaleModel, rgb: Vec<u8>, w: u32, h: u32, denoise: Option<f32>) -> Result<TileJob, InferenceError> {
         if u64::from(w) * u64::from(h) > self.tiling(model).max_pixels {
             return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
         }
         let role = self.role(model);
         let png = tile::encode_rgb(rgb, w, h).map_err(InferenceError::Run)?;
         let payload = Payload::inline("image/png", png).map_err(|e| InferenceError::Run(e.to_string()))?;
-        let request = Request::new(role.capability.clone()).with_input(InputRole::Source, payload);
+        let mut request = Request::new(role.capability.clone()).with_input(InputRole::Source, payload);
+        if let Some(strength) = denoise.filter(|_| model == UpscaleModel::General) {
+            request = request.with_param(repixel_upscale_candle::DENOISE_PARAM, serde_json::json!(f64::from(strength.clamp(0.0, 1.0))));
+        }
         let plan = self.client.plan(role, request).map_err(|e| InferenceError::Run(e.to_string()))?;
         // A local model sends nothing anywhere; the default ledger is enough for it (a remote route would need the
         // person's agreement, which this adapter never assumes).

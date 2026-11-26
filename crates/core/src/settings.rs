@@ -1,0 +1,74 @@
+//! The settings an enhancement runs with: size, real detail, model, faces and sharpening. Each open image keeps its
+//! own, so one batch can mix models and sizes; an image opened later starts with the last settings chosen.
+
+use crate::{CoreError, FaceRestore, ScaleRequest, SourceDetail, UpscaleModel};
+use serde::{Deserialize, Serialize};
+
+/// One image's enhancement settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnhanceSettings {
+    /// The output size asked for.
+    pub scale: ScaleRequest,
+    /// What the enhancement treats as the picture's real detail.
+    pub detail: SourceDetail,
+    /// The model that enlarges it.
+    pub model: UpscaleModel,
+    /// Whether faces are restored after enlarging, and how strongly.
+    pub faces: FaceRestore,
+    /// How much the enlarged picture is sharpened, in percent (0: not at all).
+    pub sharpen: u8,
+    /// How strongly the General model removes noise, in percent: 100 is the model as published, lower keeps more of
+    /// the picture's grain (its weights blended with its weak-denoise sibling's). Other models ignore it.
+    pub denoise: u8,
+    /// How strongly JPEG artefacts are repaired before enlarging, in percent (0: not at all; needs the repair model).
+    pub compression: u8,
+}
+
+impl Default for EnhanceSettings {
+    fn default() -> Self {
+        EnhanceSettings {
+            scale: ScaleRequest::default(),
+            detail: SourceDetail::default(),
+            model: UpscaleModel::default(),
+            faces: FaceRestore::default(),
+            sharpen: 0,
+            denoise: 100,
+            compression: 0,
+        }
+    }
+}
+
+impl EnhanceSettings {
+    /// Checks values that came from outside (JSON).
+    pub fn validate(&self) -> Result<(), CoreError> {
+        self.scale.validate()?;
+        self.detail.validate()?;
+        self.faces.validate()?;
+        if self.sharpen > 100 {
+            return Err(CoreError::InvalidSharpen(self.sharpen));
+        }
+        if self.denoise > 100 {
+            return Err(CoreError::InvalidDenoise(self.denoise));
+        }
+        if self.compression > 100 {
+            return Err(CoreError::InvalidCompression(self.compression));
+        }
+        Ok(())
+    }
+
+    /// The compression repair's strength (0 to 1), or `None` when it is off.
+    pub fn compression_fraction(&self) -> Option<f32> {
+        (self.compression > 0).then(|| f32::from(self.compression.min(100)) / 100.0)
+    }
+
+    /// The denoise strength the General model runs at (0 to 1), or `None` for a model that takes none.
+    pub fn denoise_fraction(&self) -> Option<f32> {
+        (self.model == UpscaleModel::General).then(|| f32::from(self.denoise.min(100)) / 100.0)
+    }
+
+    /// The sharpening as a fraction, 0 to 1.
+    pub fn sharpen_fraction(&self) -> f32 {
+        f32::from(self.sharpen.min(100)) / 100.0
+    }
+}

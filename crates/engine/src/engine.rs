@@ -6,7 +6,7 @@ use crate::events::Event;
 use crate::jobs::{EnhanceTask, Runners, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
-use repixel_core::{ComparisonMode, ExportSpec, FaceRestore, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
+use repixel_core::{ComparisonMode, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ pub struct Engine {
 impl Engine {
     /// An engine with an empty queue and default settings.
     pub fn new(services: Services) -> Self {
-        let worker = Worker::new(Runners { upscalers: services.upscalers.clone(), faces: services.faces.clone() });
+        let worker = Worker::new(Runners { upscalers: services.upscalers.clone(), faces: services.faces.clone(), repair: services.repair.clone() });
         Engine {
             state: State::default(),
             services,
@@ -123,14 +123,14 @@ impl Engine {
         match command {
             Command::EnhanceRun { id, .. } => {
                 let image = self.target_image(*id)?;
-                if self.runner().is_none() {
+                if self.runner(image.settings.model).is_none() {
                     return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
                 }
                 if self.state.active_job(image.id, JobKind::Enhance).is_some() {
                     return Err(EngineError::Busy(image.id));
                 }
             }
-            Command::EnhanceRunAll { .. } if self.runner().is_none() => {
+            Command::EnhanceRunAll { .. } if self.services.upscalers.is_empty() => {
                 return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
             }
             Command::ModelsDownload { .. } if self.services.inference.is_none() => {
@@ -150,9 +150,9 @@ impl Engine {
         Ok(())
     }
 
-    /// The runner of the model chosen now.
-    fn runner(&self) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
-        self.services.upscalers.get(&self.state.model)
+    /// The runner of `model`.
+    fn runner(&self, model: UpscaleModel) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
+        self.services.upscalers.get(&model)
     }
 
     /// The image `id` names, or the selected one.
@@ -175,15 +175,22 @@ impl Engine {
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceSetDetail { detail } => self.set_detail(detail),
-            Command::EnhanceSetModel { model } => {
-                if self.state.model != model {
-                    self.state.model = model;
-                    self.events.push(Event::SettingsChanged);
-                }
-                Ok(Outcome::Done)
-            }
+            Command::EnhanceSetModel { model } => Ok(self.change(|s| s.model = model)),
             Command::EnhanceSetFaces { faces } => self.set_faces(faces),
             Command::EnhanceSetSharpen { amount } => self.set_sharpen(amount),
+            Command::EnhanceApplyToAll => Ok(self.apply_to_all()),
+            Command::EnhanceSetCompression { amount } => {
+                if amount > 100 {
+                    return Err(repixel_core::CoreError::InvalidCompression(amount).into());
+                }
+                Ok(self.change(|s| s.compression = amount))
+            }
+            Command::EnhanceSetDenoise { amount } => {
+                if amount > 100 {
+                    return Err(repixel_core::CoreError::InvalidDenoise(amount).into());
+                }
+                Ok(self.change(|s| s.denoise = amount))
+            }
             Command::EnhanceOutputSize => self.output_size(),
             Command::EnhanceRun { id, save } => self.enhance(id, save),
             Command::EnhanceRunAll { save, again } => self.enhance_all(save, again),
@@ -257,6 +264,7 @@ impl Engine {
                 color_model: info.color_model,
                 has_alpha: info.has_alpha,
                 result: None,
+                settings: self.state.settings,
             };
             opened.push(entry.summary());
             self.state.images.push(entry);
@@ -307,47 +315,66 @@ impl Engine {
         Ok(Outcome::Done)
     }
 
-    fn set_scale(&mut self, request: ScaleRequest) -> Result<Outcome, EngineError> {
-        request.validate()?;
-        if self.state.scale != request {
-            self.state.scale = request;
+    /// Changes the selected image's settings and the ones the next image opened starts with (only those when nothing
+    /// is selected). Other images keep their own.
+    fn change(&mut self, edit: impl Fn(&mut EnhanceSettings)) -> Outcome {
+        let mut changed = false;
+        let mut apply = |settings: &mut EnhanceSettings| {
+            let before = *settings;
+            edit(settings);
+            changed |= *settings != before;
+        };
+        apply(&mut self.state.settings);
+        if let Some(id) = self.state.selected
+            && let Some(image) = self.state.images.iter_mut().find(|i| i.id == id)
+        {
+            apply(&mut image.settings);
+        }
+        if changed {
             self.events.push(Event::SettingsChanged);
         }
-        Ok(Outcome::Done)
+        Outcome::Done
+    }
+
+    /// Gives every open image the selected image's settings.
+    fn apply_to_all(&mut self) -> Outcome {
+        let settings = self.state.current();
+        let mut changed = false;
+        for image in &mut self.state.images {
+            changed |= image.settings != settings;
+            image.settings = settings;
+        }
+        if changed {
+            self.events.push(Event::SettingsChanged);
+        }
+        Outcome::Done
+    }
+
+    fn set_scale(&mut self, request: ScaleRequest) -> Result<Outcome, EngineError> {
+        request.validate()?;
+        Ok(self.change(|s| s.scale = request))
     }
 
     fn set_detail(&mut self, detail: repixel_core::SourceDetail) -> Result<Outcome, EngineError> {
         detail.validate()?;
-        if self.state.detail != detail {
-            self.state.detail = detail;
-            self.events.push(Event::SettingsChanged);
-        }
-        Ok(Outcome::Done)
+        Ok(self.change(|s| s.detail = detail))
     }
 
     fn set_faces(&mut self, faces: FaceRestore) -> Result<Outcome, EngineError> {
         faces.validate()?;
-        if self.state.faces != faces {
-            self.state.faces = faces;
-            self.events.push(Event::SettingsChanged);
-        }
-        Ok(Outcome::Done)
+        Ok(self.change(|s| s.faces = faces))
     }
 
     fn set_sharpen(&mut self, amount: u8) -> Result<Outcome, EngineError> {
         if amount > 100 {
             return Err(repixel_core::CoreError::InvalidSharpen(amount).into());
         }
-        if self.state.sharpen != amount {
-            self.state.sharpen = amount;
-            self.events.push(Event::SettingsChanged);
-        }
-        Ok(Outcome::Done)
+        Ok(self.change(|s| s.sharpen = amount))
     }
 
-    /// The face restoration strength for a new enhancement, refused when faces are to be restored and cannot be.
-    fn faces_for_run(&self) -> Result<Option<f32>, EngineError> {
-        let Some(strength) = self.state.faces.fraction() else { return Ok(None) };
+    /// The face restoration strength `settings` ask for, refused when faces are to be restored and cannot be.
+    fn faces_for_run(&self, settings: &EnhanceSettings) -> Result<Option<f32>, EngineError> {
+        let Some(strength) = settings.faces.fraction() else { return Ok(None) };
         let restorer = self.services.faces.as_ref().ok_or(EngineError::Unavailable { command: "enhance.run", reason: NO_FACES })?;
         restorer.ready().map_err(|reason| EngineError::NotReady(format!("Restore faces is on, but the face model cannot run: {reason}")))?;
         Ok(Some(strength))
@@ -355,16 +382,41 @@ impl Engine {
 
     fn output_size(&self) -> Result<Outcome, EngineError> {
         let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
-        let target = self.state.scale.target_for(image.dimensions)?;
+        let target = image.settings.scale.target_for(image.dimensions)?;
         Ok(Outcome::OutputSize { source: image.dimensions, target })
     }
 
     fn models_status(&self) -> Outcome {
         Outcome::ModelsStatus {
-            upscale: self.availability(UpscaleModel::General),
-            web_photo: self.availability(UpscaleModel::WebPhoto),
+            models: UpscaleModel::ALL.iter().map(|&m| (m, self.availability(m))).collect(),
             faces: self.face_availability(),
+            denoise: self.services.inference.as_ref().is_some_and(|i| i.denoise_available()),
+            compression: self.repair_availability(),
         }
+    }
+
+    /// Whether compression can be repaired now.
+    fn repair_availability(&self) -> Availability {
+        use repixel_inference::UpscaleStatus;
+        match (self.services.inference.as_ref(), self.services.repair.as_ref()) {
+            (Some(inference), _) => match inference.repair_status() {
+                UpscaleStatus::Ready { connection, model } => Availability::Ready { connection, model, devices: None },
+                UpscaleStatus::Unavailable { reason } => Availability::Unavailable { reason },
+            },
+            (None, Some(repair)) => match repair.ready() {
+                Ok(model) => Availability::Ready { connection: "this session".to_owned(), model, devices: None },
+                Err(reason) => Availability::Unavailable { reason },
+            },
+            (None, None) => Availability::Unavailable { reason: NO_AI.to_owned() },
+        }
+    }
+
+    /// The compression repair `settings` ask for, refused when it is on and cannot run.
+    fn repair_for_run(&self, settings: &EnhanceSettings) -> Result<Option<f32>, EngineError> {
+        let Some(strength) = settings.compression_fraction() else { return Ok(None) };
+        let repair = self.services.repair.as_ref().ok_or(EngineError::Unavailable { command: "enhance.run", reason: NO_AI })?;
+        repair.ready().map_err(|reason| EngineError::NotReady(format!("Compression repair is on, but its model cannot run: {reason}")))?;
+        Ok(Some(strength))
     }
 
     /// Whether faces can be restored now.
@@ -448,19 +500,22 @@ impl Engine {
     fn enhance(&mut self, id: Option<ImageId>, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         let image = self.target_image(id)?.clone();
         // Refused now, not after a decode: a malformed request or a model that cannot run.
-        let _ = self.state.scale.target_for(image.dimensions)?;
-        if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
+        let _ = image.settings.scale.target_for(image.dimensions)?;
+        if let Some(Err(reason)) = self.runner(image.settings.model).map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
-        let faces = self.faces_for_run()?;
+        let faces = self.faces_for_run(&image.settings)?;
+        self.repair_for_run(&image.settings)?;
         self.queue_enhance(&image, save, faces)
     }
 
+    /// Queues `image` with its own settings.
     fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>, faces: Option<f32>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
-        let (path, request, detail, model) = (image.path.clone(), self.state.scale, self.state.detail, self.state.model);
-        let sharpen = f32::from(self.state.sharpen.min(100)) / 100.0;
-        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen });
+        let settings = image.settings;
+        let (path, request, detail, model) = (image.path.clone(), settings.scale, settings.detail, settings.model);
+        let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
+        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen, denoise, repair });
         let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
@@ -468,24 +523,32 @@ impl Engine {
         Ok(outcome)
     }
 
-    /// Queues every image without a result (all with `again`) that is not being enlarged already. An image whose
-    /// size the request cannot make is skipped and the rest still run; the outcome lists the jobs started.
+    /// Queues every image without a result (all with `again`) that is not being enlarged already, each with its own
+    /// settings. An image whose size its request cannot make is skipped and the rest still run; the outcome lists the
+    /// jobs started. Refused, with nothing started, when an image's model or face setting cannot run.
     fn enhance_all(&mut self, save: Option<SaveTo>, again: bool) -> Result<Outcome, EngineError> {
-        if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
-            return Err(EngineError::NotReady(reason));
-        }
-        let faces = self.faces_for_run()?;
         let todo: Vec<ImageEntry> = self
             .state
             .images
             .iter()
             .filter(|i| (again || i.result.is_none()) && self.state.active_job(i.id, JobKind::Enhance).is_none())
-            .filter(|i| self.state.scale.target_for(i.dimensions).is_ok())
+            .filter(|i| i.settings.scale.target_for(i.dimensions).is_ok())
             .cloned()
             .collect();
-        let mut jobs = Vec::with_capacity(todo.len());
-        for image in &todo {
-            if let Outcome::Started { job } = self.queue_enhance(image, save.clone(), faces)? {
+        let mut planned = Vec::with_capacity(todo.len());
+        for image in todo {
+            match self.runner(image.settings.model).map(|u| u.ready()) {
+                Some(Err(reason)) => return Err(EngineError::NotReady(format!("{}: {reason}", image.file_name()))),
+                None => return Err(EngineError::Unavailable { command: "enhance.run_all", reason: NO_UPSCALER }),
+                Some(Ok(_)) => {}
+            }
+            let faces = self.faces_for_run(&image.settings)?;
+            self.repair_for_run(&image.settings)?;
+            planned.push((image, faces));
+        }
+        let mut jobs = Vec::with_capacity(planned.len());
+        for (image, faces) in &planned {
+            if let Outcome::Started { job } = self.queue_enhance(image, save.clone(), *faces)? {
                 jobs.push(job);
             }
         }
@@ -799,7 +862,7 @@ mod tests {
     fn invalid_settings_are_refused_and_unchanged() {
         let mut e = Engine::new(Services::none());
         assert!(matches!(e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: -2.0 } }), Err(EngineError::Invalid(_))));
-        assert_eq!(e.state().scale, ScaleRequest::default());
+        assert_eq!(e.state().current().scale, ScaleRequest::default());
         assert!(e.drain_events().is_empty());
     }
 
@@ -816,14 +879,9 @@ mod tests {
     fn models_status_is_unavailable_without_the_ai_layer() {
         let mut e = Engine::new(Services::none());
         let out = e.execute(Command::ModelsStatus).unwrap();
-        assert!(matches!(
-            out,
-            Outcome::ModelsStatus {
-                upscale: Availability::Unavailable { .. },
-                web_photo: Availability::Unavailable { .. },
-                faces: Availability::Unavailable { .. }
-            }
-        ));
+        let Outcome::ModelsStatus { models, faces, .. } = out else { panic!("a status") };
+        assert_eq!(models.len(), UpscaleModel::ALL.len(), "every model is reported");
+        assert!(models.values().chain([&faces]).all(|a| matches!(a, Availability::Unavailable { .. })));
     }
 
     #[test]
@@ -832,15 +890,9 @@ mod tests {
         let inference = repixel_inference::Inference::with_store(dir.join("connections.json")).unwrap();
         let mut e = Engine::new(Services::none().with_inference(inference));
         // An empty shared store binds nothing: the client's reason comes through unchanged.
-        let Outcome::ModelsStatus {
-            upscale: Availability::Unavailable { reason },
-            web_photo: Availability::Unavailable { reason: web },
-            faces: Availability::Unavailable { reason: faces },
-        } = e.execute(Command::ModelsStatus).unwrap()
-        else {
-            panic!("an empty store cannot be ready")
-        };
-        for reason in [reason, web, faces] {
+        let Outcome::ModelsStatus { models, faces, .. } = e.execute(Command::ModelsStatus).unwrap() else { panic!("a status") };
+        for availability in models.values().chain([&faces]) {
+            let Availability::Unavailable { reason } = availability else { panic!("an empty store cannot be ready") };
             assert!(!reason.contains("not set up in this session"), "{reason}");
         }
     }
@@ -945,6 +997,33 @@ mod tests {
         }
         assert_ne!(names[0], names[1], "a second export takes a new name");
         assert!(names.iter().all(|n| dir.path().join(n).is_file() && !n.contains(&*dir.path().to_string_lossy())));
+    }
+
+    #[test]
+    fn each_image_keeps_its_own_settings_and_enhance_all_uses_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (real_png(dir.path(), "a", 20, 10), real_png(dir.path(), "b", 20, 10));
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths: vec![a, b] }).unwrap();
+        let (first, second) = (e.state().images[0].id, e.state().images[1].id);
+        // The first image (selected) at 2×; the second keeps the 4× it opened with.
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        e.execute(Command::ImageSelect { id: second }).unwrap();
+        assert_eq!(e.state().current().scale, ScaleRequest::default(), "the second image kept its own size");
+        // An image opened now starts with the last settings chosen.
+        let c = real_png(dir.path(), "c", 20, 10);
+        e.execute(Command::FileOpen { paths: vec![c] }).unwrap();
+        assert_eq!(e.state().images[2].settings.scale, ScaleRequest::Factor { factor: 2.0 });
+        let Ok(Outcome::Jobs { jobs }) = e.execute(Command::EnhanceRunAll { save: None, again: false }) else { panic!("Enhance All starts") };
+        for job in &jobs {
+            assert_eq!(e.wait(job.id, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        }
+        let width = |id| e.state().image(id).and_then(|i| i.result.as_ref()).map(|r| r.width);
+        assert!(width(first) < width(second), "each image was enlarged with its own settings");
+        // Applied to all, every image has the selected one's settings.
+        e.execute(Command::ImageSelect { id: first }).unwrap();
+        e.execute(Command::EnhanceApplyToAll).unwrap();
+        assert!(e.state().images.iter().all(|i| i.settings.scale == ScaleRequest::Factor { factor: 2.0 }));
     }
 
     #[test]

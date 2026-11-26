@@ -22,6 +22,9 @@ repixel-cli models terms faces                        # what the face model down
 repixel-cli models download faces --accept-terms      # download and install it (refused without --accept-terms)
 repixel-cli upscale --faces --face-strength 80 photo.jpg   # enlarge, then restore faces at 80%
 repixel-cli upscale --sharpen 40 photo.jpg                 # enlarge, then sharpen by 40%
+repixel-cli models download art                           # the art model (drawings, anime, cartoons)
+repixel-cli upscale --model art drawing.png               # enlarge with it
+repixel-cli upscale --denoise 40 --repair-compression 70 photo.jpg   # keep more grain; repair JPEG first
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
 repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
   '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'
@@ -47,8 +50,18 @@ Engine commands for enhancement settings:
 - `enhance.set_detail` (`{"detail":{"mode":"auto"}}`, `{"mode":"full"}`, or `{"mode":"shrink","factor":2}` with a
   factor of 2 to 4): whether the picture is shrunk to its real detail before the model runs. Auto measures it;
   results report `detail` (the shrink used, 1 for none) and `passes` (model passes run);
+- every `enhance.set_*` command changes the **selected image's** settings and those the next image opened starts
+  with (only those with nothing selected); other images keep their own. `image.list` and `image.inspect` report each
+  image's `settings`; `enhance.run_all` runs each image with its own;
+- `enhance.apply_to_all`: every open image gets the selected image's settings;
 - `enhance.set_sharpen` (`{"amount":30}`, 0 to 100 percent): how much the enlarged picture is sharpened (an unsharp
   mask), before any faces are put back. 0 by default;
+- `enhance.set_denoise` (`{"amount":50}`, 0 to 100 percent): the General model's denoise strength, its weights blended
+  with its weak-denoise sibling's (100, the default, is the model as published; lower keeps grain). Needs the
+  denoise weights, which `models.download` of `general` fetches; other models ignore it;
+- `enhance.set_compression` (`{"amount":60}`, 0 to 100 percent): JPEG repair before enlarging, by the compression
+  repair model at 1×, blended with the original by the amount. 0 (off) by default; with it on, runs are refused
+  until the repair model can run;
 - `enhance.set_faces` (`{"faces":{"restore":true,"strength":80}}`, strength 0 to 100 percent): whether faces are
   restored after enlarging. Off by default. With it on, `enhance.run` and `enhance.run_all` are refused (with the
   reason) until the face model can run; results report `faces` (how many were restored);
@@ -69,7 +82,9 @@ Engine commands for enhancement:
   (`"devices": "Metal GPU"`);
 - `models.terms` (`{"model":"faces"}`, or `general`, `web_photo`): each file the download fetches, its size, site and terms, and whether the
   terms must be accepted (`{"result":"terms","files":[…],"bytes":…}`);
-- `models.download` (`{"model":"general"}`, `{"model":"web_photo"}`, `{"model":"faces","accept_terms":true}`):
+- `models.status`: `{"models":{"general":…,"web_photo":…,"art":…,"text":…},"faces":…,"denoise":true|false,"compression":…}`,
+  each an availability (`"status":"ready"` with the model and devices, or `"unavailable"` with the reason);
+- `models.download` (`{"model":"general"}`, `web_photo`, `art`, `text`, `compression`, or `{"model":"faces","accept_terms":true}`):
   downloads a model from its publishers as a background job (`"kind":"download"`, named after the model, progress in
   KiB, no image), checks each file's size and SHA-256, converts and installs it. The face model's download is refused
   without `accept_terms`; the upscale models have no terms to accept. A download of a model already under way is

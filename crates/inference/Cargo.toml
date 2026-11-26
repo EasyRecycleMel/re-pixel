@@ -19,6 +19,8 @@ craft-ai-native = { workspace = true }
 repixel-core = { workspace = true }
 repixel-upscale-burn = { workspace = true }
 repixel-upscale-candle = { workspace = true }
+# The JSON value a request's options carry (the denoise strength); the shared client's own type.
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 

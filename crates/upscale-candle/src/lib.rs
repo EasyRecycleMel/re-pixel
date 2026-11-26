@@ -35,6 +35,13 @@ pub const MODEL_ID: &str = "realesr-general-x4v3";
 pub const MODEL_LABEL: &str = "Real-ESRGAN General v3 (4\u{d7})";
 /// How far an output pixel sees into the input: 34 stacked 3×3 convolutions reach 34 pixels.
 pub const RECEPTIVE_RADIUS: u32 = 34;
+/// The General model's file in the models folder, and its weak-denoise sibling's beside it (the denoise strength
+/// blends the two).
+pub const GENERAL_WEIGHTS: &str = "realesr-general-x4v3.safetensors";
+/// The weak-denoise sibling's file.
+pub const WEAK_DENOISE_WEIGHTS: &str = "realesr-general-wdn-x4v3.safetensors";
+/// The request option that sets the General model's denoise strength (a number from 0 to 1; 1 as published).
+pub const DENOISE_PARAM: &str = "denoise";
 
 /// The runners this crate offers, for an `EngineRegistry`.
 pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {

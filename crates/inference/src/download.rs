@@ -4,7 +4,7 @@
 //! The files, their addresses, sizes and fingerprints are the tools' descriptions in [`crate::feature`]; the fetch
 //! is the shared client's downloader. RePixel ships no model.
 
-use crate::feature::{FACE_FILE, face_feature, upscale_feature, web_photo_feature};
+use crate::feature::{FACE_FILE, art_feature, face_feature, repair_feature, text_feature, upscale_feature, web_photo_feature};
 use crate::{Inference, InferenceError};
 use craft_ai_client::{ModelDownloadConfig, ModelDownloader, SetupPhase};
 use craft_ai_features::ModelFile;
@@ -21,6 +21,8 @@ pub enum Downloadable {
     Upscaler(UpscaleModel),
     /// The face restorer with its face finder.
     Faces,
+    /// The compression-repair model.
+    Repair,
 }
 
 /// The terms one file comes with, as its publisher states them.
@@ -77,7 +79,10 @@ pub(crate) fn files(what: Downloadable) -> Result<Vec<ModelFile>, InferenceError
     let feature = match what {
         Downloadable::Upscaler(UpscaleModel::General) => upscale_feature(),
         Downloadable::Upscaler(UpscaleModel::WebPhoto) => web_photo_feature(),
+        Downloadable::Upscaler(UpscaleModel::Art) => art_feature(),
+        Downloadable::Upscaler(UpscaleModel::Text) => text_feature(),
         Downloadable::Faces => face_feature(),
+        Downloadable::Repair => repair_feature(),
     }
     .map_err(InferenceError::Setup)?;
     feature.locals.into_iter().next().map(|l| l.models).ok_or_else(|| InferenceError::Setup(format!("the {} tool lists no files", feature.id)))
@@ -100,6 +105,27 @@ pub fn download_terms(what: Downloadable) -> Result<Download, InferenceError> {
         })
         .collect();
     Ok(Download { files, bytes })
+}
+
+/// The upscale model whose download fetches the file at `path` as its main file (the same size and SHA-256), if any.
+pub(crate) fn pinned_upscaler(path: &Path) -> Option<UpscaleModel> {
+    let len = std::fs::metadata(path).ok()?.len();
+    let mut digest = None;
+    for model in UpscaleModel::ALL {
+        // The first file is the model; any after it (the General model's weak-denoise sibling) go with it.
+        if let Some(file) = files(Downloadable::Upscaler(model)).ok()?.into_iter().next() {
+            if file.size_bytes != len {
+                continue;
+            }
+            if digest.is_none() {
+                digest = sha256(path).ok();
+            }
+            if digest.as_deref() == Some(file.sha256.as_str()) {
+                return Some(model);
+            }
+        }
+    }
+    None
 }
 
 /// The SHA-256 of the file at `path`, lowercase hex.
@@ -175,6 +201,7 @@ impl Inference {
                 self.install_faces_from(&face).map(|i| Downloaded { model: i.model, bound: i.bound })
             }
             Downloadable::Upscaler(_) => self.install_upscaler(&first).map(|i| Downloaded { model: i.model, bound: i.bound }),
+            Downloadable::Repair => self.install_repair(&first),
         }
     }
 }
@@ -185,7 +212,7 @@ mod tests {
 
     #[test]
     fn every_model_has_its_publishers_files_and_only_the_face_model_asks_for_terms() {
-        for what in [Downloadable::Upscaler(UpscaleModel::General), Downloadable::Upscaler(UpscaleModel::WebPhoto), Downloadable::Faces] {
+        for what in UpscaleModel::ALL.map(Downloadable::Upscaler).into_iter().chain([Downloadable::Faces, Downloadable::Repair]) {
             let download = download_terms(what).unwrap();
             assert!(!download.files.is_empty() && download.bytes > 0, "{what:?} fetches something");
             assert!(download.files.iter().all(|f| !f.host.is_empty() && !f.host.contains('/')), "{what:?} names only the site");

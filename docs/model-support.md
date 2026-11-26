@@ -25,6 +25,9 @@ A model is supported only when every item below is true and recorded here:
 | Standard | `RealESRGAN_x4plus` (RRDBNet) | 4× | candidate after the first model |
 | Natural | `RealESRGAN_x2plus` (RRDBNet) | 2× | candidate after the first model |
 | Illustration | `RealESRGAN_x4plus_anime_6B` (RRDBNet, 6 blocks) | 4× | candidate after the first model |
+| Art | `realesr-animevideov3` (SRVGGNetCompact, 16 layers) | 4× | **runs, downloadable in one click**, on the graphics card or the processor (the General model's runners, which read the network's size from the file) |
+| Text | `2x_Text2HD_v.1-RealPLKSR` (RealPLKSR) | 2× | **runs, downloadable in one click**, graphics card only; made for blurry, low-quality text: on clean screenshots it adds a slight texture the General model does not |
+| Compression repair | `1xDeJPG_realplksr_otf` (RealPLKSR) | 1× | **runs, downloadable in one click**, graphics card only; a pass before enlarging, blended with the original by its strength |
 | Faces | `GFPGANv1.4` (GFPGAN, a StyleGAN2 prior) | 1× (512 × 512 faces) | **runs, downloaded by the person** after accepting its terms; graphics card only. Items 2, 4, 5 and 7 hold (below); item 1 cannot hold (no licence for the weights); items 3 and 6 are partial |
 
 Preset names are RePixel's own descriptive words; checkpoints differ in architecture and are added one at a time.

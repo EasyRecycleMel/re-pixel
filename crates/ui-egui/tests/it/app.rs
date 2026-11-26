@@ -44,7 +44,8 @@ fn window_over(services: Services, settings: Option<SettingsStore<Prefs>>) -> (F
             app.show(ui);
         }
     });
-    fixture.room(craft::egui::Vec2::new(1440.0, 900.0));
+    // Tall enough for the whole settings column, every section open (the fixture cannot scroll).
+    fixture.room(craft::egui::Vec2::new(1440.0, 1800.0));
     let ctx = fixture.ctx().clone();
     let mut built = RePixelApp::new(Engine::new(services), Tr::english());
     if let Some(settings) = settings {
@@ -91,8 +92,6 @@ fn an_opened_image_is_decoded_in_the_background_and_shown_with_its_zoom() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 64, 48);
     let (mut fixture, app) = window();
-    // Tall enough for the settings column to show Image Info, the last section, without scrolling.
-    fixture.room(craft::egui::Vec2::new(1440.0, 1200.0));
     fixture.settle();
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     // The status bar's readout (zoom and document size) appears only once the canvas has the decoded pixels, so it
@@ -197,7 +196,7 @@ fn settings_and_the_hidden_regions_survive_a_restart() {
     let app = app.borrow();
     let app = app.as_ref().unwrap();
     assert_eq!(app.settings().interface.appearance, "light");
-    assert_eq!(app.engine().state().scale, repixel_core::ScaleRequest::Factor { factor: 2.0 });
+    assert_eq!(app.engine().state().current().scale, repixel_core::ScaleRequest::Factor { factor: 2.0 });
 }
 
 /// On macOS the menus belong in the system menu bar: the window draws no in-window bar.
@@ -288,8 +287,6 @@ fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
     let first = real_png(dir.path(), 20, 12);
     let second = real_png(dir.path(), 12, 20);
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
-    // Tall enough for the settings column to show the save option without scrolling (the fixture cannot scroll).
-    fixture.room(craft::egui::Vec2::new(1440.0, 1100.0));
     dispatch(&app, Command::FileOpen { paths: vec![first, second] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
     let export = fixture.by_label("Export").expect("the settings column has the export choices, folded");
@@ -315,7 +312,7 @@ fn a_custom_width_sets_the_output_size() {
     let width = fixture.by_label("Width").expect("a width field once the size is custom");
     fixture.click(&width).settle();
     fixture.key(craft::egui::Key::A, craft::egui::Modifiers::COMMAND).type_text("100").key(craft::egui::Key::Enter, craft::egui::Modifiers::NONE).settle();
-    let request = app.borrow().as_ref().map(|a| a.engine().state().scale);
+    let request = app.borrow().as_ref().map(|a| a.engine().state().current().scale);
     assert_eq!(request, Some(repixel_core::ScaleRequest::Width { width: 100 }));
     let shown = texts(&fixture);
     assert!(shown.iter().any(|t| t.starts_with("100 \u{d7} 75")), "the output follows the width, in proportion: {shown:?}");
@@ -330,13 +327,13 @@ fn the_panel_chooses_the_model_and_the_real_detail() {
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
     let web = fixture.by_label("Web photo").expect("the model choice is in the panel");
     fixture.click(&web).settle();
-    let model = app.borrow().as_ref().map(|a| a.engine().state().model);
+    let model = app.borrow().as_ref().map(|a| a.engine().state().current().model);
     assert_eq!(model, Some(repixel_core::UpscaleModel::WebPhoto));
     let shown = texts(&fixture);
     assert!(shown.iter().any(|t| t == "No model available"), "a model that is not installed says so: {shown:?}");
     let half = fixture.by_label("\u{bd}").expect("the real-detail choice is in the panel");
     fixture.click(&half).settle();
-    let detail = app.borrow().as_ref().map(|a| a.engine().state().detail);
+    let detail = app.borrow().as_ref().map(|a| a.engine().state().current().detail);
     assert_eq!(detail, Some(repixel_core::SourceDetail::Shrink { factor: 2 }));
 }
 
@@ -402,7 +399,7 @@ fn with_the_face_model_restore_faces_is_switched_on_from_the_panel() {
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Face stand-in"));
     let restore = fixture.by_label("Restore faces").expect("the panel has the face switch");
     fixture.click(&restore).settle();
-    let faces = app.borrow().as_ref().map(|a| a.engine().state().faces);
+    let faces = app.borrow().as_ref().map(|a| a.engine().state().current().faces);
     assert_eq!(faces.map(|f| f.restore), Some(true));
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Strength"));
     assert!(shown.iter().any(|t| t == "Strength"), "the strength shows once faces are restored: {shown:?}");
