@@ -51,20 +51,17 @@ pub enum CompareCommands {
     SideBySide,
 }
 
-/// Showing and hiding the dock's panels.
+/// Showing and hiding the window's regions around the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "panels")]
 pub enum PanelCommands {
-    /// The Enhancement panel.
+    /// The settings column at the end edge: model, size, faces, export, image facts, Enhance and Export.
     #[command(label = "Enhancement")]
     Enhancement,
-    /// The Image Info panel.
-    #[command(label = "Image Info")]
-    ImageInfo,
-    /// The Queue.
+    /// The image list under the viewport.
     #[command(label = "Queue")]
     Queue,
-    /// Every panel back where the window first opened it.
+    /// Every region shown again.
     #[command(label = "Reset Panels")]
     Reset,
 }

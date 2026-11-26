@@ -1,7 +1,7 @@
 //! RePixel's desktop interface (L5) on the shared Craft framework.
 //!
-//! The window is a framework [`AppShell`](craft::ui::shell::AppShell): an options bar, the viewport body, the
-//! enhancement panel at the end edge and a status bar. Every control that changes application state dispatches
+//! The window is a framework [`AppShell`](craft::ui::shell::AppShell): the viewport with a view bar and the image
+//! list under it, the settings column at the end edge, and a status bar. Every control that changes application state dispatches
 //! an engine [`Command`](repixel_engine::Command); nothing here writes the engine's state directly, decodes
 //! images or runs inference.
 //!
@@ -17,7 +17,6 @@
 
 mod app;
 pub mod commands;
-mod dock;
 mod loader;
 mod menus;
 mod panels;

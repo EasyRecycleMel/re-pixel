@@ -5,9 +5,9 @@ The professional upscaling workflow RePixel aims for, described in our own words
 
 | Area | Item | State |
 |---|---|---|
-| Workspace | Native window on the Craft framework: menus, options bar, docked panels, status bar, Preferences | ✅ |
+| Workspace | Native window on the Craft framework: menus, the viewport with a view bar and an image list under it, a settings column with a navigator and pinned Enhance and Export, status bar, Preferences | ✅ |
 | Workspace | Open images (dialog, drag and drop, folder) | ✅ PNG, JPEG, WebP, TIFF |
-| Workspace | Queue with thumbnails and per-image status | ✅ thumbnails, selection, and a badge per image: waiting, tile count, saving, done, saved, failed |
+| Workspace | Queue with thumbnails and per-image status | ✅ a table: thumbnail and name, original size, scale, output size, model, faces, status (waiting, tile count, saving, done, saved, failed) and a remove button per row |
 | Workspace | Image information (size, format, depth, colour model, file size, colour handling) | ✅ |
 | Viewport | Zoom, pan, fit, actual pixels, large images beyond one texture | ✅ framework canvas |
 | Viewport | Original / enhanced / split / side by side | ✅ split divider dragged or moved by keyboard; side by side panes pan and zoom together; Space held shows the original in place of any comparison |

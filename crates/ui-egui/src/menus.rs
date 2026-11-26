@@ -123,7 +123,6 @@ fn model(ctx: &Context, tr: &Tr) -> MenuBar {
         Row::separator(&[&image]),
         row(&image, EnhanceCommands::InstallModel.into(), "Install Model…"),
         row(&window, PanelCommands::Enhancement.into(), "Enhancement").kind(ItemKind::Check(true)),
-        row(&window, PanelCommands::ImageInfo.into(), "Image Info").kind(ItemKind::Check(true)),
         row(&window, PanelCommands::Queue.into(), "Queue").kind(ItemKind::Check(true)),
         Row::separator(&[&window]),
         row(&window, PanelCommands::Reset.into(), "Reset Panels"),

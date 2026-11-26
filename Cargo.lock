@@ -9767,7 +9767,6 @@ dependencies = [
  "repixel-image-io",
  "repixel-inference",
  "serde",
- "serde_json",
  "tempfile",
  "web-time",
 ]

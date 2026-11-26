@@ -2,27 +2,25 @@
 //! point.
 
 use crate::commands::{AppCommands, CompareCommands, EnhanceCommands, FileCommands, PanelCommands};
-use crate::dock::{self, DockPanel, Specs};
 use crate::loader::Loader;
 use crate::menus::Menus;
 use crate::panels;
 use crate::settings::{self, Prefs};
 use crate::tr::Tr;
 use crate::viewport::Viewport;
-use craft::behavior::dock::{PanelState, Workspace};
 use craft::behavior::placement::Defaults;
 use craft::dialogs::service::{FilePanels, FileService};
 use craft::egui::{Context, Ui, ViewportCommand};
 use craft::host::{AppInfo, Files, Host, Jobs, PickId, PickRequest, Picked, ThreadJobs, Wake};
 use craft::menu::{CommandRef, ItemState};
 use craft::settings::{Location, SettingsStore};
+use craft::theme::ThemeId;
 use craft::theme::TypeRole;
 use craft::ui::bars::StatusItem;
 use craft::ui::canvas::ViewCommands;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CommandSet as _, Props as _, Show as _, ShowContainer as _, Tracked};
 use craft::ui::display::{Shade, Text};
-use craft::ui::docking::PanelSpecs as _;
 use craft::ui::patterns::form_dialogs::{AboutDialog, AboutInfo, Credits};
 use craft::ui::patterns::preferences::{PreferencesState, PreferencesWindow, SettingsDocument};
 use craft::ui::runtime::access::{Politeness, announce};
@@ -43,6 +41,10 @@ use web_time::Instant;
 
 /// The app id: the Wayland app id and the name the window placement is stored under.
 pub const APP_ID: &str = "repixel";
+
+/// The theme RePixel draws with: near-black surfaces that keep the picture the brightest thing in the window, with
+/// a blue accent. It has a light variant for the Light appearance.
+const THEME: &str = "craft.graphite";
 
 /// The first window's size and the smallest window, in points.
 const WINDOW: [f32; 2] = [1440.0, 900.0];
@@ -85,12 +87,6 @@ pub struct RePixelApp {
     command_states: Tracked<CommandStates>,
     pub(crate) loader: Option<Loader>,
     pub(crate) viewport: Viewport,
-    /// Where the dock's panels sit; the dock writes people's moves and resizes back.
-    pub(crate) workspace: Arc<Workspace<DockPanel>>,
-    /// The layout last written to the settings, to save only when the dock changed it.
-    saved_workspace: Arc<Workspace<DockPanel>>,
-    /// The dock's panel descriptions (taken out while the dock shows, so the panels can borrow the app).
-    pub(crate) specs: Option<Tracked<Specs>>,
     /// The readout the status bar shows next to the zoom.
     pub(crate) status_item: StatusItem,
     /// The last command error, shown in the status bar until the next command succeeds.
@@ -133,11 +129,14 @@ impl RePixelApp {
     pub fn new(mut engine: Engine, tr: Tr) -> Self {
         let (models, faces) = model_statuses(&mut engine);
         let (settings, _) = SettingsStore::open(Location::Memory);
-        let workspace = dock::workspace();
+        let mut env = RootEnv::default();
+        if let Ok(theme) = ThemeId::parse(THEME) {
+            env.set_theme(theme);
+        }
         let mut app = RePixelApp {
             engine,
             tr,
-            env: RootEnv::default(),
+            env,
             ctx: None,
             host: None,
             files: None,
@@ -149,9 +148,6 @@ impl RePixelApp {
             command_states: Tracked::new(CommandStates::new()),
             loader: None,
             viewport: Viewport::new(),
-            saved_workspace: workspace.clone(),
-            workspace,
-            specs: Some(Tracked::new(Specs)),
             status_item: StatusItem::DocumentDimensions,
             last_error: None,
             notice: None,
@@ -203,15 +199,12 @@ impl RePixelApp {
         self
     }
 
-    /// Applies the stored settings. `start` also applies what only a new session takes (the starting scale, the
-    /// dock layout).
+    /// Applies the stored settings. `start` also applies what only a new session takes (the starting scale).
     fn apply_settings(&mut self, start: bool) {
         let prefs = self.settings.get().clone();
         self.env.mode = prefs.mode();
         if start {
             self.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: prefs.default_scale() } });
-            self.workspace = dock::stored_workspace(&prefs.interface.dock_layout).unwrap_or_else(dock::workspace);
-            self.saved_workspace = self.workspace.clone();
         }
     }
 
@@ -456,10 +449,18 @@ impl RePixelApp {
             }
         } else if let Some(c) = PanelCommands::from_ref(command) {
             match c {
-                PanelCommands::Enhancement => self.toggle_panel(DockPanel::Enhancement),
-                PanelCommands::ImageInfo => self.toggle_panel(DockPanel::Image),
-                PanelCommands::Queue => self.toggle_panel(DockPanel::Queue),
-                PanelCommands::Reset => self.workspace = dock::workspace(),
+                PanelCommands::Enhancement => {
+                    let _ = self.settings.update(|p| p.interface.side_panel = !p.interface.side_panel);
+                }
+                PanelCommands::Queue => {
+                    let _ = self.settings.update(|p| p.interface.queue = !p.interface.queue);
+                }
+                PanelCommands::Reset => {
+                    let _ = self.settings.update(|p| {
+                        p.interface.side_panel = true;
+                        p.interface.queue = true;
+                    });
+                }
             }
         } else if let Some(c) = ViewCommands::from_ref(command) {
             self.viewport.request(c);
@@ -471,14 +472,14 @@ impl RePixelApp {
         self.engine.state().selected.is_some_and(|id| self.engine.result(id).is_some())
     }
 
-    fn panel_shown(&self, panel: DockPanel) -> bool {
-        let layout = self.workspace.layout();
-        layout.opens_in_flyout(&panel) || layout.panel_state(&panel) != PanelState::Hidden
+    /// Whether the settings column at the end edge shows.
+    pub(crate) fn side_shown(&self) -> bool {
+        self.settings.get().interface.side_panel
     }
 
-    fn toggle_panel(&mut self, panel: DockPanel) {
-        let shown = self.panel_shown(panel);
-        let _ = Arc::make_mut(&mut self.workspace).set_visible(panel, !shown, None, false, |p| Specs.permissions(p));
+    /// Whether the image list under the viewport shows.
+    pub(crate) fn queue_shown(&self) -> bool {
+        self.settings.get().interface.queue
     }
 
     /// Each command's enabled and checked state, for the menus and the command palette.
@@ -494,11 +495,9 @@ impl RePixelApp {
             let enabled = state.selected.is_some() && (!mode.needs_result() || self.has_result());
             states.push((command.into(), enabled, Some(state.comparison == mode)));
         }
-        for (command, panel) in
-            [(PanelCommands::Enhancement, DockPanel::Enhancement), (PanelCommands::ImageInfo, DockPanel::Image), (PanelCommands::Queue, DockPanel::Queue)]
-        {
-            states.push((command.into(), true, Some(self.panel_shown(panel))));
-        }
+        let interface = &self.settings.get().interface;
+        states.push((PanelCommands::Enhancement.into(), true, Some(interface.side_panel)));
+        states.push((PanelCommands::Queue.into(), true, Some(interface.queue)));
         let ready = matches!(self.upscale(), Availability::Ready { .. });
         let active = |kind| state.selected.and_then(|id| state.active_job(id, kind)).is_some();
         let run = ready && self.engine.check(&Command::EnhanceRun { id: None, save: None }).is_ok();
@@ -613,17 +612,6 @@ impl RePixelApp {
         }
     }
 
-    /// Writes the dock layout into the settings when the dock changed it.
-    fn remember_layout(&mut self) {
-        if Arc::ptr_eq(&self.workspace, &self.saved_workspace) {
-            return;
-        }
-        if let Some(json) = dock::layout_json(&self.workspace) {
-            self.settings.update(|p| p.interface.dock_layout = json);
-        }
-        self.saved_workspace = self.workspace.clone();
-    }
-
     /// Shows the window's shell and its contents, then the Preferences and About windows when open.
     pub fn show(&mut self, ui: &mut Ui) {
         if self.engine.poll() {
@@ -643,11 +631,9 @@ impl RePixelApp {
                     menus.show_bar(ui);
                 }
             })
-            .options_bar(true, |ui, _, app: &mut RePixelApp| panels::options_bar(ui, app))
             .status(true, |ui, _, app: &mut RePixelApp| panels::status(ui, app))
             .body(|ui, _, app: &mut RePixelApp| panels::body(ui, app))
             .show(ui, self);
-        self.remember_layout();
         self.show_preferences(ui);
         self.show_about(ui);
         self.show_face_download(ui);
@@ -799,7 +785,6 @@ impl ShellApp for RePixelApp {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
-        self.remember_layout();
         if let Err(e) = self.settings.flush() {
             eprintln!("repixel: settings were not saved: {e}");
         }

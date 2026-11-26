@@ -104,16 +104,21 @@ downloader, model registry or provider abstraction of its own.
 
 `apps/repixel` builds the engine's services and calls `repixel_ui_egui::run`, which opens the root window through
 the framework's `shell::app::run` (`ShellApp`), installs the framework host (dialog service, job threads) and
-builds an `AppShell` in dark mode: an options bar (`Bar`: Open Images and Open Folder; Fit, 100% and the comparison
-mode), a status bar (`Bar` with the framework's zoom and document readout, the queue position, AI availability) and,
-under a drop target, a `DockArea`: the canvas with the queue under it, and the Enhancement and Image Info panels in
-a resizable column at the end edge (`crates/ui-egui/src/dock.rs`). Panels are framework `Section`s and `Field`s.
+builds an `AppShell` on the framework's Graphite theme (dark by default): a status bar (`Bar` with the framework's
+zoom and document readout, the queue position, AI availability) and, under a drop target, a body of fixed regions
+(`crates/ui-egui/src/panels.rs`). The main column holds the canvas, a view bar under it (`Bar`: Open Images and Open
+Folder with the image count; the comparison as icon segments, Fit on Screen and the framework's `NavigatorZoomRow`)
+and the image list at its foot (a framework `Table`: thumbnail and name, original size, scale, output size, model,
+faces, status and a remove button per row). The settings column at the end edge holds the framework `Navigator` over
+the selected image and a `Panel` whose body scrolls (the image's size and output size, then `Section`s for the model,
+size, faces, export and the image's facts) with Enhance, Enhance All and Export pinned in its footer. The Window
+menu shows or hides the settings column and the image list.
 
 Menus (`crates/ui-egui/src/menus.rs`) are one craft-menu model laid out per platform: the system menu bar on macOS,
 the framework's in-window bar elsewhere. Every item, button and key runs a registered command
 (`crates/ui-egui/src/commands.rs`) through `RePixelApp::run_command`. Settings (`crates/ui-egui/src/settings.rs`) are
 a craft-settings store edited by the framework's Preferences window (`SettingsDocument`); they hold the appearance,
-the starting scale and the dock layout, and window placement is kept beside them. Nothing
+the starting scale and which regions show, and window placement is kept beside them. Nothing
 expensive runs at startup: no model loads and no network request is made. `models.status` reads the shared store
 file once.
 

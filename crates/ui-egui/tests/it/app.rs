@@ -99,6 +99,9 @@ fn an_opened_image_is_decoded_in_the_background_and_shown_with_its_zoom() {
     assert!(shown.iter().any(|t| t == "64 px x 48 px"), "the canvas shows the image and its readout: {shown:?}");
     assert!(shown.iter().filter(|t| t.ends_with('%')).count() >= 2, "a zoom readout beside the 100% button: {shown:?}");
     assert!(shown.iter().any(|t| t == "photo-t.png \u{b7} 1 / 1"), "the status bar names the image: {shown:?}");
+    let info = fixture.by_label("Image Info").expect("the settings column has the image's facts, folded");
+    fixture.click(&info).settle();
+    let shown = texts(&fixture);
     assert!(shown.iter().any(|t| t.starts_with("64 \u{d7} 48")), "Image Info shows the dimensions: {shown:?}");
     assert!(shown.iter().any(|t| t == "sRGB"), "decoded colour handling is reported: {shown:?}");
     assert!(!shown.iter().any(|t| t == "Open an image to begin"));
@@ -165,10 +168,10 @@ fn about_names_the_app_and_its_version() {
     assert!(shown.iter().any(|t| t.contains(env!("CARGO_PKG_VERSION"))), "{shown:?}");
 }
 
-/// Settings and the dock layout survive a restart: a hidden Queue stays hidden, and the stored appearance and starting
-/// scale are read back.
+/// Settings and the window's regions survive a restart: a hidden Queue stays hidden, and the stored appearance and
+/// starting scale are read back.
 #[test]
-fn settings_and_the_dock_layout_survive_a_restart() {
+fn settings_and_the_hidden_regions_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (mut store, _) = SettingsStore::<Prefs>::open(Location::Dir(dir.path().to_path_buf()));
     store.update(|p| {
@@ -185,7 +188,7 @@ fn settings_and_the_dock_layout_survive_a_restart() {
         let _ = app.borrow_mut().as_mut().unwrap().close_requested();
     }
     let (store, _) = SettingsStore::<Prefs>::open(Location::Dir(dir.path().to_path_buf()));
-    assert!(!store.get().interface.dock_layout.is_empty(), "the layout was saved");
+    assert!(!store.get().interface.queue, "the hidden queue was saved");
     let (mut fixture, app) = window_with(Some(store));
     fixture.settle();
     assert!(!texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue is still hidden");
@@ -283,15 +286,17 @@ fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
     let first = real_png(dir.path(), 20, 12);
     let second = real_png(dir.path(), 12, 20);
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
-    // Tall enough for the Enhancement panel to show the save option without scrolling (the fixture cannot scroll).
+    // Tall enough for the settings column to show the save option without scrolling (the fixture cannot scroll).
     fixture.room(craft::egui::Vec2::new(1440.0, 1100.0));
     dispatch(&app, Command::FileOpen { paths: vec![first, second] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    let export = fixture.by_label("Export").expect("the settings column has the export choices, folded");
+    fixture.click(&export).settle();
     let save = fixture.by_label("Save each result when it is done").expect("the save option is in the panel");
     fixture.click(&save).settle();
     run(&app, EnhanceCommands::RunAll);
     let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Saved").count() == 2);
-    assert_eq!(shown.iter().filter(|t| *t == "Saved").count(), 2, "both queue tiles say they were saved: {shown:?}");
+    assert_eq!(shown.iter().filter(|t| *t == "Saved").count(), 2, "both rows of the image list say they were saved: {shown:?}");
     let files = std::fs::read_dir(dir.path()).unwrap().count();
     assert_eq!(files, 4, "two originals and two results, nothing overwritten");
 }

@@ -52,13 +52,15 @@ impl Default for ExportPrefs {
 pub struct Interface {
     /// `"dark"`, `"light"` or `"system"`.
     pub appearance: String,
-    /// The dock's layout as the dock last left it (JSON). Empty: the default layout. Not shown in Preferences.
-    pub dock_layout: String,
+    /// Whether the settings column at the end edge shows. Not shown in Preferences (Window menu).
+    pub side_panel: bool,
+    /// Whether the image list under the viewport shows. Not shown in Preferences (Window menu).
+    pub queue: bool,
 }
 
 impl Default for Interface {
     fn default() -> Self {
-        Interface { appearance: "dark".to_owned(), dock_layout: String::new() }
+        Interface { appearance: "dark".to_owned(), side_panel: true, queue: true }
     }
 }
 
@@ -78,9 +80,15 @@ impl Default for EnhancementPrefs {
 
 impl Settings for Prefs {
     const APP_ID: &'static str = "repixel";
-    const SCHEMA_VERSION: u32 = 1;
+    const SCHEMA_VERSION: u32 = 2;
 
-    fn migrate(_from: u32, _doc: &mut DocumentMut) -> Result<(), MigrateError> {
+    /// Version 1 kept the dock's layout as JSON; the window has fixed regions since, shown or hidden.
+    fn migrate(from: u32, doc: &mut DocumentMut) -> Result<(), MigrateError> {
+        if from < 2
+            && let Some(interface) = doc.get_mut("interface").and_then(|i| i.as_table_like_mut())
+        {
+            let _ = interface.remove("dockLayout");
+        }
         Ok(())
     }
 }
@@ -125,7 +133,8 @@ impl Prefs {
 pub(crate) fn document(saved: Prefs) -> Option<SettingsDocument<Prefs>> {
     let rules = vec![
         SettingRule::new("interface.appearance").label("Appearance").choices(&[("dark", "Dark"), ("light", "Light"), ("system", "Match System")]),
-        SettingRule::new("interface.dockLayout").hidden(),
+        SettingRule::new("interface.sidePanel").hidden(),
+        SettingRule::new("interface.queue").hidden(),
         SettingRule::new("enhancement.defaultScale").label("Default scale").help("The scale factor a new session starts at: 1, 2, 4, 6 or 8.").choices(&[
             ("1", "1\u{d7}"),
             ("2", "2\u{d7}"),
