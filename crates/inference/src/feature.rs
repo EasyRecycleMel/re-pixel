@@ -34,7 +34,11 @@ pub fn upscale_feature() -> Result<Feature, String> {
             name: "BSD-3-Clause (code); weights' terms not separately stated".to_owned(),
             url: Some("https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE".to_owned()),
             accept_required: false,
-            note: Some("RePixel uses these weights for development only; see docs/model-licensing.md.".to_owned()),
+            note: Some(
+                "By Xintao Wang and others (Real-ESRGAN). The weights come with no terms of their own; they were trained on DF2K and OST, \
+                 collections published for research."
+                    .to_owned(),
+            ),
         },
     };
     Ok(Feature {

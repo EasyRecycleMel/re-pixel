@@ -22,8 +22,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod faces;
+mod sharpen;
 
 pub use faces::{FaceRestorer, ModelFaces, restore_faces};
+pub use sharpen::sharpen;
 
 use craft::develop::raster::Image as Plane;
 use craft::develop::raster::resample::{Filter, resize};

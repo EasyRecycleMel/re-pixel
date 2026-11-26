@@ -1,0 +1,195 @@
+//! Downloading a tool's files from their publishers: what a download fetches and on what terms, fetching each file
+//! once any terms are accepted, checking it against its published size and SHA-256, and installing it.
+//!
+//! The files, their addresses, sizes and fingerprints are the tools' descriptions in [`crate::feature`]; the fetch
+//! is the shared client's downloader. RePixel ships no model.
+
+use crate::feature::{FACE_FILE, face_feature, upscale_feature, web_photo_feature};
+use crate::{Inference, InferenceError};
+use craft_ai_client::{ModelDownloadConfig, ModelDownloader, SetupPhase};
+use craft_ai_features::ModelFile;
+use repixel_core::UpscaleModel;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+/// What RePixel can download from its publishers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Downloadable {
+    /// One of the upscale models.
+    Upscaler(UpscaleModel),
+    /// The face restorer with its face finder.
+    Faces,
+}
+
+/// The terms one file comes with, as its publisher states them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terms {
+    /// The file's name.
+    pub file: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Where it comes from (the site, never more of the address than the person needs).
+    pub host: String,
+    /// The licence's name, as the publisher states it (or that none is stated).
+    pub licence: String,
+    /// Where to read it.
+    pub url: Option<String>,
+    /// What the person should know that the name does not say.
+    pub note: Option<String>,
+    /// Whether the person must accept these terms before the file is downloaded.
+    pub accept_required: bool,
+}
+
+/// What a download fetches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    /// Each file and its terms.
+    pub files: Vec<Terms>,
+    /// The bytes to fetch in all.
+    pub bytes: u64,
+}
+
+impl Download {
+    /// Whether any file's terms must be accepted before the download.
+    pub fn needs_acceptance(&self) -> bool {
+        self.files.iter().any(|f| f.accept_required)
+    }
+}
+
+/// What a download installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    /// The model's name for people.
+    pub model: String,
+    /// Whether its tool now uses it (false when another model was already chosen, which is left alone).
+    pub bound: bool,
+}
+
+/// The site a download address names.
+fn host(url: &str) -> String {
+    url.split_once("://").map_or(url, |(_, rest)| rest).split('/').next().unwrap_or_default().to_owned()
+}
+
+/// The files `what` downloads, from its tool's description.
+pub(crate) fn files(what: Downloadable) -> Result<Vec<ModelFile>, InferenceError> {
+    let feature = match what {
+        Downloadable::Upscaler(UpscaleModel::General) => upscale_feature(),
+        Downloadable::Upscaler(UpscaleModel::WebPhoto) => web_photo_feature(),
+        Downloadable::Faces => face_feature(),
+    }
+    .map_err(InferenceError::Setup)?;
+    feature.locals.into_iter().next().map(|l| l.models).ok_or_else(|| InferenceError::Setup(format!("the {} tool lists no files", feature.id)))
+}
+
+/// What downloading `what` fetches, and on what terms.
+pub fn download_terms(what: Downloadable) -> Result<Download, InferenceError> {
+    let files = files(what)?;
+    let bytes = files.iter().map(|f| f.size_bytes).sum();
+    let files = files
+        .into_iter()
+        .map(|f| Terms {
+            host: host(&f.source.url()),
+            file: f.filename,
+            bytes: f.size_bytes,
+            licence: f.licence.name,
+            url: f.licence.url,
+            note: f.licence.note,
+            accept_required: f.licence.accept_required,
+        })
+        .collect();
+    Ok(Download { files, bytes })
+}
+
+/// The SHA-256 of the file at `path`, lowercase hex.
+fn sha256(path: &Path) -> Result<String, InferenceError> {
+    let mut file = std::fs::File::open(path).map_err(|e| InferenceError::Install(format!("{} could not be read: {}", file_name(path), e.kind())))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| InferenceError::Install(format!("{} could not be read: {}", file_name(path), e.kind())))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buffer.get(..n).unwrap_or_default());
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Checks `path` against `file`'s size and SHA-256.
+pub(crate) fn check(path: &Path, file: &ModelFile) -> Result<(), InferenceError> {
+    let len = std::fs::metadata(path).map_err(|_| InferenceError::Install(format!("{} is missing", file.filename)))?.len();
+    if len != file.size_bytes {
+        return Err(InferenceError::Install(format!("{} is {len} bytes, not the {} its publisher released", file.filename, file.size_bytes)));
+    }
+    if sha256(path)? != file.sha256 {
+        return Err(InferenceError::Install(format!("{} is not the file its publisher released (its fingerprint differs)", file.filename)));
+    }
+    Ok(())
+}
+
+impl Inference {
+    /// Downloads `what`'s files from their publishers into the models folder, checks each against its size and
+    /// SHA-256, and installs the model (as [`Inference::install_upscaler`] or [`Inference::install_faces_from`]).
+    /// Refused unless `accepted` when a file's terms must be accepted (the face model's). Files already there and
+    /// correct are not fetched again. `progress(done, total)` is in bytes over every file.
+    pub fn download(&self, what: Downloadable, accepted: bool, cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Downloaded, InferenceError> {
+        let files = files(what)?;
+        if files.iter().any(|f| f.licence.accept_required) && !accepted {
+            return Err(InferenceError::Install("accept the model's terms before downloading it".to_owned()));
+        }
+        let total: u64 = files.iter().map(|f| f.size_bytes).sum();
+        let downloader = ModelDownloader::new(ModelDownloadConfig::default());
+        let mut before = 0u64;
+        let mut first = None;
+        for file in &files {
+            let folder = self.models.join(&file.folder);
+            std::fs::create_dir_all(&folder).map_err(|e| InferenceError::Install(format!("the models folder could not be made: {}", e.kind())))?;
+            let path = folder.join(&file.filename);
+            if check(&path, file).is_err() {
+                // A wrong file of the right size would be taken as it is; it goes first.
+                if path.is_file() {
+                    std::fs::remove_file(&path).map_err(|e| InferenceError::Install(format!("{} could not be replaced: {}", file.filename, e.kind())))?;
+                }
+                let mut report = |p: craft_ai_client::SetupProgress| {
+                    if p.phase == SetupPhase::Downloading {
+                        progress(before + p.done.min(file.size_bytes), total);
+                    }
+                };
+                downloader.fetch(file, &folder, None, cancel, &mut report).map_err(|e| InferenceError::Install(format!("{}: {e}", file.filename)))?;
+                check(&path, file)?;
+            }
+            before += file.size_bytes;
+            progress(before, total);
+            first.get_or_insert(path);
+        }
+        let first = first.ok_or_else(|| InferenceError::Setup("the download lists no files".to_owned()))?;
+        match what {
+            Downloadable::Faces => {
+                let face = first.with_file_name(FACE_FILE);
+                self.install_faces_from(&face).map(|i| Downloaded { model: i.model, bound: i.bound })
+            }
+            Downloadable::Upscaler(_) => self.install_upscaler(&first).map(|i| Downloaded { model: i.model, bound: i.bound }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_model_has_its_publishers_files_and_only_the_face_model_asks_for_terms() {
+        for what in [Downloadable::Upscaler(UpscaleModel::General), Downloadable::Upscaler(UpscaleModel::WebPhoto), Downloadable::Faces] {
+            let download = download_terms(what).unwrap();
+            assert!(!download.files.is_empty() && download.bytes > 0, "{what:?} fetches something");
+            assert!(download.files.iter().all(|f| !f.host.is_empty() && !f.host.contains('/')), "{what:?} names only the site");
+            assert_eq!(download.needs_acceptance(), what == Downloadable::Faces, "{what:?}");
+        }
+    }
+}

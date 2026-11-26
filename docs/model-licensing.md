@@ -11,16 +11,18 @@ Install Model… in the app); it is registered with the shared Craft AI client a
 person, at their request, from its publisher's own pinned address, after showing its terms and, where the terms ask
 for it, after the person accepts them. The file is checked against its size and SHA-256 and kept in the person's
 models folder; RePixel never hosts, mirrors or bundles it. The shared AI client does the same for licence-gated
-models (Meta's SAM 3). The one model offered this way is the face model ([Faces](#faces)).
+models (Meta's SAM 3). Three models are offered this way: the face model ([Faces](#faces)), after its terms are
+accepted, and the General and Web photo upscale models, in one click
+([decision 0007](decisions/0007-upscale-models-downloaded-from-their-publishers.md)).
 
-**Development-only use (decided 2026-11-24 by the repository owner):** `realesr-general-x4v3` is used to build and
-test the runner. Until the weights decision below is made, RePixel does not offer it for download, does not ship
-it, and a release must not present it as a supported model.
+**Development-only use (decided 2026-11-24, ended 2026-11-25 by the repository owner):** `realesr-general-x4v3` was
+used only to build and test the runner. Decision 0007 ends that: it is offered as a download from its publisher. It is
+still never shipped.
 
 **Web photo (added 2026-11-25):** `4xNomosWebPhoto_RealPLKSR` by Philip Hofmann is the second model, for photos
 that were shrunk and recompressed for the web. Its weights are CC-BY-4.0, which is on the Craft allowlist: the
-credit to its author is in `NOTICE`, `ATTRIBUTION.md` and the model's name wherever RePixel shows it. It is used for
-development like the first model until its training data terms are reviewed.
+credit to its author is in `NOTICE`, `ATTRIBUTION.md` and the model's name wherever RePixel shows it. It is offered as a download
+from its author's repository (decision 0007); its training data's image sources are still not reviewed.
 
 ## How each row was checked
 
@@ -35,8 +37,8 @@ development like the first model until its training data terms are reviewed.
 
 | Model | Repository | Code licence (verified) | Weights licence | Craft allowlist | Decision |
 |---|---|---|---|---|---|
-| Real-ESRGAN (`RealESRGAN_x4plus`, `RealESRGAN_x2plus`, `RealESRGAN_x4plus_anime_6B`, `realesr-general-x4v3`) | [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | BSD-3-Clause | Not stated separately; released as `.pth` assets on the repository's GitHub releases (v0.1.0 to v0.2.5.0). Trained on DF2K and OST, which are published for research. | BSD-3-Clause is allowed | `realesr-general-x4v3`: **development only**, release decision pending (SRVGGNetCompact, release v0.2.5.0, 4 885 111 bytes, SHA-256 `8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292`). The other three: candidates after it. |
-| 4xNomosWebPhoto_RealPLKSR (RealPLKSR) | [Phips/4xNomosWebPhoto_RealPLKSR](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) | No code used: RePixel's own network ([ATTRIBUTION.md](../ATTRIBUTION.md)) | **CC-BY-4.0** (model card), by Philip Hofmann. Trained by him on his Nomos-v2 dataset with degradations for downscaling, JPEG and WebP compression, realistic noise and lens blur; the dataset's image sources are not reviewed here | CC-BY-4.0 is allowed, with credit | **Development only**, release decision pending on the training data (safetensors, revision `49d5da19`, 29 590 440 bytes, SHA-256 `9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2`) |
+| Real-ESRGAN (`RealESRGAN_x4plus`, `RealESRGAN_x2plus`, `RealESRGAN_x4plus_anime_6B`, `realesr-general-x4v3`) | [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | BSD-3-Clause | Not stated separately; released as `.pth` assets on the repository's GitHub releases (v0.1.0 to v0.2.5.0). Trained on DF2K and OST, which are published for research. | BSD-3-Clause is allowed | `realesr-general-x4v3`: **offered as a download from its publisher** (decision 0007; SRVGGNetCompact, release v0.2.5.0, 4 885 111 bytes, SHA-256 `8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292`). The other three: candidates after it. |
+| 4xNomosWebPhoto_RealPLKSR (RealPLKSR) | [Phips/4xNomosWebPhoto_RealPLKSR](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) | No code used: RePixel's own network ([ATTRIBUTION.md](../ATTRIBUTION.md)) | **CC-BY-4.0** (model card), by Philip Hofmann. Trained by him on his Nomos-v2 dataset with degradations for downscaling, JPEG and WebP compression, realistic noise and lens blur; the dataset's image sources are not reviewed here | CC-BY-4.0 is allowed, with credit | **Offered as a download from its author** (decision 0007; training data sources not reviewed; safetensors, revision `49d5da19`, 29 590 440 bytes, SHA-256 `9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2`) |
 | RealPLKSR pretrained checkpoint (darktable's export) | [darktable-org/upscale-realplksr-onnx](https://huggingface.co/darktable-org/upscale-realplksr-onnx) | MIT for the model files (the darktable tooling is GPL-3.0+ and was not read) | MIT | Allowed | **Tests only**: a second, independent conversion to check RePixel's RealPLKSR network against |
 | SwinIR | [JingyunLiang/SwinIR](https://github.com/JingyunLiang/SwinIR) | Apache-2.0 | Not checked | Apache-2.0 is allowed | Phase 5 candidate |
 | HAT | [XPixelGroup/HAT](https://github.com/XPixelGroup/HAT) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |

@@ -28,8 +28,9 @@ Early development. What works today:
   beside each original or into a chosen folder, never over a file, by hand or as each result is made
   (`repixel-cli upscale` and `run` do the same without a window).
 
-The model is used for **development only** until its weights are cleared for release, and RePixel neither ships
-nor downloads it: install a file you have with Image → Install Model… or `repixel-cli models install`. It is slow
+RePixel ships no model. The General and Web photo models download from their publishers in one click (the panel's
+Download button, or `repixel-cli models download general|web-photo`), and the face model after its terms are
+accepted; Image → Install Model… and `repixel-cli models install` take a file you already have. It is slow
 on the graphics card: about 4 µs per source pixel end to end on an Apple M4, so a 1920×1280 photo becomes 7680×5120
 in about 10 seconds, plus a few seconds for the first picture of a run. See [docs/model-integration.md](docs/model-integration.md),
 [docs/model-licensing.md](docs/model-licensing.md) and [ROADMAP.md](ROADMAP.md).

@@ -24,8 +24,8 @@ pub(crate) enum Task {
     Enhance(EnhanceTask),
     /// Write `image` beside (or instead into `folder`) the source at `source`, never over an existing file.
     Export { image: Arc<DisplayImage>, spec: repixel_core::ExportSpec, source: PathBuf, folder: PathBuf },
-    /// Download the face model from its publishers and install it; `accepted` says the person accepted its terms.
-    DownloadFaces { inference: Arc<repixel_inference::Inference>, accepted: bool },
+    /// Download a model from its publishers and install it; `accepted` says the person accepted any terms it has.
+    Download { inference: Arc<repixel_inference::Inference>, what: repixel_inference::Downloadable, accepted: bool },
 }
 
 /// Decode the source at `path` and enlarge it as `request` asks.
@@ -37,6 +37,8 @@ pub(crate) struct EnhanceTask {
     pub limits: ImportLimits,
     /// The face restoration strength (0 to 1) when faces are restored.
     pub faces: Option<f32>,
+    /// How much the enlarged picture is sharpened (0 to 1), before faces are put back.
+    pub sharpen: f32,
 }
 
 /// One job for the worker.
@@ -143,7 +145,7 @@ impl Worker {
         {
             let mut pending = self.queue.lock();
             match work.task {
-                Task::Export { .. } | Task::DownloadFaces { .. } => pending.exports.push_back(work),
+                Task::Export { .. } | Task::Download { .. } => pending.exports.push_back(work),
                 Task::Enhance(_) => pending.enhances.push_back(work),
             }
         }
@@ -182,12 +184,12 @@ fn run(work: Work, runners: &Runners, report: &Sender<Update>, waker: Option<&Wa
             Some(image) => enhance(job, image, &task, runners, &work.cancel, &send),
             None => Update::Failed { job, message: "an enhancement needs an image".to_owned() },
         },
-        Task::DownloadFaces { inference, accepted } => {
+        Task::Download { inference, what, accepted } => {
             // Progress in KiB, so a large model fits the counters.
             let mut progress = |done: u64, total: u64| {
                 send(Update::Progress { job, done: u32::try_from(done / 1024).unwrap_or(u32::MAX), total: u32::try_from(total / 1024).unwrap_or(u32::MAX) })
             };
-            match inference.download_faces(accepted, &work.cancel, &mut progress) {
+            match inference.download(what, accepted, &work.cancel, &mut progress) {
                 Ok(installed) => Update::Downloaded { job, model: installed.model, bound: installed.bound },
                 Err(_) if work.cancel.load(Ordering::Acquire) => Update::Cancelled { job },
                 Err(e) => Update::Failed { job, message: e.to_string() },
@@ -227,6 +229,8 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         send(Update::Progress { job, done, total })
     };
     let result = repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress).and_then(|mut out| {
+        // Sharpened before faces go back, so a restored face is not sharpened as well.
+        repixel_enhancement::sharpen(&mut out.rgba, out.dimensions.width(), out.dimensions.height(), task.sharpen);
         let restored = match faces {
             // Faces count after the tiles, one unit each.
             Some((strength, restorer)) => {
@@ -273,6 +277,7 @@ mod tests {
                 model: UpscaleModel::General,
                 limits: ImportLimits::default(),
                 faces: None,
+                sharpen: 0.0,
             })
         };
         Work { job: JobId::new(job), image: Some(ImageId::new(1)), task, cancel: Arc::new(AtomicBool::new(false)) }

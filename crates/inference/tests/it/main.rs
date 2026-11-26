@@ -154,7 +154,7 @@ fn the_face_model_installs_from_its_published_files_and_a_wrong_file_is_refused(
     assert!(matches!(inference.face_status(), UpscaleStatus::Unavailable { .. }), "nothing was registered");
     // The download refuses before fetching anything when the terms are not accepted.
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    assert!(inference.download_faces(false, &cancel, &mut |_, _| {}).is_err());
+    assert!(inference.download(repixel_inference::Downloadable::Faces, false, &cancel, &mut |_, _| {}).is_err());
     if !repixel_upscale_burn::graphics_card_answers() {
         eprintln!("skipped: no graphics card answers here");
         return;

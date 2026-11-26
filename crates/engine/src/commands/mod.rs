@@ -48,6 +48,9 @@ pub enum Command {
     /// (`models.download`).
     #[serde(rename = "enhance.set_faces")]
     EnhanceSetFaces { faces: FaceRestore },
+    /// Sets how much the enlarged picture is sharpened, 0 to 100 percent (0: not at all).
+    #[serde(rename = "enhance.set_sharpen")]
+    EnhanceSetSharpen { amount: u8 },
     /// Reports the output size the current request gives the selected image.
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
@@ -98,7 +101,7 @@ pub enum Command {
     #[serde(rename = "models.install")]
     ModelsInstall { path: PathBuf },
     /// Downloads a model from its publisher and installs it, in the background. The face model's terms must be
-    /// accepted (`accept_terms`); `models.terms` shows them.
+    /// accepted (`accept_terms`); `models.terms` shows every model's.
     #[serde(rename = "models.download")]
     ModelsDownload {
         model: DownloadModel,
@@ -114,11 +117,43 @@ pub enum Command {
 }
 
 /// A model RePixel can download from its publisher.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadModel {
+    /// The General upscale model (Real-ESRGAN General v3).
+    General,
+    /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR).
+    WebPhoto,
     /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
     Faces,
+}
+
+impl DownloadModel {
+    /// The download for `model`.
+    pub fn upscaler(model: UpscaleModel) -> Self {
+        match model {
+            UpscaleModel::General => DownloadModel::General,
+            UpscaleModel::WebPhoto => DownloadModel::WebPhoto,
+        }
+    }
+
+    /// The model's name, as its download job is named.
+    pub fn label(self) -> &'static str {
+        match self {
+            DownloadModel::General => "Real-ESRGAN General v3",
+            DownloadModel::WebPhoto => "4xNomosWebPhoto RealPLKSR",
+            DownloadModel::Faces => "GFPGAN v1.4",
+        }
+    }
+
+    /// What the inference layer downloads for it.
+    pub(crate) fn what(self) -> repixel_inference::Downloadable {
+        match self {
+            DownloadModel::General => repixel_inference::Downloadable::Upscaler(UpscaleModel::General),
+            DownloadModel::WebPhoto => repixel_inference::Downloadable::Upscaler(UpscaleModel::WebPhoto),
+            DownloadModel::Faces => repixel_inference::Downloadable::Faces,
+        }
+    }
 }
 
 /// How and where a result is written: the export settings and the folder (beside the source when left out).
@@ -214,6 +249,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "enhance.set_sharpen",
+        summary: "Set how much the enlarged picture is sharpened, 0 to 100 percent (0: not at all)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"amount": 30}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "enhance.set_faces",
         summary: "Turn face restoration on or off and set its strength in percent (needs the face model: models.download)",
         kind: CommandKind::Change,
@@ -262,7 +304,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "models.download",
-        summary: "Download a model from its publisher and install it, in the background; the face model's terms must be accepted",
+        summary: "Download a model (general, web_photo or faces) from its publisher and install it, in the background; the face model's terms must be accepted",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "faces", "accept_terms": true}"#),
         needs_selection: false,
@@ -304,6 +346,7 @@ impl Command {
             Command::EnhanceSetDetail { .. } => "enhance.set_detail",
             Command::EnhanceSetModel { .. } => "enhance.set_model",
             Command::EnhanceSetFaces { .. } => "enhance.set_faces",
+            Command::EnhanceSetSharpen { .. } => "enhance.set_sharpen",
             Command::EnhanceOutputSize => "enhance.output_size",
             Command::EnhanceRun { .. } => "enhance.run",
             Command::EnhanceRunAll { .. } => "enhance.run_all",
@@ -433,6 +476,7 @@ mod tests {
             Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },
             Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },
             Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 60 } },
+            Command::EnhanceSetSharpen { amount: 30 },
             Command::EnhanceOutputSize,
             Command::EnhanceRun { id: None, save: None },
             Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },

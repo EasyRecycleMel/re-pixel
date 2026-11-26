@@ -20,8 +20,8 @@ A model is supported only when every item below is true and recorded here:
 
 | Preset | Model | Native scale | Status |
 |---|---|---|---|
-| Fast | `realesr-general-x4v3` (SRVGGNetCompact) | 4× | **runs, development only** (items 2–7 hold; item 1, the weights decision, is pending) |
-| Web photo | `4xNomosWebPhoto_RealPLKSR` (RealPLKSR) | 4× | **runs, development only**, graphics card only (item 3 does not hold; items 1 and 5 are partial, below) |
+| Fast | `realesr-general-x4v3` (SRVGGNetCompact) | 4× | **runs, downloadable in one click** (items 2–7 hold; item 1: decision 0007) |
+| Web photo | `4xNomosWebPhoto_RealPLKSR` (RealPLKSR) | 4× | **runs, downloadable in one click**, graphics card only (item 3 does not hold; items 1 and 5 are partial, below) |
 | Standard | `RealESRGAN_x4plus` (RRDBNet) | 4× | candidate after the first model |
 | Natural | `RealESRGAN_x2plus` (RRDBNet) | 2× | candidate after the first model |
 | Illustration | `RealESRGAN_x4plus_anime_6B` (RRDBNet, 6 blocks) | 4× | candidate after the first model |
@@ -31,7 +31,8 @@ Preset names are RePixel's own descriptive words; checkpoints differ in architec
 
 ## `realesr-general-x4v3` on the checklist
 
-1. Licence: code BSD-3-Clause; weights not separately licensed; **decision pending** (development only).
+1. Licence: code BSD-3-Clause; weights not separately licensed; offered as a download from the publisher
+   (decision 0007).
 2. Weights: the publisher's release v0.2.5.0 `.pth`, SHA-256 recorded; converted to safetensors on install without
    executing the pickle (no pickle is read at run time).
 3. Runners: `repixel-upscale-burn` (graphics card) and `repixel-upscale-candle` (processor), both on the
@@ -54,7 +55,7 @@ Preset names are RePixel's own descriptive words; checkpoints differ in architec
 ## `4xNomosWebPhoto_RealPLKSR` on the checklist
 
 1. Licence: weights CC-BY-4.0 (allowed, credit to Philip Hofmann recorded); training data terms not reviewed:
-   **decision pending** (development only).
+   offered as a download from the author (decision 0007).
 2. Weights: the author's safetensors at Hugging Face revision `49d5da19`, SHA-256 recorded; no conversion.
 3. Runner: `repixel-upscale-burn` only (`PlksrBurnRunner`, engine `burn`), on the `craft-ai-engine` contract and
    registered with the shared client. **No processor route**: it needs a graphics card, and installing it where none

@@ -30,7 +30,7 @@ use craft::ui::shell::CanvasPanel;
 use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
 use repixel_core::{ComparisonMode, FaceRestore, ImageId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
-use repixel_engine::{Availability, Command, ImageEntry, JobEntry, JobKind, Outcome};
+use repixel_engine::{Availability, Command, DownloadModel, ImageEntry, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -574,10 +574,16 @@ pub(crate) struct Drafts {
     suffix_of: Option<String>,
     face_strength: Option<f64>,
     face_strength_of: Option<u8>,
+    sharpen: Option<f64>,
+    sharpen_of: Option<u8>,
 }
 
 impl Drafts {
-    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, face_strength: u8) {
+    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, face_strength: u8, sharpen: u8) {
+        if self.sharpen_of != Some(sharpen) {
+            self.sharpen_of = Some(sharpen);
+            self.sharpen = Some(f64::from(sharpen));
+        }
         if self.face_strength_of != Some(face_strength) {
             self.face_strength_of = Some(face_strength);
             self.face_strength = Some(f64::from(face_strength));
@@ -598,6 +604,36 @@ impl Drafts {
     }
 }
 
+/// A model as the AI Model section shows it.
+struct ModelRow {
+    model: UpscaleModel,
+    ready: bool,
+    /// What its download fetches, in bytes.
+    bytes: Option<u64>,
+    /// Its latest download job.
+    job: Option<JobEntry>,
+}
+
+/// A download's progress bar and how far it has got: "Downloading GFPGAN v1.4 · 120 MB / 349 MB".
+fn download_progress(ui: &mut Ui, tr: &crate::tr::Tr, job: &JobEntry) {
+    let _ = match job.state.fraction() {
+        Some(f) => Progress::new(f).show(ui),
+        None => Progress::indeterminate().show(ui),
+    };
+    let line = match job.state {
+        // Downloads count KiB.
+        JobState::Running { done, total } if total > 0 => format!(
+            "{} {} \u{b7} {} / {}",
+            tr.t("Downloading"),
+            job.name,
+            crate::app::size_text(u64::from(done) * 1024),
+            crate::app::size_text(u64::from(total) * 1024)
+        ),
+        _ => format!("{} {}", tr.t("Downloading"), job.name),
+    };
+    let _ = Text::new(line).shade(Shade::Muted).show(ui);
+}
+
 /// What the settings column asks of the app after it is drawn.
 #[derive(Default)]
 struct PanelEdits {
@@ -613,7 +649,8 @@ struct PanelEdits {
     suffix: Option<String>,
     beside_originals: bool,
     faces: Option<FaceRestore>,
-    download_faces: bool,
+    sharpen: Option<u8>,
+    download: Option<DownloadModel>,
 }
 
 /// The settings column at the end edge: the navigator over the selected image, then a panel whose body scrolls (the
@@ -663,7 +700,21 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
         }
         Availability::Unavailable { reason } => (tr.t("No model available"), None, Some(reason.clone())),
     };
-    let installed: Vec<(UpscaleModel, bool)> = UpscaleModel::ALL.iter().map(|&m| (m, matches!(app.availability(m), Availability::Ready { .. }))).collect();
+    // Each model: whether it is installed, its download's size, and its latest download job.
+    let latest_download =
+        |model: DownloadModel| app.engine().state().jobs.iter().rev().find(|j| j.kind == JobKind::Download && j.name == model.label()).cloned();
+    let models: Vec<ModelRow> = UpscaleModel::ALL
+        .iter()
+        .map(|&m| {
+            let download = DownloadModel::upscaler(m);
+            ModelRow {
+                model: m,
+                ready: matches!(app.availability(m), Availability::Ready { .. }),
+                bytes: app.download_size(download),
+                job: latest_download(download),
+            }
+        })
+        .collect();
     let enabled = [
         EnhanceCommands::InstallModel,
         EnhanceCommands::Run,
@@ -689,8 +740,9 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     };
     let jobs: Vec<JobEntry> = selected.as_ref().map(|i| state.jobs.iter().filter(|j| j.image == Some(i.id)).cloned().collect()).unwrap_or_default();
     let faces = state.faces;
+    let sharpen = state.sharpen;
     let face_model = app.faces().clone();
-    let download = state.jobs.iter().rev().find(|j| j.kind == JobKind::Download).cloned();
+    let download = latest_download(DownloadModel::Faces);
     let active = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance && !j.state.is_final()).cloned();
     let last_enhance = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance).cloned();
     let last_export = jobs.iter().rev().find(|j| j.kind == JobKind::Export).cloned();
@@ -705,7 +757,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut edits = PanelEdits::default();
     let mut actions: Vec<EnhanceCommands> = Vec::new();
     let mut drafts = std::mem::take(&mut app.drafts);
-    drafts.sync(target, prefs.quality, &prefs.suffix, faces.strength);
+    drafts.sync(target, prefs.quality, &prefs.suffix, faces.strength, sharpen);
     let busy = active.is_some();
 
     let _ = Panel::new(tr.t("Enhancement"))
@@ -794,10 +846,28 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
 
             let _ = Section::new(tr.t("AI Model")).show(ui, |ui, _| {
                 let out = RadioGroup::new(tr.t("Model"), Bind::given(current_model)).enabled(!busy).show(ui, |ui, _| {
-                    for &(m, ready) in &installed {
-                        Radio::new(m).label(tr.t(m.label())).show(ui);
-                        let line = if ready { tr.t(model_use(m)) } else { format!("{} \u{b7} {}", tr.t(model_use(m)), tr.t("not installed")) };
+                    for row in &models {
+                        Radio::new(row.model).label(tr.t(row.model.label())).show(ui);
+                        let line =
+                            if row.ready { tr.t(model_use(row.model)) } else { format!("{} \u{b7} {}", tr.t(model_use(row.model)), tr.t("not installed")) };
                         let _ = Text::new(line).shade(Shade::Muted).show(ui);
+                        if row.ready {
+                            continue;
+                        }
+                        // Not installed: its download, one click, or how far it has got.
+                        match row.job.as_ref().filter(|j| !j.state.is_final()) {
+                            Some(job) => download_progress(ui, &tr, job),
+                            None => {
+                                let size = row.bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
+                                let label = format!("{} {}{size}", tr.t("Download"), tr.t(row.model.label()));
+                                if Button::new(label).icon(IconId::new("cloud")).show(ui).clicked() {
+                                    edits.download = Some(DownloadModel::upscaler(row.model));
+                                }
+                                if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &row.job {
+                                    let _ = Text::new(format!("{} {message}", tr.t("Download failed:"))).show(ui);
+                                }
+                            }
+                        }
                     }
                 });
                 edits.model = out.output.events.committed().copied();
@@ -850,6 +920,16 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 let _ = Text::new(hint).shade(Shade::Muted).show(ui);
             });
 
+            let _ = Section::new(tr.t("Adjustments")).show(ui, |ui, _| {
+                let mut amount = drafts.sharpen.unwrap_or(f64::from(sharpen));
+                let out = SliderField::new(tr.t("Sharpen"), Bind::bound(&mut amount), 0.0..=100.0).step(1.0).unit("%").enabled(!busy).show(ui);
+                drafts.sharpen = Some(amount);
+                if let Some(amount) = out.edit.events.committed().copied() {
+                    edits.sharpen = Some(amount.round().clamp(0.0, 100.0) as u8);
+                }
+                let _ = Text::new(tr.t("Lifts fine detail after enlarging; faces put back are not sharpened again.")).shade(Shade::Muted).show(ui);
+            });
+
             let _ = Section::new(tr.t("Faces")).show(ui, |ui, _| match (&face_model, download.as_ref().filter(|j| !j.state.is_final())) {
                 (Availability::Ready { model, .. }, _) => {
                     let mut restore = faces.restore;
@@ -867,28 +947,12 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     }
                     let _ = Text::new(model.clone()).shade(Shade::Muted).show(ui);
                 }
-                (Availability::Unavailable { .. }, Some(job)) => {
-                    let _ = match job.state.fraction() {
-                        Some(f) => Progress::new(f).show(ui),
-                        None => Progress::indeterminate().show(ui),
-                    };
-                    let line = match job.state {
-                        // Downloads count KiB.
-                        JobState::Running { done, total } if total > 0 => format!(
-                            "{} \u{b7} {} / {}",
-                            tr.t("Downloading the face model"),
-                            crate::app::size_text(u64::from(done) * 1024),
-                            crate::app::size_text(u64::from(total) * 1024)
-                        ),
-                        _ => tr.t("Downloading the face model"),
-                    };
-                    let _ = Text::new(line).shade(Shade::Muted).show(ui);
-                }
+                (Availability::Unavailable { .. }, Some(job)) => download_progress(ui, &tr, job),
                 (Availability::Unavailable { .. }, None) => {
                     // Without the model there is nothing to switch on: the download, and what it is for.
                     let _ = Text::new(tr.t("Restores blurry or small faces.")).shade(Shade::Muted).show(ui);
                     if Button::new(tr.t("Download Face Model\u{2026}")).show(ui).clicked() {
-                        edits.download_faces = true;
+                        edits.download = Some(DownloadModel::Faces);
                     }
                     if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &download {
                         let _ = Text::new(format!("{} {message}", tr.t("Download failed:"))).show(ui);
@@ -975,8 +1039,11 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     if let Some(faces) = edits.faces {
         app.dispatch(Command::EnhanceSetFaces { faces });
     }
-    if edits.download_faces {
-        app.open_face_download();
+    if let Some(amount) = edits.sharpen {
+        app.dispatch(Command::EnhanceSetSharpen { amount });
+    }
+    if let Some(model) = edits.download {
+        app.open_download(model);
     }
     match (edits.factor, target) {
         (Some(CUSTOM), Some(target)) => app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Width { width: target.width() } }),

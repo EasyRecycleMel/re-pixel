@@ -14,11 +14,13 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod download;
 mod faces;
 mod feature;
 mod tile;
 
-pub use faces::{FaceDownload, FacesInstalled, Terms, face_download};
+pub use download::{Download, Downloadable, Downloaded, Terms, download_terms};
+pub use faces::FacesInstalled;
 pub use feature::{
     FACE_DETECTOR_FILE, FACE_FILE, FACE_FOLDER, FACE_WEIGHTS_FILE, SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256,
     WEIGHTS_FILE, WEIGHTS_FOLDER, face_feature, upscale_feature, web_photo_feature,

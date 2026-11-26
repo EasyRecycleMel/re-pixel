@@ -183,6 +183,7 @@ impl Engine {
                 Ok(Outcome::Done)
             }
             Command::EnhanceSetFaces { faces } => self.set_faces(faces),
+            Command::EnhanceSetSharpen { amount } => self.set_sharpen(amount),
             Command::EnhanceOutputSize => self.output_size(),
             Command::EnhanceRun { id, save } => self.enhance(id, save),
             Command::EnhanceRunAll { save, again } => self.enhance_all(save, again),
@@ -192,8 +193,8 @@ impl Engine {
             Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
             Command::ModelsInstall { path } => self.install(&path),
-            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms } => self.download_faces(accept_terms),
-            Command::ModelsTerms { model: DownloadModel::Faces } => terms(),
+            Command::ModelsDownload { model, accept_terms } => self.download(model, accept_terms),
+            Command::ModelsTerms { model } => terms(model),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
         }
     }
@@ -333,6 +334,17 @@ impl Engine {
         Ok(Outcome::Done)
     }
 
+    fn set_sharpen(&mut self, amount: u8) -> Result<Outcome, EngineError> {
+        if amount > 100 {
+            return Err(repixel_core::CoreError::InvalidSharpen(amount).into());
+        }
+        if self.state.sharpen != amount {
+            self.state.sharpen = amount;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
     /// The face restoration strength for a new enhancement, refused when faces are to be restored and cannot be.
     fn faces_for_run(&self) -> Result<Option<f32>, EngineError> {
         let Some(strength) = self.state.faces.fraction() else { return Ok(None) };
@@ -371,20 +383,23 @@ impl Engine {
         }
     }
 
-    /// Queues the face model's download; refused until its terms are accepted.
-    fn download_faces(&mut self, accepted: bool) -> Result<Outcome, EngineError> {
+    /// Queues `model`'s download; one whose terms must be accepted (the face model's) is refused until they are. A
+    /// download of the same model already waiting or running is returned instead of a second one.
+    fn download(&mut self, model: DownloadModel, accepted: bool) -> Result<Outcome, EngineError> {
         let inference = self.services.inference.clone().ok_or(EngineError::Unavailable { command: "models.download", reason: NO_AI })?;
-        if !accepted {
+        let terms = repixel_inference::download_terms(model.what()).map_err(|e| EngineError::NotReady(e.to_string()))?;
+        if terms.needs_acceptance() && !accepted {
             return Err(EngineError::NotReady(
                 "The face model's terms must be accepted first (accept_terms). GFPGAN's weights come with no licence of their own and were trained \
                  on a collection licensed for non-commercial use only; models.terms shows the details."
                     .to_owned(),
             ));
         }
-        if let Some(job) = self.state.jobs.iter().find(|j| j.kind == JobKind::Download && !j.state.is_final()) {
+        let name = model.label().to_owned();
+        if let Some(job) = self.state.jobs.iter().find(|j| j.kind == JobKind::Download && j.name == name && !j.state.is_final()) {
             return Ok(Outcome::Started { job: job.clone() });
         }
-        self.queue(JobKind::Download, None, repixel_upscale_burn_label(), Task::DownloadFaces { inference, accepted })
+        self.queue(JobKind::Download, None, name, Task::Download { inference, what: model.what(), accepted })
     }
 
     /// Whether `model` can run now, from the shared client (or the stand-in runner a test installed).
@@ -404,7 +419,8 @@ impl Engine {
     fn install(&mut self, path: &Path) -> Result<Outcome, EngineError> {
         let inference = self.services.inference.as_ref().ok_or(EngineError::Unavailable { command: "models.install", reason: NO_AI })?;
         // The published GFPGAN checkpoint (told apart by its size) installs the face model; anything else an upscaler.
-        if std::fs::metadata(path).is_ok_and(|m| m.len() == repixel_inference::face_download().map_or(0, |d| d.files.first().map_or(0, |f| f.bytes))) {
+        let face_checkpoint = repixel_inference::download_terms(repixel_inference::Downloadable::Faces).map_or(0, |d| d.files.first().map_or(0, |f| f.bytes));
+        if std::fs::metadata(path).is_ok_and(|m| m.len() == face_checkpoint) {
             let installed = inference.install_faces_from(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
             self.events.push(Event::ModelsChanged);
             return Ok(Outcome::FacesInstalled { model: installed.model, bound: installed.bound });
@@ -443,7 +459,8 @@ impl Engine {
     fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>, faces: Option<f32>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
         let (path, request, detail, model) = (image.path.clone(), self.state.scale, self.state.detail, self.state.model);
-        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces });
+        let sharpen = f32::from(self.state.sharpen.min(100)) / 100.0;
+        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen });
         let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
@@ -586,7 +603,7 @@ impl Engine {
             Update::Downloaded { model, bound, .. } => {
                 job.output = Some(model);
                 if !bound {
-                    job.warnings = vec!["face restoration keeps the model already chosen for it".to_owned()];
+                    job.warnings = vec!["its tool keeps the model already chosen for it".to_owned()];
                 }
                 self.events.push(Event::ModelsChanged);
             }
@@ -636,14 +653,9 @@ impl Engine {
     }
 }
 
-/// The face model's name, as its download job is named.
-fn repixel_upscale_burn_label() -> String {
-    "GFPGAN v1.4".to_owned()
-}
-
-/// What downloading the face model fetches, and on what terms.
-fn terms() -> Result<Outcome, EngineError> {
-    let download = repixel_inference::face_download().map_err(|e| EngineError::NotReady(e.to_string()))?;
+/// What downloading `model` fetches, and on what terms.
+fn terms(model: DownloadModel) -> Result<Outcome, EngineError> {
+    let download = repixel_inference::download_terms(model.what()).map_err(|e| EngineError::NotReady(e.to_string()))?;
     let files = download
         .files
         .into_iter()

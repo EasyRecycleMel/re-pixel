@@ -99,14 +99,17 @@ pub struct RePixelApp {
     models: BTreeMap<UpscaleModel, Availability>,
     /// Whether faces can be restored, as `models.status` last reported.
     faces: Availability,
-    /// The face model's download window, while it is open.
-    pub(crate) face_download: Option<FaceDownloadWindow>,
-    /// The download job whose success turns face restoration on (it was started from the window).
-    faces_after: Option<repixel_core::JobId>,
+    /// The download window of a model whose terms must be accepted first (the face model's), while it is open.
+    pub(crate) download_window: Option<DownloadWindow>,
+    /// Download jobs started from the window, and the model each makes the one in use when it is done.
+    downloads_after: Vec<(repixel_core::JobId, DownloadModel)>,
+    /// What each model's download fetches, in bytes, as the engine reported it at start.
+    download_bytes: Vec<(DownloadModel, u64)>,
 }
 
-/// The face model's download window: its terms, as the engine reports them, and whether the person accepted them.
-pub(crate) struct FaceDownloadWindow {
+/// A download window: the model, its files' terms as the engine reports them, and whether the person accepted them.
+pub(crate) struct DownloadWindow {
+    model: DownloadModel,
     files: Vec<repixel_engine::FileTerms>,
     bytes: u64,
     accepted: bool,
@@ -154,9 +157,17 @@ impl RePixelApp {
             drafts: panels::Drafts::default(),
             models,
             faces,
-            face_download: None,
-            faces_after: None,
+            download_window: None,
+            downloads_after: Vec::new(),
+            download_bytes: Vec::new(),
         };
+        app.download_bytes = [DownloadModel::General, DownloadModel::WebPhoto, DownloadModel::Faces]
+            .into_iter()
+            .filter_map(|m| match app.engine.execute(Command::ModelsTerms { model: m }) {
+                Ok(Outcome::Terms { bytes, .. }) => Some((m, bytes)),
+                _ => None,
+            })
+            .collect();
         app.apply_settings(true);
         app
     }
@@ -249,20 +260,29 @@ impl RePixelApp {
         (self.models, self.faces) = model_statuses(&mut self.engine);
     }
 
-    /// Opens the face model's download window with its terms, as the engine reports them.
-    pub(crate) fn open_face_download(&mut self) {
-        match self.engine_query(Command::ModelsTerms { model: DownloadModel::Faces }) {
-            Ok(Outcome::Terms { files, bytes }) => self.face_download = Some(FaceDownloadWindow { files, bytes, accepted: false }),
-            Ok(_) => {}
+    /// What `model`'s download fetches, in bytes.
+    pub(crate) fn download_size(&self, model: DownloadModel) -> Option<u64> {
+        self.download_bytes.iter().find(|(m, _)| *m == model).map(|(_, b)| *b)
+    }
+
+    /// Downloads `model`: at once when its files come with no terms to accept (one click), otherwise after its
+    /// download window shows them and they are accepted.
+    pub(crate) fn open_download(&mut self, model: DownloadModel) {
+        match self.engine_query(Command::ModelsTerms { model }) {
+            Ok(Outcome::Terms { files, bytes }) if files.iter().any(|f| f.accept_required) => {
+                self.download_window = Some(DownloadWindow { model, files, bytes, accepted: false });
+            }
+            Ok(_) => self.start_download(model, false),
             Err(e) => self.last_error = Some(e),
         }
     }
 
-    /// Starts the face model's download, its terms accepted in the window; face restoration turns on when it is done.
-    fn download_faces(&mut self) {
-        match self.engine.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true }) {
+    /// Starts `model`'s download (`accepted`: its terms were accepted in the window). When it is done the model is the
+    /// one in use: the upscaler chosen, or face restoration on.
+    fn start_download(&mut self, model: DownloadModel, accepted: bool) {
+        match self.engine.execute(Command::ModelsDownload { model, accept_terms: accepted }) {
             Ok(Outcome::Started { job }) => {
-                self.faces_after = Some(job.id);
+                self.downloads_after.push((job.id, model));
                 self.last_error = None;
             }
             Ok(_) => self.last_error = None,
@@ -285,9 +305,19 @@ impl RePixelApp {
                     match (&entry.kind, &entry.state) {
                         (JobKind::Download, repixel_core::JobState::Finished) => {
                             self.refresh_upscale();
-                            if self.faces_after.take() == Some(entry.id) {
-                                let strength = self.engine.state().faces.strength;
-                                let _ = self.engine.execute(Command::EnhanceSetFaces { faces: repixel_core::FaceRestore { restore: true, strength } });
+                            let after = self.downloads_after.iter().position(|(job, _)| *job == entry.id).map(|at| self.downloads_after.remove(at).1);
+                            match after {
+                                Some(DownloadModel::Faces) => {
+                                    let strength = self.engine.state().faces.strength;
+                                    let _ = self.engine.execute(Command::EnhanceSetFaces { faces: repixel_core::FaceRestore { restore: true, strength } });
+                                }
+                                Some(DownloadModel::General) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::General });
+                                }
+                                Some(DownloadModel::WebPhoto) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::WebPhoto });
+                                }
+                                None => {}
                             }
                             let text = format!("{} {}", self.tr.t("Installed"), entry.output.clone().unwrap_or_default());
                             self.say(&text);
@@ -636,7 +666,7 @@ impl RePixelApp {
             .show(ui, self);
         self.show_preferences(ui);
         self.show_about(ui);
-        self.show_face_download(ui);
+        self.show_download_window(ui);
     }
 
     /// Space held shows the original in place of the comparison, while the pointer is over the image or no control
@@ -659,18 +689,20 @@ impl RePixelApp {
         self.viewport.hold_original(hold);
     }
 
-    /// The face model's download window: what it fetches and from where, each file's terms, the box that accepts
-    /// them, and Download (off until they are accepted).
-    fn show_face_download(&mut self, ui: &mut Ui) {
+    /// The download window of a model whose terms must be accepted: what it fetches and from where, each file's
+    /// terms, the box that accepts them, and Download (off until they are accepted).
+    fn show_download_window(&mut self, ui: &mut Ui) {
         use craft::ui::sections::{DialogRole, FooterButton};
         let tr = self.tr.clone();
-        let Some(window) = self.face_download.as_mut() else { return };
+        let Some(window) = self.download_window.as_mut() else { return };
+        let model = window.model;
+        let title = if model == DownloadModel::Faces { tr.t("Download Face Model") } else { format!("{} {}", tr.t("Download"), model.label()) };
         let buttons = [
             FooterButton::new(tr.t("Download"), DialogRole::Accept).enabled(window.accepted).disabled_reason(tr.t("Accept the terms first")),
             FooterButton::new(tr.t("Cancel"), DialogRole::Cancel),
         ];
         let mut open = true;
-        let out = craft::ui::dialog::Dialog::new(tr.t("Download Face Model")).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
+        let out = craft::ui::dialog::Dialog::new(title).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
             let intro = format!("{} ({}):", tr.t("RePixel downloads these files from their publishers and checks each one"), size_text(window.bytes));
             let _ = Text::new(intro).show(ui);
             for file in &window.files {
@@ -689,10 +721,10 @@ impl RePixelApp {
         });
         let download = out.picked == Some(0) && window.accepted;
         if out.closed.is_some() || !open || download {
-            self.face_download = None;
+            self.download_window = None;
         }
         if download {
-            self.download_faces();
+            self.start_download(model, true);
         }
     }
 

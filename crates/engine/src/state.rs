@@ -151,6 +151,8 @@ pub struct State {
     pub model: UpscaleModel,
     /// Whether faces are restored after enlarging, and how strongly.
     pub faces: FaceRestore,
+    /// How much the enlarged picture is sharpened, in percent (0: not at all).
+    pub sharpen: u8,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
     /// Every job of the session, oldest first.

@@ -15,7 +15,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Enhancement | Model choice through the shared AI picker | 🟡 two models (General, Web photo), each its own shared-client tool, chosen in the panel, the engine and the CLI; not the shared picker widget |
 | Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | 🟡 Web photo (downscaled, recompressed photos); face recovery (GFPGAN v1.4, downloaded by the person after accepting its terms, with a strength); no generative restoration |
 | Enhancement | Pictures that were enlarged before: work at their real detail | ✅ Auto measures it and shrinks first (or ½, ⅓, ¼, as is), then chained model passes to the size asked for |
-| Enhancement | Strength controls (denoise, sharpen, compression repair) | ⬜ |
+| Enhancement | Strength controls (denoise, sharpen, compression repair) | 🟡 Sharpen (an unsharp mask after enlarging, before faces go back) in the panel, the engine and the CLI; denoise and compression repair need model files not yet fetched |
 | Enhancement | Scale factors, custom width/height, output size readout | ✅ 1, 2, 4, 6 and 8×, or Custom width or height in pixels (in proportion); exact sizes in the engine and CLI |
 | Enhancement | Native AI scale vs. conventional resampling kept apart | ✅ the model makes 4×, then the result is resampled to the size asked for |
 | Processing | Seamless tiles | ✅ General: exact (tiled equals whole within 0/255); Web photo: runs whole up to 768 px, blended tiles beyond (no visible seam; not measured against whole) |
@@ -25,7 +25,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Processing | Batch over the whole queue | ✅ Enhance All (window, `enhance.run_all`, CLI), Stop All, each result saved as it is made when asked |
 | Export | Format, quality, destination, never overwrite the source | ✅ PNG or JPEG with quality, name suffix, beside each original or a chosen folder, sRGB profile, never overwrites; in the panel, Preferences and the CLI |
 | Export | TIFF, 16-bit, keeping metadata and the original colour profile | ⬜ |
-| Models | Download and setup from a catalogue | ⬜ install from a local file only (the first model is development only) |
+| Models | Download and setup from a catalogue | 🟡 General, Web photo (one click) and the face model (terms accepted first) download from their publishers, checked by size and SHA-256; a local file still installs; no catalogue of further models yet |
 | Automation | CLI over the same engine | ✅ commands, run, inspect, models status and install, upscale |
 | Automation | MCP with read/write roots | ⬜ |
 | Release | Installers, cross-platform builds | ⬜ |

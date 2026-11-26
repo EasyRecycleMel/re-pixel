@@ -91,6 +91,8 @@ fn an_opened_image_is_decoded_in_the_background_and_shown_with_its_zoom() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 64, 48);
     let (mut fixture, app) = window();
+    // Tall enough for the settings column to show Image Info, the last section, without scrolling.
+    fixture.room(craft::egui::Vec2::new(1440.0, 1200.0));
     fixture.settle();
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     // The status bar's readout (zoom and document size) appears only once the canvas has the decoded pixels, so it
@@ -336,6 +338,21 @@ fn the_panel_chooses_the_model_and_the_real_detail() {
     fixture.click(&half).settle();
     let detail = app.borrow().as_ref().map(|a| a.engine().state().detail);
     assert_eq!(detail, Some(repixel_core::SourceDetail::Shrink { factor: 2 }));
+}
+
+#[test]
+fn a_model_that_is_not_installed_downloads_in_one_click() {
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Download Web photo")));
+    let label = shown.iter().find(|s| s.starts_with("Download Web photo")).cloned().expect("the model that is not installed offers its download");
+    assert!(label.ends_with("MB)"), "the button says how much it fetches: {label}");
+    assert!(!shown.iter().any(|t| t.starts_with("Download General")), "an installed model offers none: {shown:?}");
+    let button = fixture.by_label(&label).expect("the download is a button");
+    fixture.click(&button).settle();
+    assert!(!texts(&fixture).iter().any(|t| t == "I accept these terms for my own use"), "no terms to accept: one click");
+    // Without the shared AI layer (this test's engine) the download is refused, and the window says why.
+    let error = app.borrow().as_ref().and_then(|a| a.last_error().map(str::to_owned));
+    assert!(error.is_some_and(|e| e.contains("not available")), "the download was asked for");
 }
 
 /// A stand-in face model that is ready and finds no faces.

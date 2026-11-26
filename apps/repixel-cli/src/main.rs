@@ -86,6 +86,9 @@ enum Cmd {
         /// How much of each restored face to use, in percent.
         #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]
         face_strength: u8,
+        /// Sharpen the enlarged picture by this much, in percent (0: not at all).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
+        sharpen: u8,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -125,6 +128,10 @@ enum ModelsCmd {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum DownloadArg {
+    /// The General upscale model (Real-ESRGAN General v3, BSD-3-Clause).
+    General,
+    /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR by Philip Hofmann, CC-BY-4.0).
+    WebPhoto,
     /// The face restorer (GFPGAN v1.4) and its face finder (YuNet).
     Faces,
 }
@@ -132,6 +139,8 @@ enum DownloadArg {
 impl From<DownloadArg> for DownloadModel {
     fn from(m: DownloadArg) -> Self {
         match m {
+            DownloadArg::General => DownloadModel::General,
+            DownloadArg::WebPhoto => DownloadModel::WebPhoto,
             DownloadArg::Faces => DownloadModel::Faces,
         }
     }
@@ -192,7 +201,7 @@ fn main() -> ExitCode {
             vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true })]
         }
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
-        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail, faces, face_strength } => {
+        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail, faces, face_strength, sharpen } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
                 (_, _, Some(height)) => ScaleRequest::Height { height },
@@ -214,6 +223,7 @@ fn main() -> ExitCode {
                 Command::EnhanceSetModel { model: model.into() },
                 Command::EnhanceSetDetail { detail },
                 Command::EnhanceSetFaces { faces: FaceRestore { restore: faces, strength: face_strength } },
+                Command::EnhanceSetSharpen { amount: sharpen },
             ];
             return upscale(&mut engine, files, setup, ExportSpec { format, suffix }, out, cli.json);
         }

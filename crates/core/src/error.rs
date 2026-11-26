@@ -27,6 +27,9 @@ pub enum CoreError {
     /// A face restoration strength above 100 percent.
     #[error("face restoration strength must be between 0 and 100 percent (got {0})")]
     InvalidFaceStrength(u8),
+    /// A sharpening amount above 100 percent.
+    #[error("sharpening must be between 0 and 100 percent (got {0})")]
+    InvalidSharpen(u8),
     /// A JPEG quality outside 1 to 100.
     #[error("JPEG quality must be between 1 and 100 (got {0})")]
     InvalidJpegQuality(u8),

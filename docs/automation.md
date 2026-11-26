@@ -16,9 +16,12 @@ repixel-cli upscale photo.jpg                          # 4×, written as photo-r
 repixel-cli upscale --width 6000 --format jpeg --quality 90 --out ./big *.png
 repixel-cli upscale --model web-photo --detail auto photo.jpg   # the web-photo model, at the picture's real detail
 repixel-cli models install 4xNomosWebPhoto_RealPLKSR.safetensors  # install the web-photo model (needs a graphics card)
+repixel-cli models download general                   # download the General model from its publisher and install it
+repixel-cli models download web-photo                 # the same for the web-photo model (needs a graphics card)
 repixel-cli models terms faces                        # what the face model downloads, from where, on what terms
 repixel-cli models download faces --accept-terms      # download and install it (refused without --accept-terms)
 repixel-cli upscale --faces --face-strength 80 photo.jpg   # enlarge, then restore faces at 80%
+repixel-cli upscale --sharpen 40 photo.jpg                 # enlarge, then sharpen by 40%
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
 repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
   '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'
@@ -44,6 +47,8 @@ Engine commands for enhancement settings:
 - `enhance.set_detail` (`{"detail":{"mode":"auto"}}`, `{"mode":"full"}`, or `{"mode":"shrink","factor":2}` with a
   factor of 2 to 4): whether the picture is shrunk to its real detail before the model runs. Auto measures it;
   results report `detail` (the shrink used, 1 for none) and `passes` (model passes run);
+- `enhance.set_sharpen` (`{"amount":30}`, 0 to 100 percent): how much the enlarged picture is sharpened (an unsharp
+  mask), before any faces are put back. 0 by default;
 - `enhance.set_faces` (`{"faces":{"restore":true,"strength":80}}`, strength 0 to 100 percent): whether faces are
   restored after enlarging. Off by default. With it on, `enhance.run` and `enhance.run_all` are refused (with the
   reason) until the face model can run; results report `faces` (how many were restored);
@@ -62,11 +67,13 @@ Engine commands for enhancement:
   `GFPGANv1.4.pth` with `face_detection_yunet_2023mar.onnx` beside it the face model; the result says which), and
   `models.status`, which reports each model (`upscale`, `web_photo`, `faces`) and where it runs
   (`"devices": "Metal GPU"`);
-- `models.terms` (`{"model":"faces"}`): each file the download fetches, its size, site and terms, and whether the
+- `models.terms` (`{"model":"faces"}`, or `general`, `web_photo`): each file the download fetches, its size, site and terms, and whether the
   terms must be accepted (`{"result":"terms","files":[…],"bytes":…}`);
-- `models.download` (`{"model":"faces","accept_terms":true}`): downloads the face model from its publishers as a
-  background job (`"kind":"download"`, progress in KiB, no image), checks each file's SHA-256, converts and
-  installs it. Refused without `accept_terms`. The job's `output` is the model's name when it is installed.
+- `models.download` (`{"model":"general"}`, `{"model":"web_photo"}`, `{"model":"faces","accept_terms":true}`):
+  downloads a model from its publishers as a background job (`"kind":"download"`, named after the model, progress in
+  KiB, no image), checks each file's size and SHA-256, converts and installs it. The face model's download is refused
+  without `accept_terms`; the upscale models have no terms to accept. A download of a model already under way is
+  returned instead of a second one. The job's `output` is the model's name when it is installed.
 
 Their events are `job_changed`, `result_ready`, `result_released` and `models_changed`.
 
