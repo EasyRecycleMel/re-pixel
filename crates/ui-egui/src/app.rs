@@ -16,9 +16,12 @@ use craft::egui::{Context, Ui, ViewportCommand};
 use craft::host::{AppInfo, Files, Host, Jobs, PickId, PickRequest, Picked, ThreadJobs, Wake};
 use craft::menu::{CommandRef, ItemState};
 use craft::settings::{Location, SettingsStore};
+use craft::theme::TypeRole;
 use craft::ui::bars::StatusItem;
 use craft::ui::canvas::ViewCommands;
-use craft::ui::contract::{Bind, CommandSet as _, Tracked};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, CommandSet as _, Props as _, Show as _, ShowContainer as _, Tracked};
+use craft::ui::display::{Shade, Text};
 use craft::ui::docking::PanelSpecs as _;
 use craft::ui::patterns::form_dialogs::{AboutDialog, AboutInfo, Credits};
 use craft::ui::patterns::preferences::{PreferencesState, PreferencesWindow, SettingsDocument};
@@ -32,7 +35,7 @@ use craft::ui::shell::{AppShell, Slot, SlotSize};
 use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use repixel_core::{ComparisonMode, ScaleRequest, UpscaleModel};
-use repixel_engine::{Availability, Command, Engine, EngineError, Event, JobKind, Outcome, Services};
+use repixel_engine::{Availability, Command, DownloadModel, Engine, EngineError, Event, JobKind, Outcome, Services};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -98,23 +101,37 @@ pub struct RePixelApp {
     pub(crate) drafts: panels::Drafts,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
     models: BTreeMap<UpscaleModel, Availability>,
+    /// Whether faces can be restored, as `models.status` last reported.
+    faces: Availability,
+    /// The face model's download window, while it is open.
+    pub(crate) face_download: Option<FaceDownloadWindow>,
+    /// The download job whose success turns face restoration on (it was started from the window).
+    faces_after: Option<repixel_core::JobId>,
 }
 
-/// Whether each model can run, as the engine reports it.
-fn model_statuses(engine: &mut Engine) -> BTreeMap<UpscaleModel, Availability> {
-    let (general, web) = match engine.execute(Command::ModelsStatus) {
-        Ok(Outcome::ModelsStatus { upscale, web_photo }) => (upscale, web_photo),
-        Ok(_) => (Availability::Unavailable { reason: String::new() }, Availability::Unavailable { reason: String::new() }),
-        Err(e) => (Availability::Unavailable { reason: e.to_string() }, Availability::Unavailable { reason: e.to_string() }),
+/// The face model's download window: its terms, as the engine reports them, and whether the person accepted them.
+pub(crate) struct FaceDownloadWindow {
+    files: Vec<repixel_engine::FileTerms>,
+    bytes: u64,
+    accepted: bool,
+}
+
+/// Whether each model can run, and whether faces can be restored, as the engine reports it.
+fn model_statuses(engine: &mut Engine) -> (BTreeMap<UpscaleModel, Availability>, Availability) {
+    let none = |reason: String| Availability::Unavailable { reason };
+    let (general, web, faces) = match engine.execute(Command::ModelsStatus) {
+        Ok(Outcome::ModelsStatus { upscale, web_photo, faces }) => (upscale, web_photo, faces),
+        Ok(_) => (none(String::new()), none(String::new()), none(String::new())),
+        Err(e) => (none(e.to_string()), none(e.to_string()), none(e.to_string())),
     };
-    BTreeMap::from([(UpscaleModel::General, general), (UpscaleModel::WebPhoto, web)])
+    (BTreeMap::from([(UpscaleModel::General, general), (UpscaleModel::WebPhoto, web)]), faces)
 }
 
 impl RePixelApp {
     /// An app over `engine` with settings in memory and no host services: no dialogs, menus or background
     /// decoding (tests).
     pub fn new(mut engine: Engine, tr: Tr) -> Self {
-        let models = model_statuses(&mut engine);
+        let (models, faces) = model_statuses(&mut engine);
         let (settings, _) = SettingsStore::open(Location::Memory);
         let workspace = dock::workspace();
         let mut app = RePixelApp {
@@ -140,6 +157,9 @@ impl RePixelApp {
             notice: None,
             drafts: panels::Drafts::default(),
             models,
+            faces,
+            face_download: None,
+            faces_after: None,
         };
         app.apply_settings(true);
         app
@@ -221,6 +241,11 @@ impl RePixelApp {
         self.models.get(&model).unwrap_or(&NONE)
     }
 
+    /// Whether faces can be restored, as the engine last reported.
+    pub fn faces(&self) -> &Availability {
+        &self.faces
+    }
+
     /// The last thing that finished in the background, when there is no error to show.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
@@ -228,7 +253,29 @@ impl RePixelApp {
 
     /// Asks the engine again whether upscaling can run.
     fn refresh_upscale(&mut self) {
-        self.models = model_statuses(&mut self.engine);
+        (self.models, self.faces) = model_statuses(&mut self.engine);
+    }
+
+    /// Opens the face model's download window with its terms, as the engine reports them.
+    pub(crate) fn open_face_download(&mut self) {
+        match self.engine_query(Command::ModelsTerms { model: DownloadModel::Faces }) {
+            Ok(Outcome::Terms { files, bytes }) => self.face_download = Some(FaceDownloadWindow { files, bytes, accepted: false }),
+            Ok(_) => {}
+            Err(e) => self.last_error = Some(e),
+        }
+    }
+
+    /// Starts the face model's download, its terms accepted in the window; face restoration turns on when it is done.
+    fn download_faces(&mut self) {
+        match self.engine.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true }) {
+            Ok(Outcome::Started { job }) => {
+                self.faces_after = Some(job.id);
+                self.last_error = None;
+            }
+            Ok(_) => self.last_error = None,
+            Err(e) => self.last_error = Some(e.to_string()),
+        }
+        self.take_events();
     }
 
     /// Takes in the engine's news (background progress and results, installs) and answers it: a fresh model
@@ -243,6 +290,16 @@ impl RePixelApp {
                 Event::JobChanged { job } => {
                     let Some(entry) = self.engine.state().job(job).cloned() else { continue };
                     match (&entry.kind, &entry.state) {
+                        (JobKind::Download, repixel_core::JobState::Finished) => {
+                            self.refresh_upscale();
+                            if self.faces_after.take() == Some(entry.id) {
+                                let strength = self.engine.state().faces.strength;
+                                let _ = self.engine.execute(Command::EnhanceSetFaces { faces: repixel_core::FaceRestore { restore: true, strength } });
+                            }
+                            let text = format!("{} {}", self.tr.t("Installed"), entry.output.clone().unwrap_or_default());
+                            self.say(&text);
+                            self.notice = Some(text);
+                        }
                         (JobKind::Export, repixel_core::JobState::Finished) => {
                             let text = format!("{} {}", self.tr.t("Saved as"), entry.output.clone().unwrap_or_default());
                             self.say(&text);
@@ -592,6 +649,44 @@ impl RePixelApp {
         self.remember_layout();
         self.show_preferences(ui);
         self.show_about(ui);
+        self.show_face_download(ui);
+    }
+
+    /// The face model's download window: what it fetches and from where, each file's terms, the box that accepts
+    /// them, and Download (off until they are accepted).
+    fn show_face_download(&mut self, ui: &mut Ui) {
+        use craft::ui::sections::{DialogRole, FooterButton};
+        let tr = self.tr.clone();
+        let Some(window) = self.face_download.as_mut() else { return };
+        let buttons = [
+            FooterButton::new(tr.t("Download"), DialogRole::Accept).enabled(window.accepted).disabled_reason(tr.t("Accept the terms first")),
+            FooterButton::new(tr.t("Cancel"), DialogRole::Cancel),
+        ];
+        let mut open = true;
+        let out = craft::ui::dialog::Dialog::new(tr.t("Download Face Model")).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
+            let intro = format!("{} ({}):", tr.t("RePixel downloads these files from their publishers and checks each one"), size_text(window.bytes));
+            let _ = Text::new(intro).show(ui);
+            for file in &window.files {
+                ui.add_space(ui.spacing().item_spacing.y);
+                let _ = Text::new(format!("{} \u{b7} {} \u{b7} {}", file.file, size_text(file.bytes), file.host)).role(TypeRole::BodyStrong).show(ui);
+                let _ = Text::new(file.licence.clone()).show(ui);
+                if let Some(note) = &file.note {
+                    let _ = Text::new(note.clone()).shade(Shade::Muted).show(ui);
+                }
+                if let Some(url) = &file.url {
+                    let _ = Text::new(url.clone()).shade(Shade::Muted).show(ui);
+                }
+            }
+            ui.add_space(ui.spacing().item_spacing.y);
+            let _ = Checkbox::new(Bind::bound(&mut window.accepted)).label(tr.t("I accept these terms for my own use")).show(ui);
+        });
+        let download = out.picked == Some(0) && window.accepted;
+        if out.closed.is_some() || !open || download {
+            self.face_download = None;
+        }
+        if download {
+            self.download_faces();
+        }
     }
 
     fn show_preferences(&mut self, ui: &mut Ui) {
@@ -621,6 +716,11 @@ impl RePixelApp {
             self.about_open = false;
         }
     }
+}
+
+/// A size in decimal units: "349 MB", "233 KB".
+pub(crate) fn size_text(bytes: u64) -> String {
+    if bytes >= 1_000_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.0} KB", bytes as f64 / 1e3) }
 }
 
 /// The parent window the dialogs are given: none. `ShellApp::ui` gets no native window, so Open shows as a

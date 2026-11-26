@@ -1,9 +1,10 @@
-//! Background work: enhancement and export run on one worker thread, one at a time (one model run at a time keeps
-//! the GPU's memory to one job's), exports before enhancements and otherwise in the order they were asked for. The engine sends work in and reads updates out with
+//! Background work: enhancement, export and model downloads run on one worker thread, one at a time (one model run at
+//! a time keeps the GPU's memory to one job's), exports and downloads before enhancements and otherwise in the order
+//! they were asked for. The engine sends work in and reads updates out with
 //! [`crate::Engine::poll`]; nothing here touches the engine's state.
 
 use repixel_core::{ImageId, JobId, ScaleRequest, UpscaleModel};
-use repixel_enhancement::{Picture, TileRunner};
+use repixel_enhancement::{FaceRestorer, Picture, TileRunner};
 use repixel_image_io::{DisplayImage, ImportLimits};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -23,6 +24,8 @@ pub(crate) enum Task {
     Enhance(EnhanceTask),
     /// Write `image` beside (or instead into `folder`) the source at `source`, never over an existing file.
     Export { image: Arc<DisplayImage>, spec: repixel_core::ExportSpec, source: PathBuf, folder: PathBuf },
+    /// Download the face model from its publishers and install it; `accepted` says the person accepted its terms.
+    DownloadFaces { inference: Arc<repixel_inference::Inference>, accepted: bool },
 }
 
 /// Decode the source at `path` and enlarge it as `request` asks.
@@ -32,12 +35,14 @@ pub(crate) struct EnhanceTask {
     pub detail: repixel_core::SourceDetail,
     pub model: UpscaleModel,
     pub limits: ImportLimits,
+    /// The face restoration strength (0 to 1) when faces are restored.
+    pub faces: Option<f32>,
 }
 
 /// One job for the worker.
 pub(crate) struct Work {
     pub job: JobId,
-    pub image: ImageId,
+    pub image: Option<ImageId>,
     pub task: Task,
     pub cancel: Arc<AtomicBool>,
 }
@@ -47,7 +52,9 @@ pub(crate) enum Update {
     /// Started or advanced: `done` of `total` units.
     Progress { job: JobId, done: u32, total: u32 },
     /// An enhancement finished.
-    Enhanced { job: JobId, image: ImageId, result: Arc<DisplayImage>, model: String, seconds: f32, detail: u32, passes: u32 },
+    Enhanced { job: JobId, image: ImageId, result: Arc<DisplayImage>, model: String, seconds: f32, detail: u32, passes: u32, faces: u32 },
+    /// A model was downloaded and installed: its name, and whether its tool now uses it.
+    Downloaded { job: JobId, model: String, bound: bool },
     /// An export finished; the file's name (never its folder), size and what the format could not keep.
     Exported { job: JobId, name: String, bytes: u64, warnings: Vec<String> },
     /// It failed, in words a person can read.
@@ -56,8 +63,8 @@ pub(crate) enum Update {
     Cancelled { job: JobId },
 }
 
-/// The work waiting for the worker. Exports go before enhancements, so a result saved as it is made leaves memory
-/// before the next image is enlarged, and a batch never piles up unsaved results behind its own queue.
+/// The work waiting for the worker. Exports (and downloads) go before enhancements, so a result saved as it is made
+/// leaves memory before the next image is enlarged, and a batch never piles up unsaved results behind its own queue.
 #[derive(Default)]
 struct Pending {
     exports: VecDeque<Work>,
@@ -98,12 +105,19 @@ pub(crate) struct Worker {
     started: bool,
     updates: Receiver<Update>,
     report: Sender<Update>,
-    runners: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
+    runners: Runners,
     waker: Option<Waker>,
 }
 
+/// What runs models for the worker.
+#[derive(Clone)]
+pub(crate) struct Runners {
+    pub upscalers: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
+    pub faces: Option<Arc<dyn FaceRestorer>>,
+}
+
 impl Worker {
-    pub(crate) fn new(runners: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>) -> Self {
+    pub(crate) fn new(runners: Runners) -> Self {
         let (report, updates) = mpsc::channel();
         Worker { queue: Arc::new(Queue::default()), started: false, updates, report, runners, waker: None }
     }
@@ -129,7 +143,7 @@ impl Worker {
         {
             let mut pending = self.queue.lock();
             match work.task {
-                Task::Export { .. } => pending.exports.push_back(work),
+                Task::Export { .. } | Task::DownloadFaces { .. } => pending.exports.push_back(work),
                 Task::Enhance(_) => pending.enhances.push_back(work),
             }
         }
@@ -150,7 +164,7 @@ impl Drop for Worker {
     }
 }
 
-fn run(work: Work, runners: &BTreeMap<UpscaleModel, Arc<dyn TileRunner>>, report: &Sender<Update>, waker: Option<&Waker>) {
+fn run(work: Work, runners: &Runners, report: &Sender<Update>, waker: Option<&Waker>) {
     let send = |update: Update| {
         let _ = report.send(update);
         if let Some(wake) = waker {
@@ -164,7 +178,21 @@ fn run(work: Work, runners: &BTreeMap<UpscaleModel, Arc<dyn TileRunner>>, report
     }
     send(Update::Progress { job, done: 0, total: 0 });
     let update = match work.task {
-        Task::Enhance(task) => enhance(job, work.image, &task, runners.get(&task.model).map(|r| r.as_ref()), &work.cancel, &send),
+        Task::Enhance(task) => match work.image {
+            Some(image) => enhance(job, image, &task, runners, &work.cancel, &send),
+            None => Update::Failed { job, message: "an enhancement needs an image".to_owned() },
+        },
+        Task::DownloadFaces { inference, accepted } => {
+            // Progress in KiB, so a large model fits the counters.
+            let mut progress = |done: u64, total: u64| {
+                send(Update::Progress { job, done: u32::try_from(done / 1024).unwrap_or(u32::MAX), total: u32::try_from(total / 1024).unwrap_or(u32::MAX) })
+            };
+            match inference.download_faces(accepted, &work.cancel, &mut progress) {
+                Ok(installed) => Update::Downloaded { job, model: installed.model, bound: installed.bound },
+                Err(_) if work.cancel.load(Ordering::Acquire) => Update::Cancelled { job },
+                Err(e) => Update::Failed { job, message: e.to_string() },
+            }
+        }
         Task::Export { image, spec, source, folder } => match repixel_image_io::write_export(&image, &spec, &source, &folder) {
             Ok(file) => Update::Exported {
                 job,
@@ -178,17 +206,39 @@ fn run(work: Work, runners: &BTreeMap<UpscaleModel, Arc<dyn TileRunner>>, report
     send(update);
 }
 
-fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runner: Option<&dyn TileRunner>, cancel: &AtomicBool, send: &dyn Fn(Update)) -> Update {
-    let Some(runner) = runner else { return Update::Failed { job, message: "this build has no upscaler installed".to_owned() } };
+fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, cancel: &AtomicBool, send: &dyn Fn(Update)) -> Update {
+    let Some(runner) = runners.upscalers.get(&task.model).map(|r| r.as_ref()) else {
+        return Update::Failed { job, message: "this build has no upscaler installed".to_owned() };
+    };
+    let faces = match (task.faces, runners.faces.as_deref()) {
+        (Some(strength), Some(restorer)) => Some((strength, restorer)),
+        (Some(_), None) => return Update::Failed { job, message: "this build cannot restore faces".to_owned() },
+        (None, _) => None,
+    };
     let started = Instant::now();
     let source = match repixel_image_io::load_display(&task.path, &task.limits) {
         Ok(s) => s,
         Err(e) => return Update::Failed { job, message: e.to_string() },
     };
     let picture = Picture { dimensions: source.dimensions, rgba: &source.rgba };
-    let mut progress = |done: u32, total: u32| send(Update::Progress { job, done, total });
-    match repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress) {
-        Ok(out) => match DisplayImage::from_rgba(out.dimensions, out.rgba) {
+    let mut tiles = 0;
+    let mut progress = |done: u32, total: u32| {
+        tiles = total;
+        send(Update::Progress { job, done, total })
+    };
+    let result = repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress).and_then(|mut out| {
+        let restored = match faces {
+            // Faces count after the tiles, one unit each.
+            Some((strength, restorer)) => {
+                let mut progress = |done: u32, total: u32| send(Update::Progress { job, done: tiles + done, total: tiles + total });
+                repixel_enhancement::restore_faces(restorer, Some(runner), picture, &mut out, strength, cancel, &mut progress)?
+            }
+            None => 0,
+        };
+        Ok((out, restored))
+    });
+    match result {
+        Ok((out, faces)) => match DisplayImage::from_rgba(out.dimensions, out.rgba) {
             Some(result) => Update::Enhanced {
                 job,
                 image,
@@ -197,6 +247,7 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runner: Option<&dyn T
                 seconds: started.elapsed().as_secs_f32(),
                 detail: out.detail,
                 passes: out.passes,
+                faces,
             },
             None => Update::Failed { job, message: "the result's pixels do not match its size".to_owned() },
         },
@@ -221,9 +272,10 @@ mod tests {
                 detail: repixel_core::SourceDetail::Full,
                 model: UpscaleModel::General,
                 limits: ImportLimits::default(),
+                faces: None,
             })
         };
-        Work { job: JobId::new(job), image: ImageId::new(1), task, cancel: Arc::new(AtomicBool::new(false)) }
+        Work { job: JobId::new(job), image: Some(ImageId::new(1)), task, cancel: Arc::new(AtomicBool::new(false)) }
     }
 
     #[test]

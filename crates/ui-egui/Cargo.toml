@@ -29,6 +29,8 @@ repixel-core = { workspace = true }
 repixel-engine = { workspace = true }
 # A stand-in model for the window tests of enhancing and exporting.
 repixel-enhancement = { workspace = true }
+# The face record a stand-in face model returns.
+repixel-faces = { workspace = true }
 repixel-image-io = { workspace = true }
 # Compatibility smoke test: the shared AI widgets build and draw under the framework's egui revision.
 craft-ai-egui = { workspace = true }

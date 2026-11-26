@@ -10,3 +10,4 @@ record says so at the top and links its replacement.
 | [0003](0003-ai-through-craft-ai-integrations.md) | All AI through craft-ai-integrations, its own `craft-ai-core` only | accepted |
 | [0004](0004-command-registry-in-the-engine.md) | Typed command registry in the engine; register only what works | accepted |
 | [0005](0005-viewport-and-import-on-shared-components.md) | Import, viewport, jobs, dialogs and queue on shared Craft components | accepted |
+| [0006](0006-face-model-downloaded-from-its-publisher.md) | The face model is downloaded from its publisher after its terms are accepted | accepted |

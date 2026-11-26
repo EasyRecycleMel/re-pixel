@@ -5,6 +5,10 @@
 //! - [`SrvggBurnRunner`] implements `craft_ai_engine::ModelRunner` (engine `burn`, model `realesr-general-x4v3`,
 //!   capability `image.upscale`, one `Source` image in as a PNG, one PNG out), like the Candle runner, and reads the
 //!   same safetensors file. A request is one tile.
+//! - [`PlksrBurnRunner`] runs RealPLKSR models (the web-photo model) the same way.
+//! - [`GfpganBurnRunner`] restores faces (engine `burn`, model `gfpgan-v1.4`, capability `image.restore-face`): one
+//!   aligned 512 × 512 face in as a PNG, the restored face out. Finding, aligning and pasting faces back is the
+//!   caller's.
 //! - Every call into Burn is guarded: the GPU layer panics on conditions no caller can foresee (a card that goes
 //!   away), and a guarded call turns that into an error a person can read.
 //!
@@ -14,12 +18,14 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod gfpgan;
 mod net;
 mod plksr;
 mod runner;
 
+pub use gfpgan::FACE_SIDE;
 pub use net::NetError;
-pub use runner::{Kind, LoadedBurn, MAX_INPUT_PIXELS, PlksrBurnRunner, SrvggBurnRunner, graphics_card_answers};
+pub use runner::{GfpganBurnRunner, Kind, LoadedBurn, MAX_INPUT_PIXELS, PlksrBurnRunner, SrvggBurnRunner, graphics_card_answers};
 
 use std::sync::Arc;
 
@@ -39,6 +45,13 @@ pub const WEB_PHOTO_MAX_PIXELS: u64 = 768 * 768;
 /// The overlap its blended tiles fade across, in source pixels.
 pub const WEB_PHOTO_OVERLAP: u32 = 32;
 
+/// The face restorer's id: TencentARC's GFPGAN v1.4.
+pub const FACE_MODEL_ID: &str = "gfpgan-v1.4";
+/// The face restorer's name for people.
+pub const FACE_LABEL: &str = "GFPGAN v1.4 (TencentARC)";
+/// The capability the face restorer answers: one aligned 512 × 512 face in, restored out.
+pub const FACE_CAPABILITY: &str = "image.restore-face";
+
 /// The runners this crate offers, for an `EngineRegistry`.
 pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {
     let mut runners: Vec<Arc<dyn craft_ai_engine::ModelRunner>> = Vec::new();
@@ -46,6 +59,9 @@ pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {
         runners.push(Arc::new(r));
     }
     if let Ok(r) = PlksrBurnRunner::new() {
+        runners.push(Arc::new(r));
+    }
+    if let Ok(r) = GfpganBurnRunner::new() {
         runners.push(Arc::new(r));
     }
     runners

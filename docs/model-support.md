@@ -25,6 +25,7 @@ A model is supported only when every item below is true and recorded here:
 | Standard | `RealESRGAN_x4plus` (RRDBNet) | 4× | candidate after the first model |
 | Natural | `RealESRGAN_x2plus` (RRDBNet) | 2× | candidate after the first model |
 | Illustration | `RealESRGAN_x4plus_anime_6B` (RRDBNet, 6 blocks) | 4× | candidate after the first model |
+| Faces | `GFPGANv1.4` (GFPGAN, a StyleGAN2 prior) | 1× (512 × 512 faces) | **runs, downloaded by the person** after accepting its terms; graphics card only. Items 2, 4, 5 and 7 hold (below); item 1 cannot hold (no licence for the weights); items 3 and 6 are partial |
 
 Preset names are RePixel's own descriptive words; checkpoints differ in architecture and are added one at a time.
 
@@ -82,4 +83,40 @@ model given it as it is sees only blur and returns it unchanged. The pipeline me
 On a 624 × 624 portrait whose face was soft (2026-11-25), Auto found ¼, and the General model then sharpened hair,
 brows and eyes where the picture as it is came back unchanged. The web-photo model gave the most detailed hair but
 invented wrinkles and smears on a face of about 60 px of real detail. Faces that small need a face-restoration
-model, which RePixel does not have yet.
+model: see [Faces](#faces).
+
+## Faces
+
+"Restore faces" (the Enhancement panel, `enhance.set_faces`, `repixel-cli upscale --faces`) runs after the picture is
+enlarged:
+
+1. YuNet finds the faces of the source picture and five landmarks on each (eyes, nose tip, mouth corners), on the
+   processor, through LightCraft's checked interpreter. Faces whose eyes are under 5 px apart are left alone.
+2. Each face is cut out of the source as a 512 × 512 square, turned and scaled the way FFHQ was cut (the crop rule of
+   the Progressive GAN paper: centred a tenth of the way from the eyes to the mouth, as wide as the larger of four eye
+   distances and 3.6 eye-to-mouth distances).
+3. GFPGAN v1.4 restores it on the graphics card (Burn), colours -1..1, with the fixed noise stored with the weights.
+4. When the enlarged picture shows the face more than 1.25 times wider than 512 px, the restored face is enlarged by
+   the chosen upscaler first (one pass), so it is not softened when it is put back.
+5. It is put back over the same square in the enlarged picture, fading out between 75% and 95% of the way to the
+   square's edge, mixed with the enlargement by the strength (80% by default).
+
+The checklist for `GFPGANv1.4`:
+
+1. Licences: the code is Apache-2.0 (not used: RePixel's network is its own); the weights carry no licence and come
+   from a non-commercial collection, so this item cannot hold. RePixel only downloads them for a person who accepts
+   that ([model-licensing.md](model-licensing.md#faces), [decision 0006](decisions/0006-face-model-downloaded-from-its-publisher.md)).
+2. Source: TencentARC's GitHub release v1.3.4, pinned by size and SHA-256; converted on the person's computer from
+   PyTorch's older checkpoint layout to safetensors without executing its pickle.
+3. Runner: Burn on the graphics card only (no processor route yet).
+4. Contract: one RGB 512 × 512 face, sRGB values scaled to -1..1, out the same; the face finder is YuNet 2023mar.
+5. Validation (2026-11-25): against an ONNX export of the same weights run by rten, on a 512 × 512 picture, the
+   largest difference is 0.001 of an 8-bit level, once the export's two departures from the weights (one random
+   noise draw, and the eighth style convolution's bias reused for the seventh) are given to RePixel's network too.
+6. Speed (Apple M4, Metal): see [hardware-support.md](hardware-support.md#faces). The first face of a session takes
+   about 30–40 s while the graphics card's kernels are prepared; each face after that about 0.7 s.
+7. Cancellation: faces stop between faces and while one runs, like tiles; a failed face fails the job with its reason.
+
+On the 624 × 624 portrait above, the restored face has sharp eyes, lashes, skin texture and lips where the General
+model alone left them smeared. GFPGAN rebuilds a face from what it learned: features can change a little, which the
+strength softens.

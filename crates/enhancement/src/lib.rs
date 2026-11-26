@@ -8,6 +8,9 @@
 //!    when that differs (Lanczos, from craft-develop), and alpha, which the model does not see, is enlarged from
 //!    the source and put back.
 //!
+//! Faces can then be restored ([`restore_faces`]): found in the source, restored one by one by a face model, and put
+//! back into the enlargement.
+//!
 //! A picture that was enlarged before holds its detail at a coarser scale than its pixels, which a model cannot use
 //! ([`SourceDetail`]). The pipeline can shrink it to its real detail size first ([`detail_scale`] measures it) and
 //! then run the model in chained passes up to the size asked for. A model whose output depends on the whole tile
@@ -17,6 +20,10 @@
 #![forbid(unsafe_code)]
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+mod faces;
+
+pub use faces::{FaceRestorer, ModelFaces, restore_faces};
 
 use craft::develop::raster::Image as Plane;
 use craft::develop::raster::resample::{Filter, resize};

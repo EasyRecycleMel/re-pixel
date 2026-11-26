@@ -77,3 +77,19 @@ build:
 The network does about six times the arithmetic of the General model per pixel (28 blocks of 64 features with a
 17×17 kernel, against 32 small layers), and runs about eight times slower. The first picture of each size spends
 most of its time choosing kernels (autotune, about 17 s here), as the General model does, but longer.
+
+## Faces (2026-11-25, Apple M4, `GFPGANv1.4`, float32)
+
+The graphics card through Burn only; there is no processor route. Release build:
+
+| Step | Time |
+|---|---|
+| Installing the face model (checking 349 MB against its SHA-256, converting, loading once) | about 5 s |
+| Loading it at the first face of a session | about 3 s |
+| The first face of a session | about 30–40 s, almost all of it preparing the card's kernels (about 10 s less with Burn's autotune level `minimal`, which is not used: it would change the upscalers' kernels too) |
+| Each further face | about 0.7 s |
+| 624×624 portrait, 4×, Auto real detail, one face restored (enlarged again by the General model before it is put back) | 41 s for the first picture of a session, 3.4 s for each after it |
+
+The kernels are prepared once per session in the window, but once per run of `repixel-cli`, so restore many pictures
+in one call. Keeping Burn's autotune results between sessions needs its `persistence` feature, which is off (it brings
+an embedded database with a cloud-sync client).

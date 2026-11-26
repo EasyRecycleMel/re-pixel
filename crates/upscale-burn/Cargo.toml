@@ -1,6 +1,6 @@
 [package]
 name = "repixel-upscale-burn"
-description = "RePixel L1: Real-ESRGAN's compact upscaler (SRVGGNetCompact, realesr-general-x4v3) as a Craft AI engine runner on Burn's GPU backend (wgpu; native Metal shaders on macOS). Reads the same safetensors file as the Candle runner. Written to the craft-ai-engine runner contract for upstream contribution."
+description = "RePixel L1: Craft AI engine runners on Burn's GPU backend (wgpu; native Metal shaders on macOS): Real-ESRGAN's compact upscaler (SRVGGNetCompact, realesr-general-x4v3, the same safetensors file as the Candle runner), RealPLKSR (the web-photo model) and GFPGAN (the face restorer). Written to the craft-ai-engine runner contract for upstream contribution."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -7,7 +7,7 @@ use candle_core::{Device, Tensor};
 use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use craft_ai_core::{CapabilityId, ErrorKind, InputRole, Payload, Request};
 use craft_ai_engine::testing::check_runner_paced;
-use repixel_upscale_candle::{LoadedSrvgg, RECEPTIVE_RADIUS, SrvggRunner, pth_to_safetensors};
+use repixel_upscale_candle::{LoadedSrvgg, RECEPTIVE_RADIUS, SrvggRunner, face_pth_to_safetensors, pth_to_safetensors};
 use rten_tensor::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,34 @@ fn files_that_are_not_this_network_are_refused() {
     std::fs::write(&pth, b"PK not a checkpoint").unwrap();
     assert!(pth_to_safetensors(&pth, &dir.path().join("out.safetensors")).is_err());
     assert!(!dir.path().join("out.safetensors").exists(), "a failed conversion leaves no file");
+}
+
+/// Hostile input for the older checkpoint layout (GFPGAN's): cuts of a real checkpoint's head, and its head with bytes
+/// changed, are errors (the head alone never holds every storage), never panics, and leave no file. Uses the real
+/// checkpoint when it is cached; the layout's bare magic number otherwise.
+#[test]
+fn damaged_face_checkpoints_are_refused_without_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.safetensors");
+    let magic: &[u8] = &[0x80, 0x02, 0x8a, 0x0a, 0x6c, 0xfc, 0x9c, 0x46, 0xf9, 0x20, 0x6a, 0xa8, 0x50, 0x19, 0x2e];
+    let head = match real("gfpgan-v1.4-pth/GFPGANv1.4.pth") {
+        // The pickles and the first storages.
+        Some(path) => std::fs::read(path).unwrap().into_iter().take(70_000).collect::<Vec<u8>>(),
+        None => magic.to_vec(),
+    };
+    let mut cases: Vec<Vec<u8>> = (0..head.len()).step_by(997).map(|n| head[..n].to_vec()).collect();
+    for at in (magic.len()..head.len()).step_by(1009) {
+        let mut changed = head.clone();
+        changed[at] ^= 0x5a;
+        cases.push(changed);
+    }
+    cases.push([magic, b"garbage".as_slice()].concat());
+    for (i, bytes) in cases.iter().enumerate() {
+        let pth = dir.path().join(format!("case-{i}.pth"));
+        std::fs::write(&pth, bytes).unwrap();
+        assert!(face_pth_to_safetensors(&pth, &out).is_err(), "case {i} of {} bytes", bytes.len());
+        assert!(!out.exists(), "a failed conversion leaves no file");
+    }
 }
 
 #[test]

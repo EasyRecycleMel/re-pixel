@@ -27,7 +27,7 @@ use craft::ui::popover::DropVeil;
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TileGrid};
-use repixel_core::{ComparisonMode, ImageId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, FaceRestore, ImageId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{Availability, Command, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
@@ -188,6 +188,7 @@ fn job_label(tr: &crate::tr::Tr, job: &JobEntry) -> String {
     let verb = match job.kind {
         JobKind::Enhance => tr.t("Enhancing"),
         JobKind::Export => tr.t("Exporting"),
+        JobKind::Download => tr.t("Downloading"),
     };
     match job.state {
         _ if job.cancel_requested => format!("{} {}", tr.t("Stopping"), job.name),
@@ -375,7 +376,7 @@ struct QueueItem {
 /// Where an image stands, as a badge on its queue tile: waiting, the tile count while enhancing, saving, done,
 /// saved, or failed. The text says it, so colour is never the only signal; the tip says it in full.
 fn badge(tr: &crate::tr::Tr, image: &repixel_engine::ImageEntry, jobs: &[JobEntry]) -> Option<TileBadge> {
-    let mine: Vec<&JobEntry> = jobs.iter().filter(|j| j.image == image.id).collect();
+    let mine: Vec<&JobEntry> = jobs.iter().filter(|j| j.image == Some(image.id)).collect();
     let text = |text: String, tone: Tone, tip: String| Some(TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(text.into()), tone, Some(tip.into())));
     if let Some(job) = mine.iter().rev().find(|j| !j.state.is_final()) {
         return match (job.kind, &job.state) {
@@ -385,6 +386,7 @@ fn badge(tr: &crate::tr::Tr, image: &repixel_engine::ImageEntry, jobs: &[JobEntr
             (JobKind::Enhance, JobState::Running { .. }) => text(tr.t("Working"), Tone::Accent, tr.t("Enhancing")),
             (JobKind::Enhance, _) => text(tr.t("Waiting"), Tone::Neutral, tr.t("Waiting to be enhanced")),
             (JobKind::Export, _) => text(tr.t("Saving"), Tone::Accent, tr.t("Saving the result")),
+            (JobKind::Download, _) => None,
         };
     }
     let last = |kind: JobKind| mine.iter().rev().find(|j| j.kind == kind);
@@ -442,10 +444,16 @@ pub(crate) struct Drafts {
     quality_of: Option<i64>,
     suffix: String,
     suffix_of: Option<String>,
+    face_strength: Option<f64>,
+    face_strength_of: Option<u8>,
 }
 
 impl Drafts {
-    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str) {
+    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, face_strength: u8) {
+        if self.face_strength_of != Some(face_strength) {
+            self.face_strength_of = Some(face_strength);
+            self.face_strength = Some(f64::from(face_strength));
+        }
         if self.size_of != target {
             self.size_of = target;
             self.width = target.map(|t| f64::from(t.width()));
@@ -476,6 +484,8 @@ struct PanelEdits {
     quality: Option<i64>,
     suffix: Option<String>,
     beside_originals: bool,
+    faces: Option<FaceRestore>,
+    download_faces: bool,
 }
 
 /// The Enhancement panel: the model, the size, enhancing one image or the whole queue, and how results are saved.
@@ -510,7 +520,10 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
         ScaleRequest::Factor { factor } => FACTORS.iter().copied().find(|&f| f64::from(f) == factor).unwrap_or(CUSTOM),
         _ => CUSTOM,
     };
-    let jobs: Vec<JobEntry> = selected.as_ref().map(|i| state.jobs.iter().filter(|j| j.image == i.id).cloned().collect()).unwrap_or_default();
+    let jobs: Vec<JobEntry> = selected.as_ref().map(|i| state.jobs.iter().filter(|j| j.image == Some(i.id)).cloned().collect()).unwrap_or_default();
+    let faces = state.faces;
+    let face_model = app.faces().clone();
+    let download = state.jobs.iter().rev().find(|j| j.kind == JobKind::Download).cloned();
     let active = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance && !j.state.is_final()).cloned();
     let last_enhance = jobs.iter().rev().find(|j| j.kind == JobKind::Enhance).cloned();
     let last_export = jobs.iter().rev().find(|j| j.kind == JobKind::Export).cloned();
@@ -524,7 +537,7 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
     };
     let mut edits = PanelEdits::default();
     let drafts = &mut app.drafts;
-    drafts.sync(target, prefs.quality, &prefs.suffix);
+    drafts.sync(target, prefs.quality, &prefs.suffix, faces.strength);
 
     let _ = Section::new(tr.t("AI Model")).show(ui, |ui, _| {
         Field::new(tr.t("Model")).show(ui, |ui, _| {
@@ -539,6 +552,56 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
             let _ = Text::new(reason.clone()).shade(Shade::Muted).show(ui);
             if Button::command(EnhanceCommands::InstallModel).enabled(can_install).show(ui).clicked() {
                 edits.commands.push(EnhanceCommands::InstallModel);
+            }
+        }
+    });
+
+    let _ = Section::new(tr.t("Faces")).show(ui, |ui, _| match (&face_model, download.as_ref().filter(|j| !j.state.is_final())) {
+        (Availability::Ready { model, .. }, _) => {
+            let mut restore = faces.restore;
+            let out = Checkbox::new(Bind::bound(&mut restore)).label(tr.t("Restore faces")).enabled(active.is_none()).show(ui);
+            if out.events.committed().is_some() || restore != faces.restore {
+                edits.faces = Some(FaceRestore { restore, ..faces });
+            }
+            if faces.restore {
+                Field::new(tr.t("Strength")).show(ui, |ui, _| {
+                    let out = NumberField::new(tr.t("Strength"), Bind::bound(&mut drafts.face_strength))
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .enabled(active.is_none())
+                        .show(ui);
+                    if let Some(strength) = out.edit.events.committed().copied().flatten() {
+                        edits.faces = Some(FaceRestore { strength: strength.round().clamp(0.0, 100.0) as u8, ..faces });
+                    }
+                });
+            }
+            let _ = Text::new(model.clone()).shade(Shade::Muted).show(ui);
+        }
+        (Availability::Unavailable { .. }, Some(job)) => {
+            let _ = match job.state.fraction() {
+                Some(f) => Progress::new(f).show(ui),
+                None => Progress::indeterminate().show(ui),
+            };
+            let line = match job.state {
+                // Downloads count KiB.
+                JobState::Running { done, total } if total > 0 => format!(
+                    "{} \u{b7} {} / {}",
+                    tr.t("Downloading the face model"),
+                    crate::app::size_text(u64::from(done) * 1024),
+                    crate::app::size_text(u64::from(total) * 1024)
+                ),
+                _ => tr.t("Downloading the face model"),
+            };
+            let _ = Text::new(line).shade(Shade::Muted).show(ui);
+        }
+        (Availability::Unavailable { .. }, None) => {
+            // Without the model there is nothing to switch on: the download, and what it is for.
+            if Button::new(tr.t("Download Face Model\u{2026}")).show(ui).clicked() {
+                edits.download_faces = true;
+            }
+            let _ = Text::new(tr.t("Restores blurry or small faces.")).shade(Shade::Muted).show(ui);
+            if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &download {
+                let _ = Text::new(format!("{} {message}", tr.t("Download failed:"))).show(ui);
             }
         }
     });
@@ -663,6 +726,9 @@ pub(crate) fn enhancement(ui: &mut Ui, app: &mut RePixelApp) {
                 if result.detail > 1 {
                     line.push_str(&format!(" \u{b7} {} {}\u{d7}, {} {}", tr.t("shrunk"), result.detail, result.passes, tr.t("passes")));
                 }
+                if result.faces > 0 {
+                    line.push_str(&format!(" \u{b7} {} {}", result.faces, tr.t(if result.faces == 1 { "face restored" } else { "faces restored" })));
+                }
                 let _ = Text::new(line).shade(Shade::Muted).show(ui);
             });
             if !result.in_memory {
@@ -699,6 +765,12 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     };
     if let Some(detail) = detail {
         app.dispatch(Command::EnhanceSetDetail { detail });
+    }
+    if let Some(faces) = edits.faces {
+        app.dispatch(Command::EnhanceSetFaces { faces });
+    }
+    if edits.download_faces {
+        app.open_face_download();
     }
     match (edits.factor, target) {
         (Some(CUSTOM), Some(target)) => app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Width { width: target.width() } }),

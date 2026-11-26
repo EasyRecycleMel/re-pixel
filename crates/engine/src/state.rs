@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, ImageId, JobId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, Dimensions, FaceRestore, ImageId, JobId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -92,6 +92,9 @@ pub struct ResultInfo {
     pub detail: u32,
     /// How many model passes ran.
     pub passes: u32,
+    /// How many faces were restored (0 when face restoration was off).
+    #[serde(default)]
+    pub faces: u32,
     /// The file it was last saved as (the name, never the folder).
     pub saved_as: Option<String>,
     /// Whether its pixels are still held. A saved result may be released to make room for newer ones.
@@ -106,6 +109,8 @@ pub enum JobKind {
     Enhance,
     /// Writes an image's result to a file.
     Export,
+    /// Downloads a model from its publisher and installs it.
+    Download,
 }
 
 /// One job, as the queue and reports describe it.
@@ -115,9 +120,9 @@ pub struct JobEntry {
     pub id: JobId,
     /// What it does.
     pub kind: JobKind,
-    /// The image it works on.
-    pub image: ImageId,
-    /// That image's file name.
+    /// The image it works on (none for a model download).
+    pub image: Option<ImageId>,
+    /// That image's file name, or the model's name for a download.
     pub name: String,
     /// Where it stands.
     pub state: JobState,
@@ -144,6 +149,8 @@ pub struct State {
     pub detail: SourceDetail,
     /// The model enhancements use.
     pub model: UpscaleModel,
+    /// Whether faces are restored after enlarging, and how strongly.
+    pub faces: FaceRestore,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
     /// Every job of the session, oldest first.
@@ -168,6 +175,6 @@ impl State {
 
     /// The unfinished job of `kind` for `image`, if any.
     pub fn active_job(&self, image: ImageId, kind: JobKind) -> Option<&JobEntry> {
-        self.jobs.iter().find(|j| j.image == image && j.kind == kind && !j.state.is_final())
+        self.jobs.iter().find(|j| j.image == Some(image) && j.kind == kind && !j.state.is_final())
     }
 }

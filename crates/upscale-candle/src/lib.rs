@@ -7,7 +7,8 @@
 //!   and reports its jobs like any built-in model. A request is one tile; callers tile with `repixel-tiling`, using
 //!   [`RECEPTIVE_RADIUS`] as the context.
 //! - [`pth_to_safetensors`] turns the publisher's checkpoint into the safetensors file the runner loads, without
-//!   executing the checkpoint's pickle.
+//!   executing the checkpoint's pickle; [`face_pth_to_safetensors`] does the same for the face restorer's checkpoint
+//!   (GFPGAN, in PyTorch's older file layout), which the Burn runner loads.
 //!
 //! Written to the shared engine contract so it can move into craft-ai-integrations as is.
 
@@ -19,7 +20,7 @@ mod convert;
 mod net;
 mod runner;
 
-pub use convert::{ConvertError, Converted, pth_to_safetensors};
+pub use convert::{ConvertError, Converted, face_pth_to_safetensors, pth_to_safetensors};
 pub use net::ShapeError;
 pub use runner::{LoadedSrvgg, MAX_INPUT_PIXELS, SrvggRunner, check_weights, device, device_label, devices, devices_label};
 

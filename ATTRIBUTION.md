@@ -17,11 +17,25 @@ v0.2.5.0, BSD-3-Clause code, weights' terms not separately stated; development o
 |---|---|---|---|---|---|
 | `4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.safetensors` | 4xNomosWebPhoto_RealPLKSR | Philip Hofmann | Hugging Face `Phips/4xNomosWebPhoto_RealPLKSR`, revision `49d5da19489e645e870eb076ea84815471f27ef4` (29 590 440 bytes, SHA-256 `9be0228f…ab157f2`) | CC-BY-4.0 (credit: Philip Hofmann) | The web-photo model, development only; credited in `NOTICE` and in the model's name in the app |
 | `darktable-realplksr/4x_realplksr_mssim_pretrain.pth`, `darktable-realplksr/model_x4.onnx` | RealPLKSR 4× pretrained checkpoint and its ONNX export | darktable-org | Hugging Face `darktable-org/upscale-realplksr-onnx`, revision `0bb636eeeed5fffd256571c3cc440d9fdf62467e` | MIT (the model files; the darktable tooling around them is GPL-3.0+ and was not read) | Tests only: the RealPLKSR network is checked against this export |
+| `gfpgan-v1.4-pth/GFPGANv1.4.pth` | GFPGAN v1.4 | TencentARC | GitHub release `v1.3.4` of TencentARC/GFPGAN (348 632 874 bytes, SHA-256 `e2cd4703…1b6be5ad`) | None stated for the weights (the code is Apache-2.0); trained on FFHQ (CC BY-NC-SA 4.0 collection) | The face model, the same file RePixel downloads for a person who accepts its terms; tests read it for the network and the checkpoint reader |
+| `gfpgan-v1.4-onnx/GFPGANv1.4.onnx` | ONNX export of GFPGAN v1.4 | Unknown (a third-party export, mirrored widely) | Hugging Face `Neus/GFPGANv1.4`, revision `944e127f1eae51e3471cc943e9df3be135e681a9` (340 256 686 bytes, SHA-256 `cd7311b8…4751aae92e`) | Not stated by the exporter; the weights are TencentARC's | Tests only, never committed: the GFPGAN network is checked against it. It differs from the weights in one place (no bias of its own for the seventh style convolution, and one random noise draw); the test gives RePixel's network the same |
+| `yunet-2023mar/face_detection_yunet_2023mar.onnx` | YuNet 2023mar face detector | Shiqi Yu (OpenCV Zoo) | GitHub `opencv/opencv_zoo` at commit `25f423d0e04c31a17254620e58febd7386da523b` (232 589 bytes, SHA-256 `8f2383e4…ed2552fa4`) | MIT | The face finder, downloaded with the face model; tests check a picture without faces gives none |
 
 **Network design.** `crates/upscale-burn/src/plksr.rs` implements RealPLKSR from the PLKSR paper (Lee et al.,
 "Partial Large Kernel CNNs for Efficient Super-Resolution", arXiv 2404.11848), the published weights' tensor names
 and shapes, and the operator graph of darktable's MIT-licensed ONNX export above (order inside a block, Mish, a
 group norm of 4 groups, the nearest-neighbour global residual). No implementation source was read or copied.
+
+**Network design.** `crates/upscale-burn/src/gfpgan.rs` implements GFPGAN from its paper (Wang et al., "Towards
+Real-World Blind Face Restoration with Generative Facial Prior", arXiv 2101.04061), the StyleGAN2 paper it builds on
+(Karras et al., arXiv 1912.04958), the published weights' tensor names and shapes, and the operator graph of the
+ONNX export above (the order of operations, the leaky ReLU slope, the √2 gain, the demodulation ε, bilinear
+half-pixel resampling, which latent each layer reads, the noise and the channel-split feature transform). No
+implementation source was read or copied. `crates/upscale-candle/src/convert.rs` reads PyTorch's older checkpoint
+layout as the GFPGAN file itself shows it (checked against the file's own storage counts and length).
+
+**Face crops.** `crates/faces/src/place.rs` cuts faces with the oriented crop rule of the Progressive GAN paper
+(Karras et al., ICLR 2018, arXiv 1710.10196, appendix C), with which FFHQ was cut.
 
 **Network design.** `crates/upscale-candle/src/net.rs` implements SRVGGNetCompact as described in the Real-ESRGAN
 paper (Wang et al., arXiv 2107.10833) and as implied by the published weights' tensor names and shapes. It was

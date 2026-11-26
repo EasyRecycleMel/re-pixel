@@ -135,3 +135,37 @@ fn tiles_over_the_limit_are_refused_before_they_start() {
     let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
     assert!(inference.start_tile(vec![0; 3], 2048, 2048).is_err());
 }
+
+/// The published face model and its face finder, installed from a folder holding both, become the face tool; a file
+/// that is not the published one is refused before anything is registered.
+#[test]
+fn the_face_model_installs_from_its_published_files_and_a_wrong_file_is_refused() {
+    let (Some(pth), Some(finder)) = (cached("gfpgan-v1.4-pth/GFPGANv1.4.pth"), cached("yunet-2023mar/face_detection_yunet_2023mar.onnx")) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    // A wrong file under the published name.
+    let fake = dir.path().join("fake");
+    std::fs::create_dir(&fake).unwrap();
+    std::fs::write(fake.join(repixel_inference::FACE_FILE), b"not the checkpoint").unwrap();
+    std::fs::copy(&finder, fake.join(repixel_inference::FACE_DETECTOR_FILE)).unwrap();
+    assert!(inference.install_faces_from(&fake.join(repixel_inference::FACE_FILE)).is_err());
+    assert!(matches!(inference.face_status(), UpscaleStatus::Unavailable { .. }), "nothing was registered");
+    // The download refuses before fetching anything when the terms are not accepted.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    assert!(inference.download_faces(false, &cancel, &mut |_, _| {}).is_err());
+    if !repixel_upscale_burn::graphics_card_answers() {
+        eprintln!("skipped: no graphics card answers here");
+        return;
+    }
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::copy(&pth, real.join(repixel_inference::FACE_FILE)).unwrap();
+    std::fs::copy(&finder, real.join(repixel_inference::FACE_DETECTOR_FILE)).unwrap();
+    let installed = inference.install_faces_from(&real.join(repixel_inference::FACE_FILE)).unwrap();
+    assert!(installed.bound);
+    assert!(matches!(inference.face_status(), UpscaleStatus::Ready { .. }), "{:?}", inference.face_status());
+    assert!(inference.face_detector().is_ok_and(|d| d.is_file()), "the face finder sits beside the model");
+    assert!(matches!(inference.status(UpscaleModel::General), UpscaleStatus::Unavailable { .. }), "the upscale tools are untouched");
+}

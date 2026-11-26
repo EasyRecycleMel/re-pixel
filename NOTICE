@@ -23,7 +23,11 @@ source is at the addresses given, and their licence files ship with them:
 Shipped in the repixel desktop app and repixel-cli.
 
 AI model weights are downloaded by the user from their publishers and are not distributed with RePixel;
-their licences are listed in docs/model-licensing.md.
+their licences are listed in docs/model-licensing.md. The face model (GFPGAN v1.4, TencentARC) and its face finder
+(YuNet, Shiqi Yu, OpenCV Zoo, MIT) are fetched from their publishers' own releases only when a person asks for them
+and accepts their terms.
+
+LightCraft's face detector code (lightcraft-faces, storytold/lightcraft, MIT OR Apache-2.0) runs the face finder.
 
 Credited models. RePixel can run, when a person installs it, the model 4xNomosWebPhoto_RealPLKSR by Philip
 Hofmann (https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR, https://github.com/Phhofm/models), licensed

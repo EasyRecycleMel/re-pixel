@@ -41,6 +41,12 @@ so that adding one of them later cannot silently pull a crates.io copy.
   `craft` facade, the UI library (`craft-ui-*`) and the shell exist only on the `next` branch; `main` has no
   `crates/craft`. PhotoCraft makes the same departure. RePixel moves to a `main` revision as soon as the framework
   lands there.
+- **An app crate as a dependency.** Shared agent rule 9 says an app should not depend on another app's crates. RePixel
+  depends on LightCraft's `lightcraft-faces` (storytold/lightcraft at `ea033fbe1c6dacdc7e1e99ee5a3e9fa0ce35d78c`,
+  MIT OR Apache-2.0) for the YuNet face finder and its checked interpreter, because no face detector is in craft-libs
+  and copying it would add a third copy (PhotoCraft has its own). Only `repixel-faces` uses it, through `Detector`;
+  when the detector moves into craft-libs (a move PR there that keeps its tests), `repixel-faces` switches to that
+  crate and this entry goes. The pin moves only in its own change.
 
 ## Findings
 

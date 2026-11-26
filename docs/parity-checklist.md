@@ -13,7 +13,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Viewport | Original / enhanced / split / side by side | ✅ split divider dragged or moved by keyboard; side by side panes pan and zoom together |
 | Viewport | Quick preview of a region before the whole image | ⬜ |
 | Enhancement | Model choice through the shared AI picker | 🟡 two models (General, Web photo), each its own shared-client tool, chosen in the panel, the engine and the CLI; not the shared picker widget |
-| Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | 🟡 Web photo (downscaled, recompressed photos); no face recovery or generative restoration |
+| Enhancement | More models and presets (photo, art, text, low quality sources), face recovery, generative restoration | 🟡 Web photo (downscaled, recompressed photos); face recovery (GFPGAN v1.4, downloaded by the person after accepting its terms, with a strength); no generative restoration |
 | Enhancement | Pictures that were enlarged before: work at their real detail | ✅ Auto measures it and shrinks first (or ½, ⅓, ¼, as is), then chained model passes to the size asked for |
 | Enhancement | Strength controls (denoise, sharpen, compression repair) | ⬜ |
 | Enhancement | Scale factors, custom width/height, output size readout | ✅ 1, 2, 4, 6 and 8×, or Custom width or height in pixels (in proportion); exact sizes in the engine and CLI |

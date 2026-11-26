@@ -241,3 +241,87 @@ fn the_web_photo_model_loads_and_enlarges() {
     // The first model's runner refuses this file rather than running it as the wrong network.
     assert!(LoadedBurn::load_as(&weights, Kind::Srvgg).is_err());
 }
+
+/// GFPGAN v1.4's checkpoint (PyTorch's older layout) as safetensors, through RePixel's converter (no code is executed).
+fn gfpgan_weights(dir: &Path) -> Option<PathBuf> {
+    let pth = cached("gfpgan-v1.4-pth/GFPGANv1.4.pth")?;
+    let out = dir.join("GFPGANv1.4.safetensors");
+    repixel_upscale_candle::face_pth_to_safetensors(&pth, &out).unwrap();
+    Some(out)
+}
+
+/// The noise each of the export's 15 style convolutions adds, in layer order. The export baked in one random draw
+/// (the publisher's code draws fresh noise unless told not to), not the noise stored with the weights. The ninth is
+/// the export's `onnx::Add_1399`, an identity of `onnx::Add_1397` that the runtime folds away, so it is read from there.
+const GFPGAN_EXPORT_NOISE: [&str; 15] = [
+    "onnx::Add_1341",
+    "onnx::Add_1349",
+    "onnx::Add_1351",
+    "onnx::Add_1365",
+    "onnx::Add_1367",
+    "onnx::Add_1381",
+    "onnx::Add_1383",
+    "onnx::Add_1397",
+    "onnx::Add_1397",
+    "onnx::Add_1413",
+    "onnx::Add_1415",
+    "onnx::Add_1424",
+    "onnx::Add_1426",
+    "onnx::Add_1435",
+    "onnx::Add_1437",
+];
+
+#[test]
+fn gfpgan_matches_an_independent_onnx_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(weights) = gfpgan_weights(dir.path()) else { return };
+    let Some(onnx) = cached("gfpgan-v1.4-onnx/GFPGANv1.4.onnx") else { return };
+    if !gpu() {
+        return;
+    }
+    assert_eq!(Kind::of_file(&weights), Some(Kind::Gfpgan));
+    let side = repixel_upscale_burn::FACE_SIDE;
+    let rgb = scene(side as u32, side as u32);
+    let planar: Vec<f32> = (0..3).flat_map(|c| rgb.iter().skip(c).step_by(3).map(|v| f32::from(*v) / 127.5 - 1.0).collect::<Vec<_>>()).collect();
+    let reference = rten::Model::load_file(&onnx).unwrap();
+    let input = rten_tensor::NdTensor::from_data([1, 3, side, side], planar.clone());
+    let mut names: Vec<&str> = GFPGAN_EXPORT_NOISE.to_vec();
+    names.dedup();
+    let mut wanted: Vec<_> = names.iter().map(|n| reference.node_id(n).unwrap()).collect();
+    wanted.push(reference.output_ids()[0]);
+    let mut values = reference.run(vec![(reference.input_ids()[0], input.view().into())], &wanted, None).unwrap();
+    let output: rten_tensor::NdTensor<f32, 4> = values.pop().unwrap().try_into().unwrap();
+    assert_eq!(output.shape(), [1, 3, side, side]);
+    let noises: HashMap<&str, rten_tensor::NdTensor<f32, 4>> = names.into_iter().zip(values).map(|(n, v)| (n, v.try_into().unwrap())).collect();
+    // The same network with the export's noise in place of the stored noise (strength 1, the term as the noise).
+    let mut map = candle_core::safetensors::load(&weights, &Device::Cpu).unwrap();
+    for (k, name) in GFPGAN_EXPORT_NOISE.iter().enumerate() {
+        let noise = &noises[name];
+        let n = noise.shape()[2];
+        let conv = if k == 0 { "stylegan_decoder.style_conv1".to_owned() } else { format!("stylegan_decoder.style_convs.{}", k - 1) };
+        map.insert(format!("{conv}.weight"), Tensor::new(&[1.0f32], &Device::Cpu).unwrap());
+        map.insert(
+            format!("stylegan_decoder.noises.noise{k}"),
+            Tensor::from_vec(noise.iter().copied().collect::<Vec<f32>>(), (1, 1, n, n), &Device::Cpu).unwrap(),
+        );
+    }
+    // The export also has no bias for the seventh style convolution (`style_convs.6`): it adds the eighth's there.
+    // The published weights have a bias of their own for each, and this network uses them; for the comparison it is
+    // given the export's choice, so what is checked is the operations, not that export's defect.
+    let eighth = map["stylegan_decoder.style_convs.7.bias"].clone();
+    map.insert("stylegan_decoder.style_convs.6.bias".to_owned(), eighth);
+    let with_export_noise = dir.path().join("gfpgan-export-noise.safetensors");
+    candle_core::safetensors::save(&map, &with_export_noise).unwrap();
+    let model = LoadedBurn::load_as(&with_export_noise, Kind::Gfpgan).unwrap();
+    let ours = model.face_forward_planar(planar).unwrap();
+    let theirs: Vec<f32> = output.iter().copied().collect();
+    // In 8-bit levels: the output's -1..1 is 255 levels.
+    let levels: Vec<f32> = ours.iter().zip(&theirs).map(|(a, b)| (a - b).abs() * 127.5).collect();
+    let worst = levels.iter().copied().fold(0.0f32, f32::max);
+    let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+    eprintln!("GFPGAN (Burn, GPU) vs the ONNX export (rten): largest {worst:.3} levels, mean {mean:.4} levels");
+    assert!(worst <= 1.0, "largest difference {worst} levels");
+    // The restorer's own entry point takes and gives 8-bit faces.
+    let restored = LoadedBurn::load_as(&weights, Kind::Gfpgan).unwrap().restore_face(&rgb).unwrap();
+    assert_eq!(restored.len(), side * side * 3);
+}

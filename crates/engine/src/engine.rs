@@ -1,12 +1,12 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, Outcome, SaveTo, Skipped};
+use crate::commands::{Availability, Command, DownloadModel, FileTerms, Outcome, SaveTo, Skipped};
 use crate::error::EngineError;
 use crate::events::Event;
-use crate::jobs::{EnhanceTask, Task, Update, Work, Worker};
+use crate::jobs::{EnhanceTask, Runners, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
-use repixel_core::{ComparisonMode, ExportSpec, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
+use repixel_core::{ComparisonMode, ExportSpec, FaceRestore, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ const MAX_FOLDER_ENTRIES: usize = 10_000;
 const NO_DECODER: &str = "this build has no image decoder installed";
 const NO_UPSCALER: &str = "this build has no upscaler installed";
 const NO_AI: &str = "the shared AI layer is not set up in this session";
+const NO_FACES: &str = "this build cannot restore faces";
 
 /// How many bytes of enhanced pixels a session keeps before it releases saved results (oldest first).
 pub const DEFAULT_RESULT_BUDGET: u64 = 4 << 30;
@@ -49,7 +50,7 @@ pub struct Engine {
 impl Engine {
     /// An engine with an empty queue and default settings.
     pub fn new(services: Services) -> Self {
-        let worker = Worker::new(services.upscalers.clone());
+        let worker = Worker::new(Runners { upscalers: services.upscalers.clone(), faces: services.faces.clone() });
         Engine {
             state: State::default(),
             services,
@@ -132,6 +133,9 @@ impl Engine {
             Command::EnhanceRunAll { .. } if self.runner().is_none() => {
                 return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
             }
+            Command::ModelsDownload { .. } if self.services.inference.is_none() => {
+                return Err(EngineError::Unavailable { command: command.id(), reason: NO_AI });
+            }
             Command::ExportRun { id, .. } => {
                 let image = self.target_image(*id)?;
                 if !self.results.contains_key(&image.id) {
@@ -178,6 +182,7 @@ impl Engine {
                 }
                 Ok(Outcome::Done)
             }
+            Command::EnhanceSetFaces { faces } => self.set_faces(faces),
             Command::EnhanceOutputSize => self.output_size(),
             Command::EnhanceRun { id, save } => self.enhance(id, save),
             Command::EnhanceRunAll { save, again } => self.enhance_all(save, again),
@@ -187,6 +192,8 @@ impl Engine {
             Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
             Command::ModelsInstall { path } => self.install(&path),
+            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms } => self.download_faces(accept_terms),
+            Command::ModelsTerms { model: DownloadModel::Faces } => terms(),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
         }
     }
@@ -284,7 +291,7 @@ impl Engine {
         self.results.remove(&id);
         self.result_order.retain(|i| *i != id);
         // Its unfinished jobs have nothing left to work for.
-        for job in self.state.jobs.iter_mut().filter(|j| j.image == id && !j.state.is_final()) {
+        for job in self.state.jobs.iter_mut().filter(|j| j.image == Some(id) && !j.state.is_final()) {
             if let Some(flag) = self.cancels.get(&job.id) {
                 flag.store(true, Ordering::Release);
                 job.cancel_requested = true;
@@ -317,6 +324,23 @@ impl Engine {
         Ok(Outcome::Done)
     }
 
+    fn set_faces(&mut self, faces: FaceRestore) -> Result<Outcome, EngineError> {
+        faces.validate()?;
+        if self.state.faces != faces {
+            self.state.faces = faces;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// The face restoration strength for a new enhancement, refused when faces are to be restored and cannot be.
+    fn faces_for_run(&self) -> Result<Option<f32>, EngineError> {
+        let Some(strength) = self.state.faces.fraction() else { return Ok(None) };
+        let restorer = self.services.faces.as_ref().ok_or(EngineError::Unavailable { command: "enhance.run", reason: NO_FACES })?;
+        restorer.ready().map_err(|reason| EngineError::NotReady(format!("Restore faces is on, but the face model cannot run: {reason}")))?;
+        Ok(Some(strength))
+    }
+
     fn output_size(&self) -> Result<Outcome, EngineError> {
         let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
         let target = self.state.scale.target_for(image.dimensions)?;
@@ -324,7 +348,43 @@ impl Engine {
     }
 
     fn models_status(&self) -> Outcome {
-        Outcome::ModelsStatus { upscale: self.availability(UpscaleModel::General), web_photo: self.availability(UpscaleModel::WebPhoto) }
+        Outcome::ModelsStatus {
+            upscale: self.availability(UpscaleModel::General),
+            web_photo: self.availability(UpscaleModel::WebPhoto),
+            faces: self.face_availability(),
+        }
+    }
+
+    /// Whether faces can be restored now.
+    fn face_availability(&self) -> Availability {
+        use repixel_inference::UpscaleStatus;
+        match (self.services.inference.as_ref(), self.services.faces.as_ref()) {
+            (Some(inference), _) => match inference.face_status() {
+                UpscaleStatus::Ready { connection, model } => Availability::Ready { connection, model, devices: inference.devices_for(UpscaleModel::WebPhoto) },
+                UpscaleStatus::Unavailable { reason } => Availability::Unavailable { reason },
+            },
+            (None, Some(restorer)) => match restorer.ready() {
+                Ok(model) => Availability::Ready { connection: "this session".to_owned(), model, devices: None },
+                Err(reason) => Availability::Unavailable { reason },
+            },
+            (None, None) => Availability::Unavailable { reason: NO_AI.to_owned() },
+        }
+    }
+
+    /// Queues the face model's download; refused until its terms are accepted.
+    fn download_faces(&mut self, accepted: bool) -> Result<Outcome, EngineError> {
+        let inference = self.services.inference.clone().ok_or(EngineError::Unavailable { command: "models.download", reason: NO_AI })?;
+        if !accepted {
+            return Err(EngineError::NotReady(
+                "The face model's terms must be accepted first (accept_terms). GFPGAN's weights come with no licence of their own and were trained \
+                 on a collection licensed for non-commercial use only; models.terms shows the details."
+                    .to_owned(),
+            ));
+        }
+        if let Some(job) = self.state.jobs.iter().find(|j| j.kind == JobKind::Download && !j.state.is_final()) {
+            return Ok(Outcome::Started { job: job.clone() });
+        }
+        self.queue(JobKind::Download, None, repixel_upscale_burn_label(), Task::DownloadFaces { inference, accepted })
     }
 
     /// Whether `model` can run now, from the shared client (or the stand-in runner a test installed).
@@ -343,6 +403,12 @@ impl Engine {
 
     fn install(&mut self, path: &Path) -> Result<Outcome, EngineError> {
         let inference = self.services.inference.as_ref().ok_or(EngineError::Unavailable { command: "models.install", reason: NO_AI })?;
+        // The published GFPGAN checkpoint (told apart by its size) installs the face model; anything else an upscaler.
+        if std::fs::metadata(path).is_ok_and(|m| m.len() == repixel_inference::face_download().map_or(0, |d| d.files.first().map_or(0, |f| f.bytes))) {
+            let installed = inference.install_faces_from(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
+            self.events.push(Event::ModelsChanged);
+            return Ok(Outcome::FacesInstalled { model: installed.model, bound: installed.bound });
+        }
         // The file name only: errors and reports carry no paths.
         let installed = inference.install_upscaler(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
         self.events.push(Event::ModelsChanged);
@@ -350,7 +416,7 @@ impl Engine {
     }
 
     /// Queues a job for the worker and records it.
-    fn queue(&mut self, kind: JobKind, image: ImageId, name: String, task: Task) -> Result<Outcome, EngineError> {
+    fn queue(&mut self, kind: JobKind, image: Option<ImageId>, name: String, task: Task) -> Result<Outcome, EngineError> {
         let id = JobId::new(self.next_job);
         let cancel = Arc::new(AtomicBool::new(false));
         self.worker.send(Work { job: id, image, task, cancel: cancel.clone() }).map_err(EngineError::NotReady)?;
@@ -370,14 +436,15 @@ impl Engine {
         if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
-        self.queue_enhance(&image, save)
+        let faces = self.faces_for_run()?;
+        self.queue_enhance(&image, save, faces)
     }
 
-    fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
+    fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>, faces: Option<f32>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
-        let task =
-            Task::Enhance(EnhanceTask { path: image.path.clone(), request: self.state.scale, detail: self.state.detail, model: self.state.model, limits });
-        let outcome = self.queue(JobKind::Enhance, image.id, image.file_name(), task)?;
+        let (path, request, detail, model) = (image.path.clone(), self.state.scale, self.state.detail, self.state.model);
+        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces });
+        let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
         }
@@ -390,6 +457,7 @@ impl Engine {
         if let Some(Err(reason)) = self.runner().map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
+        let faces = self.faces_for_run()?;
         let todo: Vec<ImageEntry> = self
             .state
             .images
@@ -400,7 +468,7 @@ impl Engine {
             .collect();
         let mut jobs = Vec::with_capacity(todo.len());
         for image in &todo {
-            if let Outcome::Started { job } = self.queue_enhance(image, save.clone())? {
+            if let Outcome::Started { job } = self.queue_enhance(image, save.clone(), faces)? {
                 jobs.push(job);
             }
         }
@@ -458,7 +526,7 @@ impl Engine {
         };
         let from = image.result.as_ref().map(|r| r.job);
         let task = Task::Export { image: result, spec, source: image.path.clone(), folder };
-        let outcome = self.queue(JobKind::Export, image.id, image.file_name(), task)?;
+        let outcome = self.queue(JobKind::Export, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(from)) = (&outcome, from) {
             self.exported_from.insert(job.id, from);
         }
@@ -482,7 +550,7 @@ impl Engine {
     fn apply(&mut self, update: Update) {
         let (id, state) = match &update {
             Update::Progress { job, done, total } => (*job, JobState::Running { done: *done, total: *total }),
-            Update::Enhanced { job, .. } | Update::Exported { job, .. } => (*job, JobState::Finished),
+            Update::Enhanced { job, .. } | Update::Exported { job, .. } | Update::Downloaded { job, .. } => (*job, JobState::Finished),
             Update::Failed { job, message } => (*job, JobState::Failed { message: message.clone() }),
             Update::Cancelled { job } => (*job, JobState::Cancelled),
         };
@@ -492,11 +560,11 @@ impl Engine {
         let image_of_job = job.image;
         let mut save = None;
         match update {
-            Update::Enhanced { image, result, model, seconds, detail, passes, .. } => {
+            Update::Enhanced { image, result, model, seconds, detail, passes, faces, .. } => {
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
-                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, saved_as: None, in_memory: true });
+                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, faces, saved_as: None, in_memory: true });
                     self.results.insert(image, result);
                     self.result_order.retain(|i| *i != image);
                     self.result_order.push(image);
@@ -509,11 +577,18 @@ impl Engine {
                 job.output_bytes = Some(bytes);
                 job.warnings = warnings;
                 let from = self.exported_from.remove(&id);
-                if let Some(info) = self.state.images.iter_mut().find(|i| i.id == image_of_job).and_then(|i| i.result.as_mut())
+                if let Some(info) = self.state.images.iter_mut().find(|i| Some(i.id) == image_of_job).and_then(|i| i.result.as_mut())
                     && Some(info.job) == from
                 {
                     info.saved_as = Some(name);
                 }
+            }
+            Update::Downloaded { model, bound, .. } => {
+                job.output = Some(model);
+                if !bound {
+                    job.warnings = vec!["face restoration keeps the model already chosen for it".to_owned()];
+                }
+                self.events.push(Event::ModelsChanged);
             }
             _ => {}
         }
@@ -540,7 +615,7 @@ impl Engine {
         let job = JobEntry {
             id,
             kind: JobKind::Export,
-            image,
+            image: Some(image),
             name: entry.file_name(),
             state: JobState::Failed { message },
             cancel_requested: false,
@@ -559,6 +634,22 @@ impl Engine {
         }
         Ok(Outcome::Done)
     }
+}
+
+/// The face model's name, as its download job is named.
+fn repixel_upscale_burn_label() -> String {
+    "GFPGAN v1.4".to_owned()
+}
+
+/// What downloading the face model fetches, and on what terms.
+fn terms() -> Result<Outcome, EngineError> {
+    let download = repixel_inference::face_download().map_err(|e| EngineError::NotReady(e.to_string()))?;
+    let files = download
+        .files
+        .into_iter()
+        .map(|t| FileTerms { file: t.file, bytes: t.bytes, host: t.host, licence: t.licence, url: t.url, note: t.note, accept_required: t.accept_required })
+        .collect();
+    Ok(Outcome::Terms { files, bytes: download.bytes })
 }
 
 /// The file name for reports; never the full path.
@@ -713,7 +804,14 @@ mod tests {
     fn models_status_is_unavailable_without_the_ai_layer() {
         let mut e = Engine::new(Services::none());
         let out = e.execute(Command::ModelsStatus).unwrap();
-        assert!(matches!(out, Outcome::ModelsStatus { upscale: Availability::Unavailable { .. }, web_photo: Availability::Unavailable { .. } }));
+        assert!(matches!(
+            out,
+            Outcome::ModelsStatus {
+                upscale: Availability::Unavailable { .. },
+                web_photo: Availability::Unavailable { .. },
+                faces: Availability::Unavailable { .. }
+            }
+        ));
     }
 
     #[test]
@@ -722,13 +820,17 @@ mod tests {
         let inference = repixel_inference::Inference::with_store(dir.join("connections.json")).unwrap();
         let mut e = Engine::new(Services::none().with_inference(inference));
         // An empty shared store binds nothing: the client's reason comes through unchanged.
-        let Outcome::ModelsStatus { upscale: Availability::Unavailable { reason }, web_photo: Availability::Unavailable { reason: web } } =
-            e.execute(Command::ModelsStatus).unwrap()
+        let Outcome::ModelsStatus {
+            upscale: Availability::Unavailable { reason },
+            web_photo: Availability::Unavailable { reason: web },
+            faces: Availability::Unavailable { reason: faces },
+        } = e.execute(Command::ModelsStatus).unwrap()
         else {
             panic!("an empty store cannot be ready")
         };
-        assert!(!reason.contains("not set up in this session"), "{reason}");
-        assert!(!web.contains("not set up in this session"), "{web}");
+        for reason in [reason, web, faces] {
+            assert!(!reason.contains("not set up in this session"), "{reason}");
+        }
     }
 
     /// A stand-in model: nearest neighbour at `scale`. Tiles finish at once, or with `hold`, never until cancelled.
@@ -849,6 +951,70 @@ mod tests {
         assert_eq!(result.model, "Web stand-in");
         assert_eq!(result.detail, 2, "shrunk as asked, not as the refused setting");
         assert_eq!((result.width, result.height), (64, 48), "back up to the size asked for");
+    }
+
+    /// A stand-in face model: one face in the middle of any picture, restored as a white square.
+    struct WhiteFaces {
+        ready: Result<String, String>,
+    }
+
+    impl repixel_enhancement::FaceRestorer for WhiteFaces {
+        fn ready(&self) -> Result<String, String> {
+            self.ready.clone()
+        }
+
+        fn find(&self, _rgb: &[u8], w: u32, h: u32) -> Result<Vec<repixel_faces::Face>, String> {
+            let (cx, cy, eye) = (w as f32 / 2.0, h as f32 / 2.0 - 4.0, w as f32 / 5.0);
+            let landmarks = [(cx - eye / 2.0, cy), (cx + eye / 2.0, cy), (cx, cy + 6.0), (cx - eye / 3.0, cy + eye), (cx + eye / 3.0, cy + eye)];
+            Ok(vec![repixel_faces::Face { bounds: [0.0, 0.0, w as f32, h as f32], score: 1.0, landmarks }])
+        }
+
+        fn start(&self, rgb: Vec<u8>) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+            let side = repixel_inference::FACE_SIDE;
+            assert_eq!(rgb.len(), (side * side * 3) as usize, "one aligned face");
+            Ok(Box::new(Tile { out: Some((vec![255; rgb.len()], side, side)), hold: false, cancelled: Arc::new(AtomicBool::new(false)) }))
+        }
+    }
+
+    #[test]
+    fn restored_faces_are_put_back_into_the_result_at_the_chosen_strength() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 64, 64);
+        let faces = Arc::new(WhiteFaces { ready: Ok("Face stand-in".into()) });
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)).with_faces(faces));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        assert!(e.execute(Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 101 } }).is_err());
+        e.execute(Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 80 } }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        let image = e.state().selected.unwrap();
+        assert_eq!(e.state().image(image).and_then(|i| i.result.as_ref()).map(|r| r.faces), Some(1));
+        let result = e.result(image).unwrap();
+        let (w, h) = (result.dimensions.width() as usize, result.dimensions.height() as usize);
+        let at = |x: usize, y: usize| result.rgba[(y * w + x) * 4];
+        // The face's middle moved most of the way to white (80%); a corner, outside it, kept the grey.
+        assert!(at(w / 2, h / 2) > 200 && at(w / 2, h / 2) < 255, "{}", at(w / 2, h / 2));
+        assert_eq!(at(0, 0), 90);
+    }
+
+    #[test]
+    fn restoring_faces_without_a_face_model_refuses_to_start_and_downloads_need_the_terms_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 16, 16);
+        let unready = Arc::new(WhiteFaces { ready: Err("no model is chosen".into()) });
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)).with_faces(unready));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        e.execute(Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 80 } }).unwrap();
+        assert!(matches!(e.execute(Command::EnhanceRun { id: None, save: None }), Err(EngineError::NotReady(m)) if m.contains("face")));
+        assert!(e.state().jobs.is_empty(), "nothing started");
+        // Off again, the picture enlarges without faces.
+        e.execute(Command::EnhanceSetFaces { faces: FaceRestore { restore: false, strength: 80 } }).unwrap();
+        assert!(e.execute(Command::EnhanceRun { id: None, save: None }).is_ok());
+        // The terms are there to read; a download needs the shared AI layer and the terms accepted.
+        assert!(
+            matches!(e.execute(Command::ModelsTerms { model: DownloadModel::Faces }), Ok(Outcome::Terms { files, .. }) if files.iter().any(|f| f.accept_required))
+        );
+        assert!(matches!(e.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true }), Err(EngineError::Unavailable { .. })));
     }
 
     #[test]

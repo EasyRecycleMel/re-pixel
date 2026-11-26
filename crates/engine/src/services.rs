@@ -2,7 +2,7 @@
 //! the shared Craft codecs; tests implement it with fixtures.
 
 use repixel_core::{Dimensions, UpscaleModel};
-use repixel_enhancement::TileRunner;
+use repixel_enhancement::{FaceRestorer, TileRunner};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -75,6 +75,8 @@ pub struct Services {
     pub inference: Option<Arc<repixel_inference::Inference>>,
     /// What runs each model's tiles for `enhance.run`: the shared client in the app, stand-ins in tests.
     pub upscalers: BTreeMap<UpscaleModel, Arc<dyn TileRunner>>,
+    /// What finds and restores faces when face restoration is on: the shared client in the app, a stand-in in tests.
+    pub faces: Option<Arc<dyn FaceRestorer>>,
 }
 
 impl Services {
@@ -99,6 +101,7 @@ impl Services {
         for model in UpscaleModel::ALL {
             self.upscalers.insert(model, Arc::new(repixel_enhancement::ModelTiles::new(inference.clone(), model)));
         }
+        self.faces = Some(Arc::new(repixel_enhancement::ModelFaces::new(inference.clone())));
         self.inference = Some(inference);
         self
     }
@@ -111,6 +114,12 @@ impl Services {
     /// With `runner` for `model`.
     pub fn with_upscaler_for(mut self, model: UpscaleModel, runner: Arc<dyn TileRunner>) -> Self {
         self.upscalers.insert(model, runner);
+        self
+    }
+
+    /// With `restorer` for faces.
+    pub fn with_faces(mut self, restorer: Arc<dyn FaceRestorer>) -> Self {
+        self.faces = Some(restorer);
         self
     }
 

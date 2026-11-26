@@ -4,7 +4,7 @@
 //! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
 //! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ExportSpec, ImageId, JobId, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -44,6 +44,10 @@ pub enum Command {
     /// Chooses the model enhancements use.
     #[serde(rename = "enhance.set_model")]
     EnhanceSetModel { model: UpscaleModel },
+    /// Turns face restoration on or off and sets its strength (0 to 100 percent). Restoring faces needs the face model
+    /// (`models.download`).
+    #[serde(rename = "enhance.set_faces")]
+    EnhanceSetFaces { faces: FaceRestore },
     /// Reports the output size the current request gives the selected image.
     #[serde(rename = "enhance.output_size")]
     EnhanceOutputSize,
@@ -93,9 +97,28 @@ pub enum Command {
     /// (converted, never executed) or a converted `.safetensors`.
     #[serde(rename = "models.install")]
     ModelsInstall { path: PathBuf },
+    /// Downloads a model from its publisher and installs it, in the background. The face model's terms must be
+    /// accepted (`accept_terms`); `models.terms` shows them.
+    #[serde(rename = "models.download")]
+    ModelsDownload {
+        model: DownloadModel,
+        #[serde(default)]
+        accept_terms: bool,
+    },
+    /// Reports what downloading a model fetches and on what terms.
+    #[serde(rename = "models.terms")]
+    ModelsTerms { model: DownloadModel },
     /// Sets the viewport's comparison mode.
     #[serde(rename = "view.set_comparison")]
     ViewSetComparison { mode: ComparisonMode },
+}
+
+/// A model RePixel can download from its publisher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadModel {
+    /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
+    Faces,
 }
 
 /// How and where a result is written: the export settings and the folder (beside the source when left out).
@@ -191,6 +214,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "enhance.set_faces",
+        summary: "Turn face restoration on or off and set its strength in percent (needs the face model: models.download)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"faces": {"restore": true, "strength": 80}}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "enhance.output_size",
         summary: "Report the output size the current request gives the selected image",
         kind: CommandKind::Query,
@@ -231,6 +261,20 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "models.download",
+        summary: "Download a model from its publisher and install it, in the background; the face model's terms must be accepted",
+        kind: CommandKind::Change,
+        args: Some(r#"{"model": "faces", "accept_terms": true}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "models.terms",
+        summary: "Report what downloading a model fetches (files, sizes, sites) and on what terms",
+        kind: CommandKind::Query,
+        args: Some(r#"{"model": "faces"}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "models.status",
         summary: "Report whether AI upscaling can run, and why not when it cannot",
         kind: CommandKind::Query,
@@ -259,6 +303,7 @@ impl Command {
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceSetDetail { .. } => "enhance.set_detail",
             Command::EnhanceSetModel { .. } => "enhance.set_model",
+            Command::EnhanceSetFaces { .. } => "enhance.set_faces",
             Command::EnhanceOutputSize => "enhance.output_size",
             Command::EnhanceRun { .. } => "enhance.run",
             Command::EnhanceRunAll { .. } => "enhance.run_all",
@@ -268,6 +313,8 @@ impl Command {
             Command::ExportRun { .. } => "export.run",
             Command::ModelsStatus => "models.status",
             Command::ModelsInstall { .. } => "models.install",
+            Command::ModelsDownload { .. } => "models.download",
+            Command::ModelsTerms { .. } => "models.terms",
             Command::ViewSetComparison { .. } => "view.set_comparison",
         }
     }
@@ -308,14 +355,40 @@ pub enum Outcome {
     Images { images: Vec<ImageSummary>, selected: Option<ImageId> },
     /// The output size for the selected image.
     OutputSize { source: Dimensions, target: Dimensions },
-    /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model.
-    ModelsStatus { upscale: Availability, web_photo: Availability },
+    /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model, `faces` the face
+    /// restorer.
+    ModelsStatus { upscale: Availability, web_photo: Availability, faces: Availability },
     /// A background job was queued.
     Started { job: JobEntry },
     /// The session's jobs.
     Jobs { jobs: Vec<JobEntry> },
     /// A model was installed (`which` of RePixel's models); `bound` says whether its tool now uses it.
     Installed { which: UpscaleModel, model: String, bound: bool },
+    /// The face model was installed; `bound` says whether the face tool now uses it.
+    FacesInstalled { model: String, bound: bool },
+    /// What downloading a model fetches, and on what terms.
+    Terms { files: Vec<FileTerms>, bytes: u64 },
+}
+
+/// One file a download fetches, and the terms its publisher states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileTerms {
+    /// The file's name.
+    pub file: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// The site it comes from.
+    pub host: String,
+    /// The licence's name, as the publisher states it (or that none is stated).
+    pub licence: String,
+    /// Where to read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// What the person should know that the name does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Whether these terms must be accepted before the download.
+    pub accept_required: bool,
 }
 
 /// A file that was not opened, and why.
@@ -359,6 +432,7 @@ mod tests {
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },
             Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },
+            Command::EnhanceSetFaces { faces: FaceRestore { restore: true, strength: 60 } },
             Command::EnhanceOutputSize,
             Command::EnhanceRun { id: None, save: None },
             Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },
@@ -368,6 +442,8 @@ mod tests {
             Command::ExportRun { id: Some(ImageId::new(1)), spec: ExportSpec::default(), folder: None },
             Command::ModelsStatus,
             Command::ModelsInstall { path: PathBuf::from("/models/m.pth") },
+            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true },
+            Command::ModelsTerms { model: DownloadModel::Faces },
             Command::ViewSetComparison { mode: ComparisonMode::Split },
         ]
     }

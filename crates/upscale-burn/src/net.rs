@@ -32,7 +32,7 @@ pub(crate) struct Net {
 }
 
 /// One tensor's floats and shape, checked to be 32-bit floats.
-fn read(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<f32>, Vec<usize>), NetError> {
+pub(crate) fn read(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<f32>, Vec<usize>), NetError> {
     let t = st.tensor(name).map_err(|_| NetError::Missing(name.to_owned()))?;
     if t.dtype() != Dtype::F32 {
         return Err(NetError::Dtype(name.to_owned()));
@@ -41,7 +41,7 @@ fn read(st: &SafeTensors<'_>, name: &str) -> Result<(Vec<f32>, Vec<usize>), NetE
     Ok((data, t.shape().to_vec()))
 }
 
-fn expect(name: &str, got: &[usize], want: &[usize]) -> Result<(), NetError> {
+pub(crate) fn expect(name: &str, got: &[usize], want: &[usize]) -> Result<(), NetError> {
     if got == want { Ok(()) } else { Err(NetError::Shape { name: name.to_owned(), got: got.to_vec(), want: want.to_vec() }) }
 }
 

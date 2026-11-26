@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 craft = { workspace = true, features = ["develop"] }
 repixel-core = { workspace = true }
+repixel-faces = { workspace = true }
 repixel-inference = { workspace = true }
 repixel-tiling = { workspace = true }
 thiserror = { workspace = true }

@@ -4,9 +4,14 @@ Status of every model RePixel considers, as checked on 2026-11-24. **No model is
 model becomes "supported" only when every item of the checklist in [model-support.md](model-support.md) holds;
 the code licence of a repository says nothing on its own about the weights.
 
-RePixel ships no weights and offers none for download. A person installs a weights file they have
-(`repixel-cli models install FILE`, or Image → Install Model… in the app); it is registered with the shared Craft
-AI client and kept in the shared models folder.
+RePixel ships no weights. A person installs a weights file they have (`repixel-cli models install FILE`, or Image →
+Install Model… in the app); it is registered with the shared Craft AI client and kept in the shared models folder.
+
+**Downloads from the publisher (decided 2026-11-25 by the repository owner):** RePixel may fetch a model for the
+person, at their request, from its publisher's own pinned address, after showing its terms and, where the terms ask
+for it, after the person accepts them. The file is checked against its size and SHA-256 and kept in the person's
+models folder; RePixel never hosts, mirrors or bundles it. The shared AI client does the same for licence-gated
+models (Meta's SAM 3). The one model offered this way is the face model ([Faces](#faces)).
 
 **Development-only use (decided 2026-11-24 by the repository owner):** `realesr-general-x4v3` is used to build and
 test the runner. Until the weights decision below is made, RePixel does not offer it for download, does not ship
@@ -40,8 +45,8 @@ development like the first model until its training data terms are reviewed.
 | Restormer | [swz30/Restormer](https://github.com/swz30/Restormer) | MIT | Not checked | Allowed | Phase 5 candidate |
 | SCUNet | [cszn/SCUNet](https://github.com/cszn/SCUNet) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
 | FBCNN | [jiaxi-jiang/FBCNN](https://github.com/jiaxi-jiang/FBCNN) | Apache-2.0 | Not checked | Allowed | Phase 5 candidate |
-| GFPGAN (v1.4) | [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) | Apache-2.0 *except third-party components listed in its LICENSE* (StyleGAN2: NVIDIA, research only; DFDNet: CC BY-NC-SA 4.0) | Not stated. Asked upstream ([TencentARC/GFPGAN#652](https://github.com/TencentARC/GFPGAN/issues/652)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | Not offered. A candidate only for a file the person installs themselves, if the owner decides so |
-| RestoreFormer++ | [wzhouxiff/RestoreFormerPlusPlus](https://github.com/wzhouxiff/RestoreFormerPlusPlus) | Apache-2.0 | Not stated. Asked upstream ([#22](https://github.com/wzhouxiff/RestoreFormerPlusPlus/issues/22)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | As GFPGAN |
+| GFPGAN (v1.4) | [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) | Apache-2.0 *except third-party components listed in its LICENSE* (StyleGAN2: NVIDIA, research only; DFDNet: CC BY-NC-SA 4.0) | Not stated. Asked upstream ([TencentARC/GFPGAN#652](https://github.com/TencentARC/GFPGAN/issues/652)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | **Downloaded at the person's request** from TencentARC's release v1.3.4 (`GFPGANv1.4.pth`, 348 632 874 bytes, SHA-256 `e2cd4703ab14f4d01fd1383a8a8b266f9a5833dacee8e6a79d3bf21a1b6be5ad`) after they accept its terms; never shipped. See [Faces](#faces) |
+| RestoreFormer++ | [wzhouxiff/RestoreFormerPlusPlus](https://github.com/wzhouxiff/RestoreFormerPlusPlus) | Apache-2.0 | Not stated. Asked upstream ([#22](https://github.com/wzhouxiff/RestoreFormerPlusPlus/issues/22)), unanswered on 2026-11-25. Trained on FFHQ | Weights: no licence to check against | Not offered |
 | PMRF (blind face restoration) | [ohayonguy/PMRF](https://github.com/ohayonguy/PMRF) | MIT | Not stated (Hugging Face `ohayonguy/PMRF_blind_face_image_restoration`). Trained on FFHQ at 512 px | Weights: no licence to check against | Not offered; also heavy (a 25-step flow on HDiT with neighbourhood attention) |
 | GPEN | [yangxy/GPEN](https://github.com/yangxy/GPEN) | "For academic and non-commercial use only" (README) | The public weights are a reduced model "due to commercial issues" | **Not allowed** | **Excluded** |
 | 4xFaceUpDAT, 4xFaceUpSharpDAT | [Phips/4xFaceUpDAT](https://huggingface.co/Phips/4xFaceUpDAT) (Philip Hofmann) | No code used | **CC-BY-4.0** (model card). Trained on his "FaceUp" dataset, whose image source is not stated (its predecessor, 4xFFHQDAT, used FFHQ) | Allowed, with credit | Candidate: a 4× upscaler for face crops (DAT, a transformer), not a face-prior restorer. Needs the dataset's source first |
@@ -54,8 +59,21 @@ development like the first model until its training data terms are reviewed.
 Every face restorer above was trained on **FFHQ**. NVIDIA publishes the dataset (its collection, metadata and crops)
 under CC BY-NC-SA 4.0. Each image keeps its own Flickr licence: CC BY 2.0, CC BY-NC 2.0, Public Domain Mark 1.0,
 CC0 1.0 or U.S. Government Works, recorded per image in `ffhq-dataset-v2.json`. Whether a model trained on the
-collection inherits its non-commercial term is unsettled, and no restorer's publisher has said. So **no face
-restorer is offered by RePixel today**.
+collection inherits its non-commercial term is unsettled, and no restorer's publisher has said. So RePixel bundles no
+face restorer and none is clean for commercial use.
+
+**GFPGAN v1.4 as a download (2026-11-25).** The face model is offered as a download from TencentARC's own release,
+with its terms shown first and accepted by the person (Download Face Model… in the Enhancement panel;
+`repixel-cli models terms faces`, then `models download faces --accept-terms`). The terms the person sees say that
+the weights carry no licence of their own, that they were trained on a non-commercial collection, that the file
+comes from TencentARC for the person's own use, and that commercial use of restored faces is the person's call.
+Nothing is downloaded before that acceptance (the engine refuses `models.download` without `accept_terms`). The face
+finder, YuNet 2023mar (MIT, OpenCV Zoo), downloads with it from the OpenCV Zoo repository at a pinned commit.
+
+This departs from LightCraft's policy below, which never downloads such files: it is RePixel's owner's decision for
+this independent project. If storytold adopts RePixel and wants LightCraft's rule, the face tool's download entry
+(`crates/inference/src/feature.rs`) becomes an "add your own file" entry; `models.install` already takes the
+checkpoint with the face finder beside it.
 
 A restorer needs a face detector with landmarks, for alignment. Two Craft apps already have one:
 
@@ -65,7 +83,8 @@ A restorer needs a face detector with landmarks, for alignment. Two Craft apps a
 | YuNet 2023mar (232 KB) | LightCraft (`lightcraft-faces`, with 5-point alignment) | MIT | WIDER FACE |
 
 Under the shared rules, RePixel should reuse one of these from craft-libs rather than add a third copy. Neither is in
-craft-libs yet.
+craft-libs yet, so RePixel uses LightCraft's detector (`lightcraft-faces`) at a pinned commit until it moves there
+([dependency-compatibility.md](dependency-compatibility.md)).
 
 LightCraft's policy for face models is a Craft precedent:
 - Its built-in list holds only models whose terms let the project point at them.

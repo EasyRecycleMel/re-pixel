@@ -11,8 +11,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use clap::{Parser, Subcommand, ValueEnum};
-use repixel_core::{ExportFormat, ExportSpec, JobId, JobState, JpegQuality, ScaleRequest, SourceDetail, UpscaleModel};
-use repixel_engine::{COMMANDS, Command, Engine, JobEntry, Outcome, Services};
+use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
 use repixel_inference::Inference;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -80,6 +80,12 @@ enum Cmd {
         /// (shrink by that much first).
         #[arg(long, default_value = "auto", value_parser = parse_detail)]
         detail: SourceDetail,
+        /// Restore faces after enlarging (needs the face model: `repixel-cli models download faces`).
+        #[arg(long)]
+        faces: bool,
+        /// How much of each restored face to use, in percent.
+        #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]
+        face_strength: u8,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -95,11 +101,40 @@ enum ModelsCmd {
     /// Whether AI upscaling can run, and why not when it cannot.
     Status,
     /// Make a weights file the upscale model: the publisher's .pth checkpoint (converted to safetensors in the
-    /// shared models folder, never executed) or a converted .safetensors.
+    /// shared models folder, never executed) or a converted .safetensors. GFPGANv1.4.pth, with the face finder's file
+    /// beside it, installs the face model.
     Install {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
+    /// Download a model from its publisher and install it. Shows the model's terms and stops unless --accept-terms
+    /// is given.
+    Download {
+        #[arg(value_enum)]
+        model: DownloadArg,
+        /// Accept the model's terms (shown by `repixel-cli models terms`).
+        #[arg(long)]
+        accept_terms: bool,
+    },
+    /// What downloading a model fetches (files, sizes, sites) and on what terms.
+    Terms {
+        #[arg(value_enum)]
+        model: DownloadArg,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DownloadArg {
+    /// The face restorer (GFPGAN v1.4) and its face finder (YuNet).
+    Faces,
+}
+
+impl From<DownloadArg> for DownloadModel {
+    fn from(m: DownloadArg) -> Self {
+        match m {
+            DownloadArg::Faces => DownloadModel::Faces,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,8 +183,16 @@ fn main() -> ExitCode {
         }
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
         Cmd::Models { command: ModelsCmd::Install { file } } => vec![Ok(Command::ModelsInstall { path: file })],
+        Cmd::Models { command: ModelsCmd::Terms { model } } => vec![Ok(Command::ModelsTerms { model: model.into() })],
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: false } } => {
+            // The terms first, then the refusal that says how to accept them.
+            vec![Ok(Command::ModelsTerms { model: model.into() }), Ok(Command::ModelsDownload { model: model.into(), accept_terms: false })]
+        }
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: true } } => {
+            vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true })]
+        }
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
-        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail } => {
+        Cmd::Upscale { files, scale, width, height, out, format, quality, suffix, model, detail, faces, face_strength } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
                 (_, _, Some(height)) => ScaleRequest::Height { height },
@@ -166,7 +209,12 @@ fn main() -> ExitCode {
                     }
                 },
             };
-            let setup = vec![Command::EnhanceSetScale { request }, Command::EnhanceSetModel { model: model.into() }, Command::EnhanceSetDetail { detail }];
+            let setup = vec![
+                Command::EnhanceSetScale { request },
+                Command::EnhanceSetModel { model: model.into() },
+                Command::EnhanceSetDetail { detail },
+                Command::EnhanceSetFaces { faces: FaceRestore { restore: faces, strength: face_strength } },
+            ];
             return upscale(&mut engine, files, setup, ExportSpec { format, suffix }, out, cli.json);
         }
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
@@ -275,7 +323,11 @@ fn follow(engine: &mut Engine, job: JobId, json: bool) -> Option<JobEntry> {
             && shown != Some(done)
             && !json
         {
-            eprint!("\r{} {}: tile {done} of {total}", entry.id, entry.name);
+            match entry.kind {
+                // Downloads count KiB.
+                JobKind::Download => eprint!("\r{} {}: {} of {}", entry.id, entry.name, size(u64::from(done) * 1024), size(u64::from(total) * 1024)),
+                _ => eprint!("\r{} {}: step {done} of {total}", entry.id, entry.name),
+            }
             let _ = std::io::stderr().flush();
             shown = Some(done);
         }
@@ -335,13 +387,36 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
-        Outcome::ModelsStatus { upscale, web_photo } => format!("upscale: {}\nweb photo: {}", availability(upscale), availability(web_photo)),
+        Outcome::ModelsStatus { upscale, web_photo, faces } => {
+            format!("upscale: {}\nweb photo: {}\nfaces: {}", availability(upscale), availability(web_photo), availability(faces))
+        }
         Outcome::Started { job } => describe_job(job),
         Outcome::Jobs { jobs } if jobs.is_empty() => "no jobs".to_owned(),
         Outcome::Jobs { jobs } => jobs.iter().map(describe_job).collect::<Vec<_>>().join("\n"),
         Outcome::Installed { model, bound: true, .. } => format!("installed {model}; upscaling uses it"),
         Outcome::Installed { model, bound: false, .. } => format!("installed {model}; upscaling keeps the model already chosen"),
+        Outcome::FacesInstalled { model, bound: true } => format!("installed {model}; face restoration uses it"),
+        Outcome::FacesInstalled { model, bound: false } => format!("installed {model}; face restoration keeps the model already chosen"),
+        Outcome::Terms { files, bytes } => {
+            let mut lines = vec![format!("downloads {} from its publishers:", size(*bytes))];
+            for f in files {
+                let accept = if f.accept_required { " (must be accepted)" } else { "" };
+                lines.push(format!("  {} ({}, {}): {}{accept}", f.file, size(f.bytes), f.host, f.licence));
+                if let Some(note) = &f.note {
+                    lines.push(format!("    {note}"));
+                }
+                if let Some(url) = &f.url {
+                    lines.push(format!("    {url}"));
+                }
+            }
+            lines.join("\n")
+        }
     }
+}
+
+/// A size in decimal units: "349 MB", "233 KB".
+fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.0} KB", bytes as f64 / 1e3) }
 }
 
 /// "ready (Real-ESRGAN General v3 (4×), runs on Metal GPU)" or "unavailable: why".
@@ -359,14 +434,16 @@ fn availability(a: &repixel_engine::Availability) -> String {
 /// One line about a job: id, kind, image, state, and what an export wrote.
 fn describe_job(job: &JobEntry) -> String {
     let kind = match job.kind {
-        repixel_engine::JobKind::Enhance => "enhance",
-        repixel_engine::JobKind::Export => "export",
+        JobKind::Enhance => "enhance",
+        JobKind::Export => "export",
+        JobKind::Download => "download",
     };
     let state = match &job.state {
         JobState::Queued => "queued".to_owned(),
-        JobState::Running { done, total } => format!("running, tile {done} of {total}"),
-        JobState::Finished => match (&job.output, job.output_bytes) {
-            (Some(name), Some(bytes)) => format!("wrote {name} ({bytes} bytes)"),
+        JobState::Running { done, total } => format!("running, step {done} of {total}"),
+        JobState::Finished => match (&job.output, job.output_bytes, job.kind) {
+            (Some(name), Some(bytes), _) => format!("wrote {name} ({bytes} bytes)"),
+            (Some(model), None, JobKind::Download) => format!("installed {model}"),
             _ => "finished".to_owned(),
         },
         JobState::Failed { message } => format!("failed: {message}"),

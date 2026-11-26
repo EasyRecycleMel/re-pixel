@@ -47,6 +47,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     "https://github.com/storytold/craft-libs",
     "https://github.com/storytold/craft-ai-integrations",
+    "https://github.com/storytold/lightcraft",
     "https://github.com/storytold/egui.git",
     "https://github.com/storytold/winit.git",
 ]

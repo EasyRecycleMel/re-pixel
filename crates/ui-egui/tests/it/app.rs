@@ -283,6 +283,8 @@ fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
     let first = real_png(dir.path(), 20, 12);
     let second = real_png(dir.path(), 12, 20);
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    // Tall enough for the Enhancement panel to show the save option without scrolling (the fixture cannot scroll).
+    fixture.room(craft::egui::Vec2::new(1440.0, 1100.0));
     dispatch(&app, Command::FileOpen { paths: vec![first, second] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
     let save = fixture.by_label("Save each result when it is done").expect("the save option is in the panel");
@@ -329,4 +331,57 @@ fn the_panel_chooses_the_model_and_the_real_detail() {
     fixture.click(&half).settle();
     let detail = app.borrow().as_ref().map(|a| a.engine().state().detail);
     assert_eq!(detail, Some(repixel_core::SourceDetail::Shrink { factor: 2 }));
+}
+
+/// A stand-in face model that is ready and finds no faces.
+struct NoFaces;
+
+impl repixel_enhancement::FaceRestorer for NoFaces {
+    fn ready(&self) -> Result<String, String> {
+        Ok("Face stand-in".into())
+    }
+
+    fn find(&self, _rgb: &[u8], _w: u32, _h: u32) -> Result<Vec<repixel_faces::Face>, String> {
+        Ok(Vec::new())
+    }
+
+    fn start(&self, _rgb: Vec<u8>) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+        Err("no faces to restore".into())
+    }
+}
+
+#[test]
+fn without_the_face_model_the_panel_offers_its_download_and_shows_its_terms_before_it() {
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Restores blurry")));
+    let download = fixture.by_label("Download Face Model\u{2026}").expect("the panel offers the face model's download");
+    fixture.click(&download).settle();
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("GFPGANv1.4.pth")));
+    assert!(shown.iter().any(|t| t.starts_with("GFPGANv1.4.pth")), "the window names each file: {shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("No licence stated")), "and its terms: {shown:?}");
+    // Download does nothing until the terms are accepted: the window stays, nothing is asked of the engine.
+    let download = fixture.by_label("Download").expect("the window has a Download button");
+    fixture.click(&download).settle();
+    assert!(texts(&fixture).iter().any(|t| t.starts_with("GFPGANv1.4.pth")), "still open");
+    assert!(app.borrow().as_ref().is_some_and(|a| a.last_error().is_none()));
+    let accept = fixture.by_label("I accept these terms for my own use").expect("the terms are accepted with a check box");
+    fixture.click(&accept).settle();
+    // Accepted, the download is asked for; without the shared AI layer (this test's engine) it is refused, and the
+    // window says why.
+    let download = fixture.by_label("Download").unwrap();
+    fixture.click(&download).settle();
+    let error = app.borrow().as_ref().and_then(|a| a.last_error().map(str::to_owned));
+    assert!(error.is_some_and(|e| e.contains("not available")));
+}
+
+#[test]
+fn with_the_face_model_restore_faces_is_switched_on_from_the_panel() {
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)).with_faces(Arc::new(NoFaces)), None);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Face stand-in"));
+    let restore = fixture.by_label("Restore faces").expect("the panel has the face switch");
+    fixture.click(&restore).settle();
+    let faces = app.borrow().as_ref().map(|a| a.engine().state().faces);
+    assert_eq!(faces.map(|f| f.restore), Some(true));
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Strength"));
+    assert!(shown.iter().any(|t| t == "Strength"), "the strength shows once faces are restored: {shown:?}");
 }

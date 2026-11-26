@@ -26,11 +26,16 @@ craft-ai-native = { git = "https://github.com/storytold/craft-ai-integrations", 
 craft-ai-egui = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
 craft-ai-engine = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
 craft-ai-features = { git = "https://github.com/storytold/craft-ai-integrations", rev = "a822ad5b4db2c0dcd7a43bb62d6d75251fd3f8b5" }
+# LightCraft's face finder (YuNet on its own checked pure-Rust interpreter), at one reviewed commit. A departure from
+# shared rule 9 (an app should not depend on another app's crates) until the detector moves into craft-libs; see
+# docs/dependency-compatibility.md.
+lightcraft-faces = { git = "https://github.com/storytold/lightcraft", rev = "ea033fbe1c6dacdc7e1e99ee5a3e9fa0ce35d78c" }
 
 # internal
 repixel-core = { path = "crates/core" }
 repixel-image-io = { path = "crates/image-io" }
 repixel-tiling = { path = "crates/tiling" }
+repixel-faces = { path = "crates/faces" }
 repixel-upscale-candle = { path = "crates/upscale-candle" }
 repixel-upscale-burn = { path = "crates/upscale-burn" }
 repixel-enhancement = { path = "crates/enhancement" }
@@ -45,6 +50,7 @@ thiserror = "2"
 proptest = "1"
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

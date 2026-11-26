@@ -1,5 +1,6 @@
 //! The runner on the Craft AI engine contract: `ModelRunner` describes and loads, `LoadedModel` runs one request.
 
+use crate::gfpgan::{FACE_SIDE, Gfpgan};
 use crate::net::Net;
 use crate::plksr::RealPlksr;
 use crate::{ENGINE, MODEL_ID, MODEL_LABEL};
@@ -12,8 +13,10 @@ use craft_ai_features::GpuVendor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-/// The largest weights file the runner loads.
+/// The largest upscaler weights file the runner loads.
 const MAX_WEIGHTS_BYTES: u64 = 256 << 20;
+/// The largest face-restorer weights file: GFPGAN v1.4 is about 350 MB.
+const MAX_FACE_WEIGHTS_BYTES: u64 = 512 << 20;
 /// The largest input the runner takes in one request, in pixels: a tile, not a whole photo (RePixel tiles).
 pub const MAX_INPUT_PIXELS: u64 = 1024 * 1024;
 
@@ -46,13 +49,17 @@ pub enum Kind {
     Srvgg,
     /// RealPLKSR (`feats.N` tensors).
     RealPlksr,
+    /// GFPGAN, the face restorer (`conv_body_first`, `stylegan_decoder`).
+    Gfpgan,
 }
 
 impl Kind {
     /// The network the safetensors file at `weights` holds, from its tensor names; `None` for anything else.
     pub fn of_file(weights: &Path) -> Option<Kind> {
         let bytes = std::fs::read(weights).ok()?;
-        if RealPlksr::recognises(&bytes) {
+        if Gfpgan::recognises(&bytes) {
+            Some(Kind::Gfpgan)
+        } else if RealPlksr::recognises(&bytes) {
             Some(Kind::RealPlksr)
         } else if safetensors::SafeTensors::deserialize(&bytes).is_ok_and(|st| st.tensor("body.0.weight").is_ok()) {
             Some(Kind::Srvgg)
@@ -70,6 +77,45 @@ pub struct SrvggBurnRunner {
 /// A RealPLKSR model on Burn (the web-photo model).
 pub struct PlksrBurnRunner {
     info: ModelInfo,
+}
+
+/// GFPGAN, the face restorer, on Burn.
+pub struct GfpganBurnRunner {
+    info: ModelInfo,
+}
+
+impl GfpganBurnRunner {
+    /// The face restorer's runner: capability `image.restore-face`, one aligned `Source` face in.
+    pub fn new() -> Result<Self, AiError> {
+        let id = ModelId::new(crate::FACE_MODEL_ID).map_err(|e| AiError::invalid(e.to_string()))?;
+        let capability = CapabilityId::parse(crate::FACE_CAPABILITY).map_err(|e| AiError::invalid(e.to_string()))?;
+        let spec = CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source);
+        Ok(GfpganBurnRunner { info: ModelInfo::new(id, crate::FACE_LABEL).with(spec) })
+    }
+}
+
+impl ModelRunner for GfpganBurnRunner {
+    fn engine(&self) -> &str {
+        ENGINE
+    }
+
+    fn model(&self) -> ModelInfo {
+        self.info.clone()
+    }
+
+    fn accelerators(&self) -> &[GpuVendor] {
+        if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
+    }
+
+    fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
+        Ok(Box::new(LoadedBurn::load_as(weights, Kind::Gfpgan)?))
+    }
+
+    fn memory_needed(&self, weights: &Path) -> Option<u64> {
+        // The weights, plus the largest activations: 64 features at 512 × 512, a few alive at once.
+        let file = std::fs::metadata(weights).ok()?.len();
+        Some(file + (FACE_SIDE * FACE_SIDE * 64 * 4 * 6) as u64)
+    }
 }
 
 fn upscale_info(id: &str, label: &str) -> Result<ModelInfo, AiError> {
@@ -145,6 +191,7 @@ impl ModelRunner for SrvggBurnRunner {
 enum Network {
     Srvgg(Net),
     RealPlksr(Box<RealPlksr>),
+    Gfpgan(Box<Gfpgan>),
 }
 
 /// The loaded network on the GPU.
@@ -156,14 +203,15 @@ pub struct LoadedBurn {
 impl LoadedBurn {
     /// Loads the safetensors file at `weights` onto the default GPU device as whichever network it holds.
     pub fn load(weights: &Path) -> Result<Self, AiError> {
-        let kind = Kind::of_file(weights).ok_or_else(|| AiError::unsupported("This is not a model this route runs (Real-ESRGAN General v3 or RealPLKSR)."))?;
+        let kind =
+            Kind::of_file(weights).ok_or_else(|| AiError::unsupported("This is not a model this route runs (Real-ESRGAN General v3, RealPLKSR or GFPGAN)."))?;
         LoadedBurn::load_as(weights, kind)
     }
 
     /// Loads the safetensors file at `weights` onto the default GPU device, checking that it is the `kind` network.
     pub fn load_as(weights: &Path, kind: Kind) -> Result<Self, AiError> {
         let len = std::fs::metadata(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?.len();
-        if len > MAX_WEIGHTS_BYTES {
+        if len > if kind == Kind::Gfpgan { MAX_FACE_WEIGHTS_BYTES } else { MAX_WEIGHTS_BYTES } {
             return Err(AiError::unsupported("The model file is far larger than the models this route runs."));
         }
         let bytes = std::fs::read(weights).map_err(|_| AiError::unsupported("The model file is not readable."))?;
@@ -180,6 +228,10 @@ impl LoadedBurn {
                 .ok_or_else(|| card_failed("loading the model"))?
                 .map(|net| Network::RealPlksr(Box::new(net)))
                 .map_err(|e| AiError::unsupported(format!("This is not a RealPLKSR model: {e}")))?,
+            Kind::Gfpgan => guarded(|| Gfpgan::from_safetensors(&bytes, &device))
+                .ok_or_else(|| card_failed("loading the model"))?
+                .map(|net| Network::Gfpgan(Box::new(net)))
+                .map_err(|e| AiError::unsupported(format!("This is not GFPGAN v1.4: {e}")))?,
         };
         Ok(LoadedBurn { net, device })
     }
@@ -194,16 +246,37 @@ impl LoadedBurn {
         guarded(|| match &self.net {
             Network::Srvgg(net) => net.upscale_rgb(rgb, wu, hu, device),
             Network::RealPlksr(net) => net.upscale_rgb(rgb, wu, hu, device),
+            Network::Gfpgan(net) if wu == FACE_SIDE && hu == FACE_SIDE => net.restore_rgb(rgb, device),
+            Network::Gfpgan(_) => None,
         })
         .flatten()
         .ok_or_else(|| card_failed("upscaling"))
     }
 
-    /// The network's scale.
+    /// The network's scale (1 for the face restorer).
     pub fn scale(&self) -> u32 {
         match &self.net {
             Network::Srvgg(net) => net.scale as u32,
             Network::RealPlksr(net) => net.scale as u32,
+            Network::Gfpgan(_) => 1,
+        }
+    }
+
+    /// Restores one aligned face: RGB8, [`FACE_SIDE`] square.
+    pub fn restore_face(&self, rgb: &[u8]) -> Result<Vec<u8>, AiError> {
+        if !matches!(self.net, Network::Gfpgan(_)) {
+            return Err(AiError::unsupported("This model does not restore faces."));
+        }
+        let side = FACE_SIDE as u32;
+        self.upscale_rgb(rgb, side, side)
+    }
+
+    /// The face restorer's raw output (`-1..1`, planar, not clamped) for planar `-1..1` input: for checking the
+    /// network against another runtime.
+    pub fn face_forward_planar(&self, planar: Vec<f32>) -> Option<Vec<f32>> {
+        match &self.net {
+            Network::Gfpgan(net) => guarded(|| net.forward_planar(planar, &self.device)).flatten(),
+            _ => None,
         }
     }
 }
@@ -219,6 +292,9 @@ impl LoadedModel for LoadedBurn {
         let (w, h) = image.dimensions();
         if u64::from(w) * u64::from(h) > MAX_INPUT_PIXELS {
             return Err(AiError::invalid("The picture is larger than one tile; send it in tiles."));
+        }
+        if matches!(self.net, Network::Gfpgan(_)) && (w as usize != FACE_SIDE || h as usize != FACE_SIDE) {
+            return Err(AiError::invalid("The face restorer takes one aligned face of 512 × 512 pixels."));
         }
         let rgb = image.convert(ChannelLayout::Rgb, codecs::SampleType::U8).into_data();
         ctx.progress(10);

@@ -7195,6 +7195,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightcraft-faces"
+version = "0.21.1"
+source = "git+https://github.com/storytold/lightcraft?rev=ea033fbe1c6dacdc7e1e99ee5a3e9fa0ce35d78c#ea033fbe1c6dacdc7e1e99ee5a3e9fa0ce35d78c"
+dependencies = [
+ "matrixmultiply",
+ "ndarray 0.17.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9673,6 +9687,7 @@ version = "0.1.0"
 dependencies = [
  "repixel-core",
  "repixel-enhancement",
+ "repixel-faces",
  "repixel-image-io",
  "repixel-inference",
  "serde",
@@ -9688,8 +9703,18 @@ dependencies = [
  "craft",
  "proptest",
  "repixel-core",
+ "repixel-faces",
  "repixel-inference",
  "repixel-tiling",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "repixel-faces"
+version = "0.1.0"
+dependencies = [
+ "lightcraft-faces",
+ "proptest",
  "thiserror 2.0.21",
 ]
 
@@ -9716,6 +9741,7 @@ dependencies = [
  "repixel-core",
  "repixel-upscale-burn",
  "repixel-upscale-candle",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -9737,6 +9763,7 @@ dependencies = [
  "repixel-core",
  "repixel-engine",
  "repixel-enhancement",
+ "repixel-faces",
  "repixel-image-io",
  "repixel-inference",
  "serde",

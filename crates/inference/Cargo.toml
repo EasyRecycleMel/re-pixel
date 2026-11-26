@@ -1,6 +1,6 @@
 [package]
 name = "repixel-inference"
-description = "RePixel L2: the adapter between RePixel's enhancement requests and the shared Craft AI client (craft-ai-integrations). Declares the upscale role and tool, registers the Candle upscaler with the client, installs its weights through the shared tool desk, and runs tiles as client jobs. Not an AI runtime of its own."
+description = "RePixel L2: the adapter between RePixel's enhancement requests and the shared Craft AI client (craft-ai-integrations). Declares the upscale, web-photo and face roles and tools, registers the Candle and Burn runners with the client, installs weights through the shared tool desk, downloads the face model from its publishers once its terms are accepted, and runs tiles and faces as client jobs. Not an AI runtime of its own."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,6 +19,7 @@ craft-ai-native = { workspace = true }
 repixel-core = { workspace = true }
 repixel-upscale-burn = { workspace = true }
 repixel-upscale-candle = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

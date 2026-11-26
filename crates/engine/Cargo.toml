@@ -21,3 +21,5 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The face record the stand-in face model returns.
+repixel-faces = { workspace = true }

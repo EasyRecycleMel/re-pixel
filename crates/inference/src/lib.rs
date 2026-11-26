@@ -14,12 +14,14 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod faces;
 mod feature;
 mod tile;
 
+pub use faces::{FaceDownload, FacesInstalled, Terms, face_download};
 pub use feature::{
-    SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256, WEIGHTS_FILE, WEIGHTS_FOLDER, upscale_feature,
-    web_photo_feature,
+    FACE_DETECTOR_FILE, FACE_FILE, FACE_FOLDER, FACE_WEIGHTS_FILE, SOURCE_BYTES, SOURCE_FILE, SOURCE_SHA256, WEB_PHOTO_BYTES, WEB_PHOTO_FILE, WEB_PHOTO_SHA256,
+    WEIGHTS_FILE, WEIGHTS_FOLDER, face_feature, upscale_feature, web_photo_feature,
 };
 pub use repixel_core::UpscaleModel;
 pub use tile::{TileJob, TilePoll};
@@ -41,6 +43,12 @@ pub const UPSCALE_ROLE: &str = "upscale-image";
 
 /// The role id of the web-photo model.
 pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
+
+/// The role id of face restoration.
+pub const FACE_ROLE: &str = "restore-faces";
+
+/// The side of the aligned face the face tool takes and gives.
+pub const FACE_SIDE: u32 = repixel_upscale_burn::FACE_SIDE as u32;
 
 /// The well-known capability the upscale role asks for (craft-ai-core `capability::WELL_KNOWN`).
 pub const UPSCALE_CAPABILITY: &str = "image.upscale";
@@ -110,6 +118,13 @@ pub fn web_photo_role() -> Result<Role, InferenceError> {
     Ok(Role { id, label: "Upscale web photo".to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
+/// The face role: capability `image.restore-face`, one aligned face in.
+pub fn face_role() -> Result<Role, InferenceError> {
+    let id = RoleId::new(FACE_ROLE).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    let capability = CapabilityId::parse(repixel_upscale_burn::FACE_CAPABILITY).map_err(|e| InferenceError::Setup(e.to_string()))?;
+    Ok(Role { id, label: "Restore faces".to_owned(), capability, inputs: vec![InputRole::Source] })
+}
+
 /// The provider factory: everything the shared layer builds in, plus RePixel's Candle and Burn runners.
 fn factory() -> ProviderFactory {
     let mut factory = ProviderFactory::standard();
@@ -127,6 +142,7 @@ pub struct Inference {
     client: AiClient,
     upscale: Role,
     web_photo: Role,
+    faces: Role,
     /// The shared store file, for installs.
     store: PathBuf,
     /// Where installed weights go.
@@ -143,7 +159,7 @@ impl Inference {
         let models =
             craft_ai_native::paths::suggested_models_dir().ok_or_else(|| InferenceError::Setup("this system reports no settings folder".to_owned()))?;
         let client = AiClient::standard(app.clone()).map_err(|e| InferenceError::Setup(e.to_string()))?.with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, store, models })
+        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, faces: face_role()?, store, models })
     }
 
     /// A client over the shared store file at `store`, with secrets read only from the environment and installed
@@ -153,7 +169,7 @@ impl Inference {
         let store = store.into();
         let models = store.parent().map_or_else(|| PathBuf::from("models"), |p| p.join("models"));
         let client = AiClient::new(app.clone(), SharedStore::new(&store), Arc::new(EnvStore::new())).with_factory(factory());
-        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, store, models })
+        Ok(Inference { app, client, upscale: upscale_role()?, web_photo: web_photo_role()?, faces: face_role()?, store, models })
     }
 
     /// The role of `model`.
@@ -170,6 +186,24 @@ impl Inference {
             RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
+    }
+
+    /// Whether faces can be restored now, as the shared client resolves the face tool.
+    pub fn face_status(&self) -> UpscaleStatus {
+        match self.client.status(&self.faces) {
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
+        }
+    }
+
+    /// Starts restoring one aligned face — [`FACE_SIDE`] square RGB8 pixels — as a job of the shared client.
+    pub fn start_face(&self, rgb: Vec<u8>) -> Result<TileJob, InferenceError> {
+        let png = tile::encode_rgb(rgb, FACE_SIDE, FACE_SIDE).map_err(InferenceError::Run)?;
+        let payload = Payload::inline("image/png", png).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let request = Request::new(self.faces.capability.clone()).with_input(InputRole::Source, payload);
+        let plan = self.client.plan(&self.faces, request).map_err(|e| InferenceError::Run(e.to_string()))?;
+        let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
+        Ok(TileJob::new(job))
     }
 
     /// Where `model` runs on this computer, in a few words ("Metal GPU").
