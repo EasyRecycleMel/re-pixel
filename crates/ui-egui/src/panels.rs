@@ -6,11 +6,11 @@
 //! dispatches commands; none writes state itself.
 
 use crate::app::{ExportWindow, RePixelApp};
-use crate::commands::{EnhanceCommands, FileCommands};
+use crate::commands::{EnhanceCommands, FileCommands, PanelCommands};
 use crate::viewport::{Layer, Scene};
 use craft::behavior::kurbo::Size;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, PixelSize, Selection};
-use craft::egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
+use craft::egui::{Align, CursorIcon, Id, Key, Layout, Rangef, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use craft::theme::TypeRole;
 use craft::theme::variant::Variant;
 use craft::ui::bars::{Bar, BarKind, StatusProgress, StatusReadout, StatusValues};
@@ -45,9 +45,16 @@ const SIDE_WIDTH: f32 = 340.0;
 const SIDE_SHARE: f32 = 0.4;
 /// The height of the navigator's preview box at the top of the settings column, in points.
 const NAVIGATOR_HEIGHT: f32 = 176.0;
-/// The image list's height under the viewport, in points, and the most of the body it takes.
+/// The image list's height under the view bar, in points, and the most of the body it takes, until its divider is
+/// moved. More images scroll in it; the list does not grow.
 const QUEUE_HEIGHT: f32 = 200.0;
 const QUEUE_SHARE: f32 = 0.4;
+/// The least the image list keeps under the view bar (its header and a row) and the least the viewport keeps above
+/// it, in points, however the divider is dragged.
+const QUEUE_MIN: f32 = 80.0;
+const VIEWPORT_MIN: f32 = 160.0;
+/// The view bar's height until it has been drawn once, in points.
+const VIEW_BAR_GUESS: f32 = 40.0;
 
 /// The image list's columns.
 const CHECK: ColumnKey = ColumnKey::new("check");
@@ -217,30 +224,95 @@ pub(crate) fn body(ui: &mut Ui, app: &mut RePixelApp) {
     }
 }
 
-/// The main column in `room`: the viewport, the view bar at its foot and the image list under that.
+/// The main column in `room`: the viewport, then the view bar with the image list under it. With the list shown, a
+/// divider between the viewport and the view bar sets the list's height; with it hidden, the view bar sits at the
+/// foot.
 fn main_column(ui: &mut Ui, app: &mut RePixelApp, room: Rect) {
-    let list = if app.queue_shown() { QUEUE_HEIGHT.min(room.height() * QUEUE_SHARE) } else { 0.0 };
-    let above = Rect::from_min_max(room.min, pos2(room.max.x, room.max.y - list));
-    // The view bar sits at the foot of the room above the list; the viewport takes what it leaves.
-    let mut bar_top = above.max.y;
-    ui.scope_builder(UiBuilder::new().max_rect(above).layout(Layout::bottom_up(Align::Min)), |ui| {
-        view_bar(ui, app);
-        bar_top = ui.min_rect().top();
-    });
-    let viewport = Rect::from_min_max(above.min, pos2(above.max.x, bar_top));
-    ui.scope_builder(UiBuilder::new().max_rect(viewport), |ui| {
-        let _ = CanvasPanel::new().show(ui, |ui, _| canvas(ui, app));
-    });
-    // Over the canvas, drawn after it so it takes the clicks in its corner.
-    enhance_button(ui, app, viewport);
-    if list > 0.0 {
-        let below = Rect::from_min_max(pos2(room.min.x, above.max.y), room.max);
-        ui.scope_builder(UiBuilder::new().max_rect(below), |ui| queue(ui, app));
+    if !app.queue_shown() {
+        let mut bar_top = room.max.y;
+        ui.scope_builder(UiBuilder::new().max_rect(room).layout(Layout::bottom_up(Align::Min)), |ui| {
+            view_bar(ui, app);
+            bar_top = ui.min_rect().top();
+        });
+        viewport(ui, app, Rect::from_min_max(room.min, pos2(room.max.x, bar_top)));
+        return;
+    }
+    let bar = if app.view_bar_height > 0.0 { app.view_bar_height } else { VIEW_BAR_GUESS };
+    let list = app.queue_height().unwrap_or_else(|| QUEUE_HEIGHT.min(room.height() * QUEUE_SHARE));
+    // The divider's reach: the viewport keeps its least height above it, the list its header and a row under the bar.
+    let reach = Rangef::new(room.min.y + VIEWPORT_MIN, room.max.y - bar - QUEUE_MIN);
+    let reach = if reach.min <= reach.max { reach } else { Rangef::point(room.max.y - bar - QUEUE_MIN) };
+    let edge = (room.max.y - bar - list).clamp(reach.min, reach.max);
+    viewport(ui, app, Rect::from_min_max(room.min, pos2(room.max.x, edge)));
+    images(ui, app, Rect::from_min_max(pos2(room.min.x, edge), room.max));
+    let label = app.tr().t("Resize image list");
+    if let Some(to) = list_divider(ui, &label, room, edge, reach) {
+        let bar = if app.view_bar_height > 0.0 { app.view_bar_height } else { VIEW_BAR_GUESS };
+        app.set_queue_height((room.max.y - to - bar).max(QUEUE_MIN));
     }
 }
 
-/// The view bar under the viewport: opening images and the image count at the start; the comparison, Fit on Screen
-/// and the zoom at the end.
+/// How far the up and down arrows move the image list's divider, in points, and how far its grip reaches above the
+/// edge it sits on (the viewport's side, so presses on the view bar stay the bar's).
+const DIVIDER_STEP: f32 = 16.0;
+const DIVIDER_GRIP: f32 = 6.0;
+
+/// The divider on the edge between the viewport and the view bar, drawn after both so it takes the presses along
+/// that edge: dragged, or moved with the up and down arrows once focused (a click focuses it). It reads as a slider
+/// named `label` whose value is the list's height. Returns where it was moved to, within `reach`.
+fn list_divider(ui: &mut Ui, label: &str, room: Rect, edge: f32, reach: Rangef) -> Option<f32> {
+    let grip = Rect::from_x_y_ranges(room.x_range(), Rangef::new(edge - DIVIDER_GRIP, edge + 1.0));
+    let response = ui.interact(grip, Id::unique("repixel-list-divider"), Sense::click_and_drag());
+    if response.clicked() || response.drag_started() {
+        response.request_focus();
+    }
+    let mut to = response.interact_pointer_pos().filter(|_| response.dragged()).map(|p| p.y);
+    if response.has_focus() {
+        let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if up {
+            to = Some(edge - DIVIDER_STEP);
+        }
+        if down {
+            to = Some(edge + DIVIDER_STEP);
+        }
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    let value = f64::from(room.max.y - edge);
+    let name = label.to_owned();
+    response.widget_info(|| WidgetInfo::slider(true, value, name.clone()));
+    // At rest the view bar's own edge shows; under the pointer, while dragged or focused, the selection colour.
+    if response.hovered() || response.dragged() || response.has_focus() {
+        let stroke = ui.visuals().selection.stroke;
+        ui.painter().hline(room.x_range(), edge, Stroke::new(2.0, stroke.color));
+    }
+    to.map(|y| y.clamp(reach.min, reach.max)).filter(|y| (y - edge).abs() > 0.5)
+}
+
+/// The viewport in `rect`, with Enhance in its corner.
+fn viewport(ui: &mut Ui, app: &mut RePixelApp, rect: Rect) {
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        let _ = CanvasPanel::new().show(ui, |ui, _| canvas(ui, app));
+    });
+    // Over the canvas, drawn after it so it takes the clicks in its corner.
+    enhance_button(ui, app, rect);
+}
+
+/// The view bar at the top of `rect` and the image list under it, scrolling when the images do not fit.
+fn images(ui: &mut Ui, app: &mut RePixelApp, rect: Rect) {
+    let mut bar_bottom = rect.min.y;
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
+        view_bar(ui, app);
+        bar_bottom = ui.min_rect().bottom();
+    });
+    app.view_bar_height = bar_bottom - rect.min.y;
+    let list = Rect::from_min_max(pos2(rect.min.x, bar_bottom), rect.max);
+    ui.scope_builder(UiBuilder::new().max_rect(list), |ui| queue(ui, app));
+}
+
+/// The view bar under the viewport: the arrow that shows or hides the image list, opening images and the image count
+/// at the start; the comparison, Fit on Screen and the zoom at the end.
 fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
@@ -262,6 +334,8 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     let mut fit = false;
     let mut comparison = None;
     let mut open = None;
+    let list_shown = app.queue_shown();
+    let mut toggle_list = false;
     let _ = Bar::new(tr.t("View"), BarKind::Options)
         .trailing(|ui, _| {
             let out = Segmented::new(tr.t("Compare"), Bind::given(current), &entries).enabled(has_image).show(ui);
@@ -275,6 +349,12 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
             }
         })
         .show(ui, |ui, _| {
+            // Down while the list shows (it folds down), up while it is hidden (it comes back up).
+            let (icon, label) = if list_shown { ("chevron_down", "Hide Image List") } else { ("chevron_up", "Show Image List") };
+            if IconButton::new(IconId::new(icon)).label(tr.t(label)).show(ui).clicked() {
+                toggle_list = true;
+            }
+            Divider::vertical().show(ui);
             if Button::command(FileCommands::OpenImages).icon(IconId::new("plus")).enabled(can_pick).show(ui).clicked() {
                 open = Some(false);
             }
@@ -295,6 +375,9 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     }
     if let Some(folder) = open {
         app.pick(folder);
+    }
+    if toggle_list {
+        app.run_command(&PanelCommands::Queue.into());
     }
 }
 

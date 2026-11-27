@@ -95,6 +95,8 @@ pub struct RePixelApp {
     notice: Option<String>,
     /// The Enhancement panel's field drafts, kept between passes.
     pub(crate) drafts: panels::Drafts,
+    /// The view bar's height as last drawn, so the image list's divider can be placed above it; 0 until drawn.
+    pub(crate) view_bar_height: f32,
     /// What `models.status` reported at start: read once, since it reads the shared store from disk.
     models: BTreeMap<UpscaleModel, Availability>,
     /// Whether faces can be restored, as `models.status` last reported.
@@ -167,6 +169,7 @@ impl RePixelApp {
             last_error: None,
             notice: None,
             drafts: panels::Drafts::default(),
+            view_bar_height: 0.0,
             models,
             faces,
             denoise,
@@ -545,6 +548,19 @@ impl RePixelApp {
     /// Whether the image list under the viewport shows.
     pub(crate) fn queue_shown(&self) -> bool {
         self.settings.get().interface.queue
+    }
+
+    /// The image list's height as its divider left it, if it was moved.
+    pub(crate) fn queue_height(&self) -> Option<f32> {
+        let height = self.settings.get().interface.queue_height;
+        (height.is_finite() && height > 0.0).then_some(height)
+    }
+
+    /// Keeps the image list's height (saved shortly after, and on quit).
+    pub(crate) fn set_queue_height(&mut self, height: f32) {
+        if height.is_finite() && height > 0.0 {
+            self.settings.update(|p| p.interface.queue_height = height);
+        }
     }
 
     /// Each command's enabled and checked state, for the menus and the command palette.

@@ -106,14 +106,16 @@ downloader, model registry or provider abstraction of its own.
 the framework's `shell::app::run` (`ShellApp`), installs the framework host (dialog service, job threads) and
 builds an `AppShell` on the framework's Graphite theme (dark by default): a status bar (`Bar` with the framework's
 zoom and document readout, the queue position, AI availability) and, under a drop target, a body of fixed regions
-(`crates/ui-egui/src/panels.rs`). The main column holds the canvas, a view bar under it (`Bar`: Open Images and Open
+(`crates/ui-egui/src/panels.rs`). The main column holds the canvas and, under a divider that sets the image list's
+height, a view bar (`Bar`: the arrow that hides or shows the image list, Open Images and Open
 Folder with the image count; the comparison as icon segments, Fit on Screen and the framework's `NavigatorZoomRow`)
 and the image list at its foot (a framework `Table`: a check box, thumbnail and name, original size, scale, output
 size, model, faces, status and a remove button per row). Enhance sits in the viewport's bottom-right corner. The
 settings column at the end edge holds the framework `Navigator` over the selected image and a `Panel` whose body
 scrolls (the image's size and output size, then `Section`s for the model, size, adjustments, faces and the image's
 facts) with Export pinned in its footer; Export opens a framework `Dialog` with the export choices (format and
-quality, name suffix, folder). The Window menu shows or hides the settings column and the image list.
+quality, name suffix, folder). The Window menu shows or hides the settings column and the image list; the image list's height is kept in the
+settings (`interface.queueHeight`) and more images scroll in it.
 
 Menus (`crates/ui-egui/src/menus.rs`) are one craft-menu model laid out per platform: the system menu bar on macOS,
 the framework's in-window bar elsewhere. Every item, button and key runs a registered command

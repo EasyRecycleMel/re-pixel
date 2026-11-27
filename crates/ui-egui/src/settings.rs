@@ -54,13 +54,15 @@ pub struct Interface {
     pub appearance: String,
     /// Whether the settings column at the end edge shows. Not shown in Preferences (Window menu).
     pub side_panel: bool,
-    /// Whether the image list under the viewport shows. Not shown in Preferences (Window menu).
+    /// Whether the image list under the viewport shows. Not shown in Preferences (Window menu, the view bar's arrow).
     pub queue: bool,
+    /// The image list's height in points, as its divider was dragged; 0 for the default. Not shown in Preferences.
+    pub queue_height: f32,
 }
 
 impl Default for Interface {
     fn default() -> Self {
-        Interface { appearance: "dark".to_owned(), side_panel: true, queue: true }
+        Interface { appearance: "dark".to_owned(), side_panel: true, queue: true, queue_height: 0.0 }
     }
 }
 
@@ -135,6 +137,7 @@ pub(crate) fn document(saved: Prefs) -> Option<SettingsDocument<Prefs>> {
         SettingRule::new("interface.appearance").label("Appearance").choices(&[("dark", "Dark"), ("light", "Light"), ("system", "Match System")]),
         SettingRule::new("interface.sidePanel").hidden(),
         SettingRule::new("interface.queue").hidden(),
+        SettingRule::new("interface.queueHeight").hidden(),
         SettingRule::new("enhancement.defaultScale").label("Default scale").help("The scale factor a new session starts at: 1, 2, 4, 6 or 8.").choices(&[
             ("1", "1\u{d7}"),
             ("2", "2\u{d7}"),

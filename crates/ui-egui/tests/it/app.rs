@@ -321,6 +321,37 @@ fn enhance_and_export_follow_the_selection_and_enhance_runs_every_selected_image
 }
 
 #[test]
+fn the_image_list_hides_from_the_view_bar_resizes_from_its_divider_and_scrolls_instead_of_growing() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = real_png(dir.path(), 20, 12);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![first] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    let list = |fixture: &Fixture| fixture.by_label("Queue").expect("the image list shows").rect.height();
+    let at_first = list(&fixture);
+    let more: Vec<PathBuf> = (0..12).map(|_| real_png(dir.path(), 12, 8)).collect();
+    dispatch(&app, Command::FileOpen { paths: more });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "13 images"));
+    assert!((list(&fixture) - at_first).abs() < 1.0, "more images scroll in the list; it does not grow");
+    // The divider above the view bar sets the list's height, by the keyboard too.
+    let divider = fixture.by_label("Resize image list").expect("the divider is in the accessibility tree");
+    fixture.click(&divider).settle();
+    for _ in 0..5 {
+        fixture.key(craft::egui::Key::ArrowUp, craft::egui::Modifiers::NONE).settle();
+    }
+    assert!(list(&fixture) > at_first + 1.0, "moving the divider up makes the list taller");
+    // The arrow at the start of the view bar hides the list and brings it back, at the height it was given.
+    let taller = list(&fixture);
+    let hide = fixture.by_label("Hide Image List").expect("the view bar's arrow hides the list");
+    fixture.click(&hide).settle();
+    assert!(fixture.by_label("Queue").is_none(), "the list is hidden");
+    assert!(fixture.by_label("Open Images\u{2026}").is_some(), "the view bar stays");
+    let show = fixture.by_label("Show Image List").expect("the arrow brings it back");
+    fixture.click(&show).settle();
+    assert!((list(&fixture) - taller).abs() < 1.0, "the list comes back at its height");
+}
+
+#[test]
 fn export_asks_for_its_choices_in_a_window_and_keeps_them_only_when_exporting() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 20, 12);
