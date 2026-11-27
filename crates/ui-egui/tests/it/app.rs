@@ -319,6 +319,30 @@ fn enhance_and_export_follow_the_selection_and_enhance_runs_every_selected_image
 }
 
 #[test]
+fn the_check_boxes_add_images_to_the_selection_and_take_them_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (real_png(dir.path(), 20, 12), real_png(dir.path(), 12, 20));
+    let name = second.file_name().and_then(|n| n.to_str()).unwrap().to_owned();
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![first, second] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Enhance this image"));
+    let selected = |app: &Shared| app.borrow().as_ref().map_or(0, |a| a.engine().state().selection.len());
+    let check = fixture.by_label(&format!("Select {name}")).expect("each row has a check box");
+    fixture.click(&check).settle();
+    assert_eq!(selected(&app), 2, "checking a row adds its image to the selection");
+    assert!(texts(&fixture).iter().any(|t| t == "Enhance 2 images"));
+    let check = fixture.by_label(&format!("Select {name}")).unwrap();
+    fixture.click(&check).settle();
+    assert_eq!(selected(&app), 1, "clearing it takes the image out");
+    let all = fixture.by_label("Select all images").expect("the header has a check box for every image");
+    fixture.click(&all).settle();
+    assert_eq!(selected(&app), 2, "the header's box selects every image");
+    let all = fixture.by_label("Select all images").unwrap();
+    fixture.click(&all).settle();
+    assert_eq!(selected(&app), 1, "clearing it leaves only the image shown");
+}
+
+#[test]
 fn a_custom_width_sets_the_output_size() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 40, 30);

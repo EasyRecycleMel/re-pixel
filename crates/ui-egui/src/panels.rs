@@ -9,7 +9,7 @@ use crate::app::RePixelApp;
 use crate::commands::{EnhanceCommands, FileCommands};
 use crate::viewport::{Layer, Scene};
 use craft::behavior::kurbo::Size;
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PixelSize, Selection};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, PixelSize, Selection};
 use craft::egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 use craft::theme::TypeRole;
 use craft::theme::variant::Variant;
@@ -17,11 +17,14 @@ use craft::ui::bars::{Bar, BarKind, StatusProgress, StatusReadout, StatusValues}
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{AppPaint, Navigator, NavigatorPreview, NavigatorZoomRow, ProxyColor, ViewCommands};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
-use craft::ui::contract::{Bind, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{
+    Bind, CollectionEvent, ColumnKind, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SweepApply,
+    SweepStep, ToggleColumn, ToggleEdit,
+};
 use craft::ui::display::{Divider, Progress, Shade, Spinner, Text};
 use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{ListRow, ThumbAspect, ThumbSize};
+use craft::ui::list::{ListRow, ThumbAspect, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::popover::DropVeil;
 use craft::ui::sections::{Panel, Section};
 use craft::ui::shell::CanvasPanel;
@@ -46,6 +49,7 @@ const QUEUE_HEIGHT: f32 = 200.0;
 const QUEUE_SHARE: f32 = 0.4;
 
 /// The image list's columns.
+const CHECK: ColumnKey = ColumnKey::new("check");
 const NAME: ColumnKey = ColumnKey::new("name");
 const SOURCE: ColumnKey = ColumnKey::new("source");
 const SCALE: ColumnKey = ColumnKey::new("scale");
@@ -388,8 +392,9 @@ fn centered(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The image list: a row per open image with its thumbnail, its size, and its own settings (the scale and output size
-/// it is enhanced at, the model, faces), where it stands and its remove button. Picking a row selects the image.
+/// The image list: a row per open image with its check box, its thumbnail, its size, and its own settings (the scale
+/// and output size it is enhanced at, the model, faces), where it stands and its remove button. Picking a row selects
+/// the image; its check box adds it to the selection or takes it out, and the header's check box selects every image.
 pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
@@ -408,6 +413,7 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
             let scale = target.map(|t| f64::from(t.width()) / f64::from(image.dimensions.width().max(1)));
             QueueRow {
                 id: image.id,
+                checked: state.selection.contains(&image.id),
                 name: image.file_name(),
                 texture: app.loader.as_ref().and_then(|l| l.thumb(image.id)).map(|t| (t.id(), t.size())),
                 source: format!("{} px", image.dimensions),
@@ -426,6 +432,7 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
         })
         .collect();
     let columns = vec![
+        ColumnSpec::new(CHECK, tr.t("Selected"), ColumnWidth::Controls(1.5)).kind(ColumnKind::Toggle(ToggleColumn::default())),
         // The name takes what the other columns leave, so the remove buttons line up at the end edge.
         ColumnSpec::new(NAME, tr.t("Image"), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SOURCE, tr.t("Original size"), ColumnWidth::Content),
@@ -442,14 +449,24 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
     let mut selection = Selection::new(picked.clone(), at, at);
     let remove: Cell<Option<ImageId>> = Cell::new(None);
     let remove_label = tr.t("Remove");
-    let _ = Table::<usize>::new(tr.t("Queue"), columns)
+    let select_label = tr.t("Select {row}");
+    // The header's box: checked with every image selected, a dash with some of them.
+    let all: Mixed<bool> = match picked.len() {
+        n if n > 0 && n == rows.len() => Mixed::Same(true),
+        n if n > 1 => Mixed::Mixed,
+        _ => Mixed::Same(false),
+    };
+    let select_all: Cell<Option<bool>> = Cell::new(None);
+    let out = Table::<usize>::new(tr.t("Queue"), columns)
         .select(SelectMode::Multi)
         .selection(Bind::bound(&mut selection))
+        .header_field(CHECK, Checkbox::new(Bind::given(all)).label(tr.t("Select all images")), |out| select_all.set(out.value().copied()))
         .empty(tr.t("Opened images appear here."))
         .show_items(ui, &Order(&rows), &mut |key, icx| {
             let Some(row) = rows.get(*key) else { return ListRow::new(String::new()) };
             let mut list_row = ListRow::new(row.name.clone())
                 .cells(icx.cells())
+                .toggle(ToggleCell::check(CHECK, ToggleState::of(row.checked), select_label.clone()).row_press())
                 .cell(SOURCE, row.source.clone())
                 .cell(SCALE, row.scale.clone())
                 .cell(OUTPUT, row.output.clone())
@@ -479,6 +496,21 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
         app.dispatch(Command::ImageRemove { id });
         return;
     }
+    let flips: Vec<ToggleEdit<usize>> = out
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Toggle(edit) => match SweepApply::default().feed(edit) {
+                Some(SweepStep::Flip(flip)) if flip.column == CHECK => Some(flip),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if let Some(command) = checks_command(&rows, state.selected, select_all.get(), &flips) {
+        app.dispatch(command);
+        return;
+    }
     // Clicks, Shift and Cmd (Ctrl) clicks and the arrow keys change the selection; the engine keeps it. A selection
     // emptied by a click keeps the one there was.
     let mut now = selection.items.clone();
@@ -490,6 +522,45 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
         let lead = selection.lead.and_then(|k| rows.get(k)).map(|r| r.id);
         app.dispatch(Command::ImageSelectMany { ids, lead });
     }
+}
+
+/// The selection the check boxes ask for: the header's box selects every image (checked) or only the one shown
+/// (cleared); a row's box adds its image (with Shift, every image from the one shown to it) or takes it out. The last
+/// selected image stays selected, and the one shown moves to the nearest selected image when its box is cleared.
+fn checks_command(rows: &[QueueRow], lead: Option<ImageId>, select_all: Option<bool>, flips: &[ToggleEdit<usize>]) -> Option<Command> {
+    let mut picked: Vec<bool> = rows.iter().map(|r| r.checked).collect();
+    let mut lead = lead.and_then(|id| rows.iter().position(|r| r.id == id));
+    match select_all {
+        Some(true) => picked.fill(true),
+        Some(false) => {
+            picked.fill(false);
+            if let Some(at) = lead.or_else(|| rows.iter().position(|r| r.checked)) {
+                picked[at] = true;
+            }
+        }
+        None if flips.is_empty() => return None,
+        None => {}
+    }
+    for flip in flips {
+        let at = flip.key;
+        if at >= picked.len() {
+            continue;
+        }
+        if flip.on {
+            let from = if flip.mods.shift { lead.unwrap_or(at) } else { at };
+            picked[from.min(at)..=from.max(at)].fill(true);
+            lead = Some(at);
+        } else if picked.iter().filter(|p| **p).count() > 1 {
+            picked[at] = false;
+            if lead == Some(at) {
+                let after = (at..picked.len()).find(|i| picked[*i]);
+                lead = after.or_else(|| (0..at).rev().find(|i| picked[*i]));
+            }
+        }
+    }
+    let ids: Vec<ImageId> = rows.iter().zip(&picked).filter(|(_, p)| **p).map(|(r, _)| r.id).collect();
+    let lead = lead.and_then(|at| rows.get(at)).map(|r| r.id);
+    (!ids.is_empty()).then_some(Command::ImageSelectMany { ids, lead })
 }
 
 /// `one` for a count of one, otherwise `many` with the count in place of `{}`: "Export 1 image", "Export 3 images".
@@ -534,6 +605,8 @@ fn scale_text(factor: f64) -> String {
 
 struct QueueRow {
     id: ImageId,
+    /// The image is in the selection.
+    checked: bool,
     name: String,
     texture: Option<(craft::egui::TextureId, [usize; 2])>,
     source: String,
@@ -590,7 +663,11 @@ impl DisplayOrder<usize> for Order<'_> {
     }
 }
 
-impl ItemSource<usize> for Order<'_> {}
+impl ItemSource<usize> for Order<'_> {
+    fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
+        *column == CHECK && self.0.get(at).is_some_and(|row| row.checked)
+    }
+}
 
 /// The scale control's entry for a size in pixels (any request other than one of [`FACTORS`]).
 const CUSTOM: u32 = 0;
