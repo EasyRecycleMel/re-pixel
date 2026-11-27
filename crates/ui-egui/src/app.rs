@@ -105,6 +105,8 @@ pub struct RePixelApp {
     compression: Availability,
     /// The download window of a model whose terms must be accepted first (the face model's), while it is open.
     pub(crate) download_window: Option<DownloadWindow>,
+    /// The export window while it is open (Export at the panel's foot, or the menu's Export…).
+    pub(crate) export_window: Option<ExportWindow>,
     /// Download jobs started from the window, and the model each makes the one in use when it is done.
     downloads_after: Vec<(repixel_core::JobId, DownloadModel)>,
     /// What each model's download fetches, in bytes, as the engine reported it at start.
@@ -117,6 +119,13 @@ pub(crate) struct DownloadWindow {
     files: Vec<repixel_engine::FileTerms>,
     bytes: u64,
     accepted: bool,
+}
+
+/// The export window's choices: a copy of the export settings, saved only when the person exports.
+pub(crate) struct ExportWindow {
+    pub(crate) prefs: settings::ExportPrefs,
+    /// The JPEG quality as its number field edits it.
+    pub(crate) quality: Option<f64>,
 }
 
 /// Whether each model can run, and whether faces can be restored, as the engine reports it.
@@ -163,6 +172,7 @@ impl RePixelApp {
             denoise,
             compression,
             download_window: None,
+            export_window: None,
             downloads_after: Vec::new(),
             download_bytes: Vec::new(),
         };
@@ -407,11 +417,6 @@ impl RePixelApp {
         self.settings.get()
     }
 
-    /// Changes the stored settings (saved shortly after, and on quit).
-    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Prefs)) {
-        self.settings.update(change);
-    }
-
     /// Where a result is saved when Enhance or Enhance All saves it, if the settings ask for that.
     fn save_to(&self) -> Option<repixel_engine::SaveTo> {
         let prefs = self.settings.get();
@@ -504,11 +509,7 @@ impl RePixelApp {
                         self.dispatch(Command::JobCancel { id });
                     }
                 }
-                EnhanceCommands::Export => {
-                    let prefs = self.settings.get();
-                    let (spec, folder) = (prefs.export_spec(), prefs.export_folder());
-                    self.dispatch(Command::ExportRunSelection { spec, folder });
-                }
+                EnhanceCommands::Export => self.open_export_window(),
                 EnhanceCommands::InstallModel => self.pick_model(),
             }
         } else if let Some(c) = PanelCommands::from_ref(command) {
@@ -580,6 +581,30 @@ impl RePixelApp {
         states.push((EnhanceCommands::ChooseExportFolder.into(), self.can_pick(), None));
         states.push((EnhanceCommands::InstallModel.into(), install, None));
         states
+    }
+
+    /// Opens the export window over the export settings, when the selection has something to export.
+    fn open_export_window(&mut self) {
+        let exportable = self.engine.check(&Command::ExportRunSelection { spec: repixel_core::ExportSpec::default(), folder: None }).is_ok();
+        if self.export_window.is_none() && exportable {
+            let prefs = self.settings.get().export.clone();
+            let quality = Some(prefs.quality.clamp(1, 100) as f64);
+            self.export_window = Some(ExportWindow { prefs, quality });
+        }
+    }
+
+    /// Keeps the export window's choices (format, quality, suffix, folder) and exports the selected images' results
+    /// with them.
+    pub(crate) fn export_with(&mut self, chosen: settings::ExportPrefs) {
+        self.settings.update(|p| {
+            p.export.format = chosen.format;
+            p.export.quality = chosen.quality.clamp(1, 100);
+            p.export.suffix = chosen.suffix;
+            p.export.folder = chosen.folder;
+        });
+        let prefs = self.settings.get();
+        let (spec, folder) = (prefs.export_spec(), prefs.export_folder());
+        self.dispatch(Command::ExportRunSelection { spec, folder });
     }
 
     fn open_preferences(&mut self) {
@@ -669,15 +694,21 @@ impl RePixelApp {
                 }
                 (Pick::ExportFolder, _) => {
                     if let Some(path) = answer.first_path() {
+                        // Into the export window while it is open, kept when the person exports.
                         let folder = path.to_string_lossy().into_owned();
-                        self.settings.update(|p| p.export.folder = folder);
+                        match self.export_window.as_mut() {
+                            Some(window) => window.prefs.folder = folder,
+                            None => {
+                                self.settings.update(|p| p.export.folder = folder);
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Shows the window's shell and its contents, then the Preferences and About windows when open.
+    /// Shows the window's shell and its contents, then the Preferences, About, download and export windows when open.
     pub fn show(&mut self, ui: &mut Ui) {
         if self.engine.poll() {
             self.take_events();
@@ -702,6 +733,7 @@ impl RePixelApp {
         self.show_preferences(ui);
         self.show_about(ui);
         self.show_download_window(ui);
+        panels::export_window(ui, self);
     }
 
     /// Space held shows the original in place of the comparison, while the pointer is over the image or no control

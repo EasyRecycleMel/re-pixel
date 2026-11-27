@@ -85,8 +85,9 @@ pub enum EnhanceCommands {
     /// Choose the folder results are saved in.
     #[command(label = "Choose Export Folder…")]
     ChooseExportFolder,
-    /// Write the selected image's result beside its source, never over an existing file.
-    #[command(label = "Export Result", default = "Cmd+E")]
+    /// Open the export window for the selected images' results: format, name and folder, then Export. A result is
+    /// never written over an existing file.
+    #[command(label = "Export…", default = "Cmd+E")]
     Export,
     /// Choose the model's weights file and install it through the shared AI layer.
     #[command(label = "Install Model…")]

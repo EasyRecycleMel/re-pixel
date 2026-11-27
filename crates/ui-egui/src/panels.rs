@@ -5,7 +5,7 @@
 //! `StatusReadout`), which carry the theme's spacing, surfaces and type. Each region reads the engine's state and
 //! dispatches commands; none writes state itself.
 
-use crate::app::RePixelApp;
+use crate::app::{ExportWindow, RePixelApp};
 use crate::commands::{EnhanceCommands, FileCommands};
 use crate::viewport::{Layer, Scene};
 use craft::behavior::kurbo::Size;
@@ -21,12 +21,13 @@ use craft::ui::contract::{
     Bind, CollectionEvent, ColumnKind, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SweepApply,
     SweepStep, ToggleColumn, ToggleEdit,
 };
+use craft::ui::dialog::Dialog;
 use craft::ui::display::{Divider, Progress, Shade, Spinner, Text};
 use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{ListRow, ThumbAspect, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::popover::DropVeil;
-use craft::ui::sections::{Panel, Section};
+use craft::ui::sections::{DialogRole, FooterButton, Panel, Section};
 use craft::ui::shell::CanvasPanel;
 use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
@@ -563,6 +564,76 @@ fn checks_command(rows: &[QueueRow], lead: Option<ImageId>, select_all: Option<b
     (!ids.is_empty()).then_some(Command::ImageSelectMany { ids, lead })
 }
 
+/// The export window, opened by Export: the format (and the JPEG quality), the name suffix and the folder for the
+/// selected images' results, then Export or Cancel. The choices are saved only when the person exports.
+pub(crate) fn export_window(ui: &mut Ui, app: &mut RePixelApp) {
+    let Some(mut window) = app.export_window.take() else { return };
+    let tr = app.tr().clone();
+    let (selected, with_results) = app.selection_counts();
+    let count = if with_results > 0 { with_results } else { selected.max(1) };
+    let can_export = app.command_enabled(EnhanceCommands::Export);
+    let can_choose = app.can_pick();
+    let shown_name = app.engine().state().selected_image().map(ImageEntry::file_name);
+    let mut spec_of = app.settings().clone();
+    let buttons = [FooterButton::new(tr.t("Export"), DialogRole::Accept).enabled(can_export), FooterButton::new(tr.t("Cancel"), DialogRole::Cancel)];
+    let mut open = true;
+    let mut choose = false;
+    let title = count_label(&tr, count, "Export 1 image", "Export {} images");
+    let out = Dialog::new(title).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
+        let ExportWindow { prefs, quality } = &mut window;
+        let formats = [Entry::new("png", "PNG".to_owned()), Entry::new("jpeg", "JPEG".to_owned())];
+        let format = if prefs.format == "jpeg" { "jpeg" } else { "png" };
+        Field::new(tr.t("Format")).show(ui, |ui, _| {
+            if let Some(chosen) = Segmented::new(tr.t("Format"), Bind::given(format), &formats).show(ui).events.committed().copied() {
+                prefs.format = chosen.to_owned();
+            }
+        });
+        if format == "jpeg" {
+            Field::new(tr.t("Quality")).show(ui, |ui, _| {
+                let out = NumberField::new(tr.t("Quality"), Bind::bound(quality)).range(1.0..=100.0).show(ui);
+                if let Some(q) = out.edit.events.committed().copied().flatten() {
+                    prefs.quality = (q.round() as i64).clamp(1, 100);
+                }
+            });
+        }
+        Field::new(tr.t("Suffix")).show(ui, |ui, _| {
+            let _ = TextField::new(tr.t("Suffix"), Bind::bound(&mut prefs.suffix)).show(ui);
+        });
+        // The name the shown image's result takes, with the fallbacks an export uses.
+        spec_of.export = prefs.clone();
+        let spec = spec_of.export_spec();
+        if let Some(stem) = shown_name.as_deref().and_then(|n| std::path::Path::new(n).file_stem()).map(|s| s.to_string_lossy().into_owned()) {
+            let _ = Text::new(format!("{stem}{}.{}", spec.suffix, spec.format.extension())).shade(Shade::Muted).show(ui);
+        }
+        Field::new(tr.t("Folder")).show(ui, |ui, _| {
+            let shown = match prefs.folder.trim() {
+                "" => tr.t("Beside each original"),
+                folder => std::path::Path::new(folder).file_name().map_or_else(|| folder.to_owned(), |n| n.to_string_lossy().into_owned()),
+            };
+            let _ = Text::new(shown).show(ui);
+        });
+        let _ = Row::new().show(ui, |ui, _| {
+            if Button::new(tr.t("Choose Folder…")).enabled(can_choose).show(ui).clicked() {
+                choose = true;
+            }
+            if !prefs.folder.trim().is_empty() && Button::new(tr.t("Save Beside Originals")).show(ui).clicked() {
+                prefs.folder.clear();
+            }
+        });
+    });
+    if out.picked == Some(0) && can_export {
+        app.export_with(window.prefs);
+        return;
+    }
+    if out.closed.is_none() && open {
+        app.export_window = Some(window);
+        if choose {
+            // The folder picked lands in the window (`take_picks`).
+            app.run_command(&EnhanceCommands::ChooseExportFolder.into());
+        }
+    }
+}
+
 /// `one` for a count of one, otherwise `many` with the count in place of `{}`: "Export 1 image", "Export 3 images".
 fn count_label(tr: &crate::tr::Tr, count: usize, one: &str, many: &str) -> String {
     if count == 1 { tr.t(one) } else { tr.t(many).replace("{}", &count.to_string()) }
@@ -684,10 +755,6 @@ pub(crate) struct Drafts {
     width: Option<f64>,
     height: Option<f64>,
     size_of: Option<repixel_core::Dimensions>,
-    quality: Option<f64>,
-    quality_of: Option<i64>,
-    suffix: String,
-    suffix_of: Option<String>,
     face_strength: Option<f64>,
     face_strength_of: Option<u8>,
     sharpen: Option<f64>,
@@ -699,7 +766,7 @@ pub(crate) struct Drafts {
 }
 
 impl Drafts {
-    fn sync(&mut self, target: Option<repixel_core::Dimensions>, quality: i64, suffix: &str, levels: Levels) {
+    fn sync(&mut self, target: Option<repixel_core::Dimensions>, levels: Levels) {
         let Levels { face_strength, sharpen, denoise, compression } = levels;
         if self.compression_of != Some(compression) {
             self.compression_of = Some(compression);
@@ -721,14 +788,6 @@ impl Drafts {
             self.size_of = target;
             self.width = target.map(|t| f64::from(t.width()));
             self.height = target.map(|t| f64::from(t.height()));
-        }
-        if self.quality_of != Some(quality) {
-            self.quality_of = Some(quality);
-            self.quality = Some(quality.clamp(1, 100) as f64);
-        }
-        if self.suffix_of.as_deref() != Some(suffix) {
-            self.suffix_of = Some(suffix.to_owned());
-            self.suffix = suffix.to_owned();
         }
     }
 }
@@ -780,11 +839,6 @@ struct PanelEdits {
     width: Option<u32>,
     height: Option<u32>,
     commands: Vec<EnhanceCommands>,
-    save_automatically: Option<bool>,
-    format: Option<&'static str>,
-    quality: Option<i64>,
-    suffix: Option<String>,
-    beside_originals: bool,
     faces: Option<FaceRestore>,
     sharpen: Option<u8>,
     denoise: Option<u8>,
@@ -794,8 +848,8 @@ struct PanelEdits {
 }
 
 /// The settings column at the end edge: the navigator over the selected image, then a panel whose body scrolls (the
-/// image's size and output size, the model, size, faces, export and the image's facts) with Enhance and Export
-/// pinned at its foot.
+/// image's size and output size, the model, size, faces, adjustments and the image's facts) with Export pinned at its
+/// foot; Export opens the export window.
 fn side(ui: &mut Ui, app: &mut RePixelApp) {
     navigator(ui, app);
     settings(ui, app);
@@ -855,14 +909,11 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             }
         })
         .collect();
-    let enabled =
-        [EnhanceCommands::InstallModel, EnhanceCommands::Run, EnhanceCommands::CancelAll, EnhanceCommands::Export, EnhanceCommands::ChooseExportFolder]
-            .map(|c| app.command_enabled(c));
-    let [can_install, can_run, can_cancel_all, can_export, can_choose] = enabled;
+    let enabled = [EnhanceCommands::InstallModel, EnhanceCommands::Run, EnhanceCommands::CancelAll, EnhanceCommands::Export].map(|c| app.command_enabled(c));
+    let [can_install, can_run, can_cancel_all, can_export] = enabled;
     let run_reason = app.run_refusal();
     let app_selection = app.selection_counts();
     let facts = image_facts(app);
-    let prefs = app.settings().export.clone();
     let state = app.engine().state();
     // The selected image's own settings, or with none selected those the next image opened starts with.
     let current = state.current();
@@ -902,7 +953,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut edits = PanelEdits::default();
     let mut actions: Vec<EnhanceCommands> = Vec::new();
     let mut drafts = std::mem::take(&mut app.drafts);
-    drafts.sync(target, prefs.quality, &prefs.suffix, Levels { face_strength: faces.strength, sharpen, denoise, compression });
+    drafts.sync(target, Levels { face_strength: faces.strength, sharpen, denoise, compression });
     let busy = active.is_some();
     // Export counts the selected images it would write: those with a result, or all selected while none has one yet.
     let (selected_count, with_results) = app_selection;
@@ -1149,42 +1200,6 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 let _ = Text::new(tr.t("Each image keeps its own settings; Enhance All uses each one's.")).shade(Shade::Muted).show(ui);
             }
 
-            let _ = Section::new(tr.t("Export")).initially_open(false).show(ui, |ui, _| {
-                let formats = [Entry::new("png", "PNG".to_owned()), Entry::new("jpeg", "JPEG".to_owned())];
-                let format = if prefs.format == "jpeg" { "jpeg" } else { "png" };
-                Field::new(tr.t("Format")).show(ui, |ui, _| {
-                    edits.format = Segmented::new(tr.t("Format"), Bind::given(format), &formats).show(ui).events.committed().copied();
-                });
-                if format == "jpeg" {
-                    Field::new(tr.t("Quality")).show(ui, |ui, _| {
-                        let out = NumberField::new(tr.t("Quality"), Bind::bound(&mut drafts.quality)).range(1.0..=100.0).show(ui);
-                        edits.quality = out.edit.events.committed().copied().flatten().map(|q| q.round() as i64);
-                    });
-                }
-                Field::new(tr.t("Suffix")).show(ui, |ui, _| {
-                    let out = TextField::new(tr.t("Suffix"), Bind::bound(&mut drafts.suffix)).show(ui);
-                    edits.suffix = out.events.committed().cloned();
-                });
-                Field::new(tr.t("Folder")).show(ui, |ui, _| {
-                    let shown = match prefs.folder.trim() {
-                        "" => tr.t("Beside each original"),
-                        folder => std::path::Path::new(folder).file_name().map_or_else(|| folder.to_owned(), |n| n.to_string_lossy().into_owned()),
-                    };
-                    let _ = Text::new(shown).show(ui);
-                });
-                if Button::command(EnhanceCommands::ChooseExportFolder).enabled(can_choose).show(ui).clicked() {
-                    edits.commands.push(EnhanceCommands::ChooseExportFolder);
-                }
-                if !prefs.folder.trim().is_empty() && Button::new(tr.t("Save Beside Originals")).show(ui).clicked() {
-                    edits.beside_originals = true;
-                }
-                let mut save = prefs.save_automatically;
-                let out = Checkbox::new(Bind::bound(&mut save)).label(tr.t("Save each result when it is done")).show(ui);
-                if out.events.committed().is_some() || save != prefs.save_automatically {
-                    edits.save_automatically = Some(save);
-                }
-            });
-
             let _ = Section::new(tr.t("Image Info")).initially_open(false).show(ui, |ui, _| match &facts {
                 Some((rows, color)) => {
                     for (label, value) in rows {
@@ -1211,7 +1226,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     apply_edits(app, edits, target);
 }
 
-/// Applies what the settings column asked for: engine changes through commands, export choices to the settings.
+/// Applies what the settings column asked for, through commands.
 fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_core::Dimensions>) {
     if let Some(model) = edits.model {
         app.dispatch(Command::EnhanceSetModel { model });
@@ -1253,25 +1268,6 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
         app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Width { width } });
     } else if let Some(height) = edits.height {
         app.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Height { height } });
-    }
-    if edits.save_automatically.is_some() || edits.format.is_some() || edits.quality.is_some() || edits.suffix.is_some() || edits.beside_originals {
-        app.update_settings(|p| {
-            if let Some(save) = edits.save_automatically {
-                p.export.save_automatically = save;
-            }
-            if let Some(format) = edits.format {
-                p.export.format = format.to_owned();
-            }
-            if let Some(quality) = edits.quality {
-                p.export.quality = quality.clamp(1, 100);
-            }
-            if let Some(suffix) = &edits.suffix {
-                p.export.suffix.clone_from(suffix);
-            }
-            if edits.beside_originals {
-                p.export.folder.clear();
-            }
-        });
     }
     for command in edits.commands {
         app.run_command(&command.into());

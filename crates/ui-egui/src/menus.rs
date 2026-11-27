@@ -100,7 +100,7 @@ fn model(ctx: &Context, tr: &Tr) -> MenuBar {
         row(&file, FileCommands::OpenImages.into(), "Open Images…"),
         row(&file, FileCommands::OpenFolder.into(), "Open Folder…"),
         Row::separator(&[&file]),
-        row(&file, EnhanceCommands::Export.into(), "Export Result"),
+        row(&file, EnhanceCommands::Export.into(), "Export…"),
         row(&file, EnhanceCommands::ChooseExportFolder.into(), "Choose Export Folder…"),
         Row::separator(&[&file]),
         row(&file, FileCommands::RemoveImage.into(), "Remove from Queue"),

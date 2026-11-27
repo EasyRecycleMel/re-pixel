@@ -276,6 +276,9 @@ fn an_enhanced_result_is_compared_split_and_exported_beside_its_source() {
     let moved = fixture.by_label("Split position").expect("still there");
     assert!(moved.center().x > divider.center().x, "the right arrow moves the divider right");
     run(&app, EnhanceCommands::Export);
+    fixture.settle();
+    let export = fixture.by_label("Export").expect("Export opens the export window");
+    fixture.click(&export).settle();
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Saved as")));
     assert!(shown.iter().any(|t| t == "Saved as photo-t-repixel.png"), "{shown:?}");
     assert!(dir.path().join("photo-t-repixel.png").is_file());
@@ -286,13 +289,12 @@ fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
     let dir = tempfile::tempdir().unwrap();
     let first = real_png(dir.path(), 20, 12);
     let second = real_png(dir.path(), 12, 20);
-    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let config = tempfile::tempdir().unwrap();
+    let (mut store, _) = SettingsStore::<Prefs>::open(Location::Dir(config.path().to_path_buf()));
+    store.update(|p| p.export.save_automatically = true);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), Some(store));
     dispatch(&app, Command::FileOpen { paths: vec![first, second] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
-    let export = fixture.by_label("Export").expect("the settings column has the export choices, folded");
-    fixture.click(&export).settle();
-    let save = fixture.by_label("Save each result when it is done").expect("the save option is in the panel");
-    fixture.click(&save).settle();
     run(&app, EnhanceCommands::RunAll);
     let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Saved").count() == 2);
     assert_eq!(shown.iter().filter(|t| *t == "Saved").count(), 2, "both rows of the image list say they were saved: {shown:?}");
@@ -316,6 +318,38 @@ fn enhance_and_export_follow_the_selection_and_enhance_runs_every_selected_image
     fixture.click(&enhance).settle();
     let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Done").count() == 2);
     assert_eq!(shown.iter().filter(|t| *t == "Done").count(), 2, "both selected images were enhanced: {shown:?}");
+}
+
+#[test]
+fn export_asks_for_its_choices_in_a_window_and_keeps_them_only_when_exporting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 20, 12);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    assert!(fixture.by_label("Format").is_none(), "the settings column has no export choices");
+    run(&app, EnhanceCommands::Run);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Done"));
+    let format = |app: &Shared| app.borrow().as_ref().map(|a| a.settings().export.format.clone());
+    // Cancel leaves the choices as they were and writes nothing.
+    let open = fixture.by_label("Export 1 image").expect("Export at the panel's foot");
+    fixture.click(&open).settle();
+    let jpeg = fixture.by_label("JPEG").expect("the window offers the formats");
+    fixture.click(&jpeg).settle();
+    let cancel = fixture.by_label("Cancel").expect("the window can be left");
+    fixture.click(&cancel).settle();
+    assert!(fixture.by_label("JPEG").is_none(), "the window closed");
+    assert_eq!(format(&app).as_deref(), Some("png"), "a cancelled choice is not kept");
+    // Export keeps them and writes the result with them.
+    let open = fixture.by_label("Export 1 image").unwrap();
+    fixture.click(&open).settle();
+    let jpeg = fixture.by_label("JPEG").unwrap();
+    fixture.click(&jpeg).settle();
+    let export = fixture.by_label("Export").expect("the window exports");
+    fixture.click(&export).settle();
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Saved as")));
+    assert_eq!(format(&app).as_deref(), Some("jpeg"), "the choice made for this export is kept for the next");
+    assert!(dir.path().join("photo-t-repixel.jpg").is_file(), "the result was written as JPEG");
 }
 
 #[test]

@@ -5,7 +5,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 
 | Area | Item | State |
 |---|---|---|
-| Workspace | Native window on the Craft framework: menus, the viewport with a view bar and an image list under it, a settings column with a navigator and pinned Enhance and Export, status bar, Preferences | ✅ |
+| Workspace | Native window on the Craft framework: menus, the viewport with a view bar and an image list under it, a settings column with a navigator and pinned Export, Enhance in the viewport's corner, status bar, Preferences | ✅ |
 | Workspace | Open images (dialog, drag and drop, folder) | ✅ PNG, JPEG, WebP, TIFF |
 | Workspace | Queue with thumbnails and per-image status | ✅ a table: thumbnail and name, original size, scale, output size, model, faces, status (waiting, tile count, saving, done, saved, failed) and a remove button per row |
 | Workspace | Image information (size, format, depth, colour model, file size, colour handling) | ✅ |
@@ -25,7 +25,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Processing | Progress and cancellation | ✅ per tile, in the panel, the status bar and the CLI |
 | Processing | GPU acceleration | 🟡 the graphics card through Burn on Apple Silicon (General: about 4 µs per source pixel end to end on an M4; Web photo: about 17 µs), shown in the panel and status bar; registered but not measured on Windows or Linux |
 | Processing | Batch over the whole queue | ✅ Enhance All (window, `enhance.run_all`, CLI), Stop All, each result saved as it is made when asked |
-| Export | Format, quality, destination, never overwrite the source | ✅ PNG or JPEG with quality, name suffix, beside each original or a chosen folder, sRGB profile, never overwrites; in the panel, Preferences and the CLI |
+| Export | Format, quality, destination, never overwrite the source | ✅ PNG or JPEG with quality, name suffix, beside each original or a chosen folder, sRGB profile, never overwrites; in the export window Export opens, Preferences and the CLI |
 | Export | TIFF, 16-bit, keeping metadata and the original colour profile | ⬜ |
 | Models | Download and setup from a catalogue | 🟡 General, Web photo (one click) and the face model (terms accepted first) download from their publishers, checked by size and SHA-256; a local file still installs; no catalogue of further models yet |
 | Automation | CLI over the same engine | ✅ commands, run, inspect, models status and install, upscale |
