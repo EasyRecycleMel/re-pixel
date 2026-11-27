@@ -4,6 +4,7 @@ use crate::blend::blend_weights;
 use crate::gfpgan::{FACE_SIDE, Gfpgan};
 use crate::net::Net;
 use crate::plksr::RealPlksr;
+use crate::rrdb::Rrdb;
 use crate::{ENGINE, MODEL_ID, MODEL_LABEL};
 use burn::prelude::*;
 use burn::tensor::TensorData;
@@ -50,6 +51,8 @@ pub enum Kind {
     Srvgg,
     /// RealPLKSR (`feats.N` tensors).
     RealPlksr,
+    /// Real-ESRGAN's RRDBNet (`body.N.rdbM` tensors).
+    Rrdb,
     /// GFPGAN, the face restorer (`conv_body_first`, `stylegan_decoder`).
     Gfpgan,
 }
@@ -62,6 +65,8 @@ impl Kind {
             Some(Kind::Gfpgan)
         } else if RealPlksr::recognises(&bytes) {
             Some(Kind::RealPlksr)
+        } else if Rrdb::recognises(&bytes) {
+            Some(Kind::Rrdb)
         } else if safetensors::SafeTensors::deserialize(&bytes).is_ok_and(|st| st.tensor("body.0.weight").is_ok()) {
             Some(Kind::Srvgg)
         } else {
@@ -77,6 +82,11 @@ pub struct SrvggBurnRunner {
 
 /// A RealPLKSR model on Burn (the web-photo model).
 pub struct PlksrBurnRunner {
+    info: ModelInfo,
+}
+
+/// Real-ESRGAN's RRDBNet on Burn (the photo model).
+pub struct RrdbBurnRunner {
     info: ModelInfo,
 }
 
@@ -163,6 +173,38 @@ impl ModelRunner for PlksrBurnRunner {
     }
 }
 
+impl RrdbBurnRunner {
+    /// The photo model's runner: capability `image.upscale`, one `Source` picture in.
+    pub fn new() -> Result<Self, AiError> {
+        Ok(RrdbBurnRunner { info: upscale_info(crate::PHOTO_MODEL_ID, crate::PHOTO_LABEL)? })
+    }
+}
+
+impl ModelRunner for RrdbBurnRunner {
+    fn engine(&self) -> &str {
+        ENGINE
+    }
+
+    fn model(&self) -> ModelInfo {
+        self.info.clone()
+    }
+
+    fn accelerators(&self) -> &[GpuVendor] {
+        if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
+    }
+
+    fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
+        Ok(Box::new(LoadedBurn::load_as(weights, Kind::Rrdb)?))
+    }
+
+    fn memory_needed(&self, weights: &Path) -> Option<u64> {
+        // The weights, plus the largest tile's activations at 4×: three tensors of 64 features for 16 output pixels per
+        // input pixel, 4 bytes each.
+        let file = std::fs::metadata(weights).ok()?.len();
+        Some(file + crate::PHOTO_MAX_PIXELS * 64 * 16 * 4 * 3)
+    }
+}
+
 impl ModelRunner for SrvggBurnRunner {
     fn engine(&self) -> &str {
         ENGINE
@@ -192,6 +234,7 @@ impl ModelRunner for SrvggBurnRunner {
 enum Network {
     Srvgg(Net),
     RealPlksr(Box<RealPlksr>),
+    Rrdb(Box<Rrdb>),
     Gfpgan(Box<Gfpgan>),
 }
 
@@ -217,8 +260,8 @@ const DENOISE_STEP: f32 = 0.01;
 impl LoadedBurn {
     /// Loads the safetensors file at `weights` onto the default GPU device as whichever network it holds.
     pub fn load(weights: &Path) -> Result<Self, AiError> {
-        let kind =
-            Kind::of_file(weights).ok_or_else(|| AiError::unsupported("This is not a model this route runs (Real-ESRGAN General v3, RealPLKSR or GFPGAN)."))?;
+        let kind = Kind::of_file(weights)
+            .ok_or_else(|| AiError::unsupported("This is not a model this route runs (Real-ESRGAN General v3 or x4plus, RealPLKSR or GFPGAN)."))?;
         LoadedBurn::load_as(weights, kind)
     }
 
@@ -247,6 +290,10 @@ impl LoadedBurn {
                 .ok_or_else(|| card_failed("loading the model"))?
                 .map(|net| Network::RealPlksr(Box::new(net)))
                 .map_err(|e| AiError::unsupported(format!("This is not a RealPLKSR model: {e}")))?,
+            Kind::Rrdb => guarded(|| Rrdb::from_safetensors(&bytes, &device))
+                .ok_or_else(|| card_failed("loading the model"))?
+                .map(|net| Network::Rrdb(Box::new(net)))
+                .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN x4plus: {e}")))?,
             Kind::Gfpgan => guarded(|| Gfpgan::from_safetensors(&bytes, &device))
                 .ok_or_else(|| card_failed("loading the model"))?
                 .map(|net| Network::Gfpgan(Box::new(net)))
@@ -284,6 +331,7 @@ impl LoadedBurn {
         guarded(|| match &self.net {
             Network::Srvgg(net) => net.upscale_rgb(rgb, wu, hu, device),
             Network::RealPlksr(net) => net.upscale_rgb(rgb, wu, hu, device),
+            Network::Rrdb(net) => net.upscale_rgb(rgb, wu, hu, device),
             Network::Gfpgan(net) if wu == FACE_SIDE && hu == FACE_SIDE => net.restore_rgb(rgb, device),
             Network::Gfpgan(_) => None,
         })
@@ -296,6 +344,7 @@ impl LoadedBurn {
         match &self.net {
             Network::Srvgg(net) => net.scale as u32,
             Network::RealPlksr(net) => net.scale as u32,
+            Network::Rrdb(net) => net.scale() as u32,
             Network::Gfpgan(_) => 1,
         }
     }

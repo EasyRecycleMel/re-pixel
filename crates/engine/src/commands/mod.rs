@@ -154,6 +154,8 @@ pub enum Command {
 pub enum DownloadModel {
     /// The General upscale model (Real-ESRGAN General v3).
     General,
+    /// The photo upscale model (Real-ESRGAN x4plus).
+    Photo,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR).
     WebPhoto,
     /// The art upscale model (Real-ESRGAN Anime v3).
@@ -171,6 +173,7 @@ impl DownloadModel {
     pub fn upscaler(model: UpscaleModel) -> Self {
         match model {
             UpscaleModel::General => DownloadModel::General,
+            UpscaleModel::Photo => DownloadModel::Photo,
             UpscaleModel::WebPhoto => DownloadModel::WebPhoto,
             UpscaleModel::Art => DownloadModel::Art,
             UpscaleModel::Text => DownloadModel::Text,
@@ -181,6 +184,7 @@ impl DownloadModel {
     pub fn label(self) -> &'static str {
         match self {
             DownloadModel::General => "Real-ESRGAN General v3",
+            DownloadModel::Photo => "Real-ESRGAN x4plus",
             DownloadModel::WebPhoto => "4xNomosWebPhoto RealPLKSR",
             DownloadModel::Art => "Real-ESRGAN Anime v3",
             DownloadModel::Text => "2x Text2HD RealPLKSR",
@@ -193,6 +197,7 @@ impl DownloadModel {
     pub(crate) fn what(self) -> repixel_inference::Downloadable {
         match self {
             DownloadModel::General => repixel_inference::Downloadable::Upscaler(UpscaleModel::General),
+            DownloadModel::Photo => repixel_inference::Downloadable::Upscaler(UpscaleModel::Photo),
             DownloadModel::WebPhoto => repixel_inference::Downloadable::Upscaler(UpscaleModel::WebPhoto),
             DownloadModel::Art => repixel_inference::Downloadable::Upscaler(UpscaleModel::Art),
             DownloadModel::Text => repixel_inference::Downloadable::Upscaler(UpscaleModel::Text),

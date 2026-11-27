@@ -72,9 +72,9 @@ enum Cmd {
         /// Added to each source's name.
         #[arg(long, default_value = "-repixel")]
         suffix: String,
-        /// The model: general (small and fast, for slightly soft photos), web-photo (downscaled, recompressed web
-        /// photos; needs a graphics card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass;
-        /// needs a graphics card).
+        /// The model: general (small and fast, for slightly soft photos), photo (fur, foliage and landscapes; more
+        /// detail, slower; needs a graphics card), web-photo (downscaled, recompressed web photos; needs a graphics
+        /// card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass; needs a graphics card).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
         /// The picture's real detail: auto (shrink a picture that was enlarged before), full (as it is), or 2, 3, 4
@@ -139,6 +139,8 @@ enum ModelsCmd {
 enum DownloadArg {
     /// The General upscale model (Real-ESRGAN General v3, BSD-3-Clause).
     General,
+    /// The photo upscale model (Real-ESRGAN x4plus, BSD-3-Clause; needs a graphics card).
+    Photo,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR by Philip Hofmann, CC-BY-4.0).
     WebPhoto,
     /// The art upscale model (Real-ESRGAN Anime v3, BSD-3-Clause).
@@ -155,6 +157,7 @@ impl From<DownloadArg> for DownloadModel {
     fn from(m: DownloadArg) -> Self {
         match m {
             DownloadArg::General => DownloadModel::General,
+            DownloadArg::Photo => DownloadModel::Photo,
             DownloadArg::WebPhoto => DownloadModel::WebPhoto,
             DownloadArg::Art => DownloadModel::Art,
             DownloadArg::Text => DownloadModel::Text,
@@ -167,6 +170,7 @@ impl From<DownloadArg> for DownloadModel {
 #[derive(Clone, Copy, ValueEnum)]
 enum ModelArg {
     General,
+    Photo,
     WebPhoto,
     Art,
     Text,
@@ -176,6 +180,7 @@ impl From<ModelArg> for UpscaleModel {
     fn from(m: ModelArg) -> Self {
         match m {
             ModelArg::General => UpscaleModel::General,
+            ModelArg::Photo => UpscaleModel::Photo,
             ModelArg::WebPhoto => UpscaleModel::WebPhoto,
             ModelArg::Art => UpscaleModel::Art,
             ModelArg::Text => UpscaleModel::Text,

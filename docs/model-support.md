@@ -22,7 +22,7 @@ A model is supported only when every item below is true and recorded here:
 |---|---|---|---|
 | Fast | `realesr-general-x4v3` (SRVGGNetCompact) | 4× | **runs, downloadable in one click** (items 2–7 hold; item 1: decision 0007) |
 | Web photo | `4xNomosWebPhoto_RealPLKSR` (RealPLKSR) | 4× | **runs, downloadable in one click**, graphics card only (item 3 does not hold; items 1 and 5 are partial, below) |
-| Standard | `RealESRGAN_x4plus` (RRDBNet) | 4× | candidate after the first model |
+| Photo | `RealESRGAN_x4plus` (RRDBNet, 23 blocks) | 4× | **runs, downloadable in one click**, graphics card only; tiles of 384 × 384 at most, blended across 32 pixels (its receptive field is far wider than any tile's context). Item 5 is partial: checked by eye on photos (rock, grass, coast; tiled and whole), not yet against an independent runtime. About five times as slow as General on an M4 |
 | Natural | `RealESRGAN_x2plus` (RRDBNet) | 2× | candidate after the first model |
 | Illustration | `RealESRGAN_x4plus_anime_6B` (RRDBNet, 6 blocks) | 4× | candidate after the first model |
 | Art | `realesr-animevideov3` (SRVGGNetCompact, 16 layers) | 4× | **runs, downloadable in one click**, on the graphics card or the processor (the General model's runners, which read the network's size from the file) |

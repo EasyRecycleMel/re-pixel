@@ -33,14 +33,14 @@ const GROUPS: usize = 4;
 const EPSILON: f64 = 1e-5;
 
 /// A convolution's weight and bias, and its padding.
-struct Conv {
+pub(crate) struct Conv {
     weight: Tensor<4>,
     bias: Tensor<1>,
     padding: usize,
 }
 
 impl Conv {
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
+    pub(crate) fn forward(&self, x: Tensor<4>) -> Tensor<4> {
         let p = self.padding;
         conv2d(x, self.weight.clone(), Some(self.bias.clone()), ConvOptions::new([1, 1], [p, p], [1, 1], 1))
     }
@@ -82,7 +82,7 @@ fn expect(name: &str, got: &[usize], want: &[usize]) -> Result<(), NetError> {
 }
 
 /// The convolution `prefix.weight` / `prefix.bias` with the weight shape `[out, input, k, k]`, padded to keep size.
-fn conv(st: &SafeTensors<'_>, prefix: &str, out: usize, input: usize, k: usize, device: &Device) -> Result<Conv, NetError> {
+pub(crate) fn conv(st: &SafeTensors<'_>, prefix: &str, out: usize, input: usize, k: usize, device: &Device) -> Result<Conv, NetError> {
     let (w_name, b_name) = (format!("{prefix}.weight"), format!("{prefix}.bias"));
     let (weight, ws) = read(st, &w_name)?;
     let (bias, bs) = read(st, &b_name)?;

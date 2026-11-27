@@ -10,6 +10,9 @@ pub enum UpscaleModel {
     /// Real-ESRGAN General v3: small and fast, for photos that are a little soft.
     #[default]
     General,
+    /// Real-ESRGAN x4plus: the larger RRDBNet, for photos with fine natural texture (fur, foliage, landscapes).
+    /// Slower; needs a graphics card.
+    Photo,
     /// 4xNomosWebPhoto RealPLKSR: trained on downscaled, recompressed web photos (blur, noise, JPEG and WebP
     /// artefacts). Slower; needs a graphics card.
     WebPhoto,
@@ -21,12 +24,13 @@ pub enum UpscaleModel {
 
 impl UpscaleModel {
     /// Every model, in the order they are offered.
-    pub const ALL: [UpscaleModel; 4] = [UpscaleModel::General, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text];
+    pub const ALL: [UpscaleModel; 5] = [UpscaleModel::General, UpscaleModel::Photo, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text];
 
     /// The short English name the interface translates.
     pub fn label(self) -> &'static str {
         match self {
             UpscaleModel::General => "General",
+            UpscaleModel::Photo => "Photo",
             UpscaleModel::WebPhoto => "Web photo",
             UpscaleModel::Art => "Art",
             UpscaleModel::Text => "Text",

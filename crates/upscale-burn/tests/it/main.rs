@@ -242,6 +242,27 @@ fn the_web_photo_model_loads_and_enlarges() {
     assert!(LoadedBurn::load_as(&weights, Kind::Srvgg).is_err());
 }
 
+#[test]
+fn the_photo_model_loads_and_enlarges_and_is_not_taken_for_another_network() {
+    let Some(pth) = cached("RealESRGAN_x4plus-pth/RealESRGAN_x4plus.pth") else { return };
+    if !gpu() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let weights = dir.path().join("RealESRGAN_x4plus.safetensors");
+    repixel_upscale_candle::face_pth_to_safetensors(&pth, &weights).unwrap();
+    assert_eq!(Kind::of_file(&weights), Some(Kind::Rrdb));
+    let model = LoadedBurn::load(&weights).unwrap();
+    assert_eq!(model.scale(), 4);
+    let (w, h) = (40, 32);
+    let out = model.upscale_rgb(&scene(w, h), w, h).unwrap();
+    assert_eq!(out.len(), (w * 4 * h * 4 * 3) as usize);
+    // The disc in the middle stays blue and the corners stay dark blue: the network keeps the picture.
+    let at = |x: u32, y: u32| out[((y * w * 4 + x) * 3 + 2) as usize];
+    assert!(at(w * 2, h * 2) > at(4, 4), "the bright disc stays brighter than the background");
+    assert!(LoadedBurn::load_as(&weights, Kind::RealPlksr).is_err());
+}
+
 /// GFPGAN v1.4's checkpoint (PyTorch's older layout) as safetensors, through RePixel's converter (no code is executed).
 fn gfpgan_weights(dir: &Path) -> Option<PathBuf> {
     let pth = cached("gfpgan-v1.4-pth/GFPGANv1.4.pth")?;

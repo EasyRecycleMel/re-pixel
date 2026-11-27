@@ -46,6 +46,8 @@ pub const UPSCALE_ROLE: &str = "upscale-image";
 
 /// The role id of the web-photo model.
 pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
+/// The role id of the photo model.
+pub const PHOTO_ROLE: &str = "upscale-photo";
 /// The role id of the art model.
 pub const ART_ROLE: &str = "upscale-art";
 /// The role id of the text model.
@@ -134,6 +136,11 @@ fn upscale_tool_role(id: &str, label: &str) -> Result<Role, InferenceError> {
     Ok(Role { id, label: label.to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
+/// The photo model's role.
+pub fn photo_role() -> Result<Role, InferenceError> {
+    upscale_tool_role(PHOTO_ROLE, "Upscale photo")
+}
+
 /// The art model's role.
 pub fn art_role() -> Result<Role, InferenceError> {
     upscale_tool_role(ART_ROLE, "Upscale art")
@@ -172,6 +179,7 @@ pub struct Inference {
     app: AppId,
     client: AiClient,
     upscale: Role,
+    photo: Role,
     web_photo: Role,
     art: Role,
     text: Role,
@@ -197,6 +205,7 @@ impl Inference {
             app,
             client,
             upscale: upscale_role()?,
+            photo: photo_role()?,
             web_photo: web_photo_role()?,
             art: art_role()?,
             text: text_role()?,
@@ -218,6 +227,7 @@ impl Inference {
             app,
             client,
             upscale: upscale_role()?,
+            photo: photo_role()?,
             web_photo: web_photo_role()?,
             art: art_role()?,
             text: text_role()?,
@@ -232,6 +242,7 @@ impl Inference {
     pub fn role(&self, model: UpscaleModel) -> &Role {
         match model {
             UpscaleModel::General => &self.upscale,
+            UpscaleModel::Photo => &self.photo,
             UpscaleModel::WebPhoto => &self.web_photo,
             UpscaleModel::Art => &self.art,
             UpscaleModel::Text => &self.text,
@@ -361,6 +372,8 @@ impl Inference {
             UpscaleModel::WebPhoto | UpscaleModel::Text => {
                 Tiling { context: repixel_upscale_burn::WEB_PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::WEB_PHOTO_MAX_PIXELS, blends: true }
             }
+            // Its receptive field is far wider than any tile's context: tiles are blended across their overlap.
+            UpscaleModel::Photo => Tiling { context: repixel_upscale_burn::PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::PHOTO_MAX_PIXELS, blends: true },
         }
     }
 
@@ -368,7 +381,7 @@ impl Inference {
     pub fn native_scale(&self, model: UpscaleModel) -> u32 {
         match model {
             UpscaleModel::Text => 2,
-            UpscaleModel::General | UpscaleModel::WebPhoto | UpscaleModel::Art => 4,
+            UpscaleModel::General | UpscaleModel::Photo | UpscaleModel::WebPhoto | UpscaleModel::Art => 4,
         }
     }
 
@@ -420,6 +433,7 @@ impl Inference {
         match download::pinned_upscaler(file) {
             Some(UpscaleModel::WebPhoto) => return self.install_web_photo(file),
             Some(UpscaleModel::Text) => return self.install_text(file),
+            Some(UpscaleModel::Photo) => return self.install_photo(file),
             Some(UpscaleModel::Art) => return self.install_srvgg(UpscaleModel::Art, file),
             Some(UpscaleModel::General) => return self.install_srvgg(UpscaleModel::General, file),
             None => {}
@@ -526,6 +540,26 @@ impl Inference {
         let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
         let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
         Ok(Installed { which: UpscaleModel::Text, model: TEXT_LABEL.to_owned(), weights, bound: enabled.bound })
+    }
+
+    /// Installs the photo model from its checkpoint: converted into the models folder (without executing it), checked
+    /// by loading it on the graphics card, and registered for its own tool.
+    fn install_photo(&self, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        if !repixel_upscale_burn::graphics_card_answers() {
+            return Err(install("the photo model needs a graphics card, and none answered".to_owned()));
+        }
+        let folder = self.models.join(WEIGHTS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+        let weights = std::path::absolute(folder.join(feature::PHOTO_WEIGHTS_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        // The converter writes the checkpoint's tensors as they are; the runner checks every name and shape on load.
+        repixel_upscale_candle::face_pth_to_safetensors(file, &weights).map_err(|e| install(e.to_string()))?;
+        repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::Rrdb).map_err(|e| install(e.to_string()))?;
+        let feature = feature::photo_feature().map_err(install)?;
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Installed { which: UpscaleModel::Photo, model: repixel_upscale_burn::PHOTO_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
     /// Installs a RealPLKSR safetensors file as the web-photo model: checked by loading it on the graphics card,

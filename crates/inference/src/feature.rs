@@ -164,6 +164,15 @@ pub const ART_WEIGHTS_FILE: &str = "realesr-animevideov3.safetensors";
 /// The art model's name for people.
 pub const ART_LABEL: &str = "Real-ESRGAN Anime v3 (4\u{d7})";
 
+/// The photo model's checkpoint: Real-ESRGAN's `RealESRGAN_x4plus` (RRDBNet, 4×), GitHub release v0.1.0.
+pub const PHOTO_FILE: &str = "RealESRGAN_x4plus.pth";
+/// Its size in bytes.
+pub const PHOTO_BYTES: u64 = 67_040_989;
+/// Its SHA-256, taken from the release file (GitHub publishes none).
+pub const PHOTO_SHA256: &str = "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1";
+/// The file the runner loads, converted from the checkpoint on install.
+pub const PHOTO_WEIGHTS_FILE: &str = "RealESRGAN_x4plus.safetensors";
+
 /// The text model's checkpoint: asterixcool's 2x_Text2HD v1 (RealPLKSR, 2×).
 pub const TEXT_FILE: &str = "2x_Text2HD_v.1-RealPLKSR.pth";
 /// Its size in bytes.
@@ -237,6 +246,43 @@ pub fn art_feature() -> Result<Feature, String> {
         "realesrgan-upscale",
         file,
         vec![route(repixel_upscale_burn::ENGINE, MODEL_ID, ART_LABEL, false, note), route(repixel_upscale_candle::ENGINE, MODEL_ID, ART_LABEL, true, note)],
+    )
+}
+
+/// The photo tool: photos with fine natural texture, with Real-ESRGAN's larger network, on the graphics card through
+/// Burn.
+pub fn photo_feature() -> Result<Feature, String> {
+    let file = ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: PHOTO_FILE.to_owned(),
+        size_bytes: PHOTO_BYTES,
+        sha256: PHOTO_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth".to_owned() },
+        licence: Licence {
+            name: "BSD-3-Clause (code); weights' terms not separately stated".to_owned(),
+            url: Some("https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE".to_owned()),
+            accept_required: false,
+            note: Some(
+                "By Xintao Wang and others (Real-ESRGAN). The weights come with no terms of their own; they were trained on DF2K and OST, \
+                 which are published for research."
+                    .to_owned(),
+            ),
+        },
+    };
+    upscale_tool(
+        crate::PHOTO_ROLE,
+        "Upscale photo",
+        "Enlarges photos with fine natural texture (fur, foliage, landscapes) with a larger network: slower, more detail.",
+        repixel_upscale_burn::PHOTO_LABEL,
+        "realesrgan-upscale",
+        file,
+        vec![route(
+            repixel_upscale_burn::ENGINE,
+            repixel_upscale_burn::PHOTO_MODEL_ID,
+            repixel_upscale_burn::PHOTO_LABEL,
+            false,
+            "Needs a graphics card. The checkpoint is converted to safetensors when it is installed.",
+        )],
     )
 }
 

@@ -344,6 +344,9 @@ impl RePixelApp {
                                 Some(DownloadModel::General) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::General });
                                 }
+                                Some(DownloadModel::Photo) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Photo });
+                                }
                                 Some(DownloadModel::WebPhoto) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::WebPhoto });
                                 }

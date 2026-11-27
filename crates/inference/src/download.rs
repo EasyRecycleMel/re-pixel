@@ -4,7 +4,7 @@
 //! The files, their addresses, sizes and fingerprints are the tools' descriptions in [`crate::feature`]; the fetch
 //! is the shared client's downloader. RePixel ships no model.
 
-use crate::feature::{FACE_FILE, art_feature, face_feature, repair_feature, text_feature, upscale_feature, web_photo_feature};
+use crate::feature::{FACE_FILE, art_feature, face_feature, photo_feature, repair_feature, text_feature, upscale_feature, web_photo_feature};
 use crate::{Inference, InferenceError};
 use craft_ai_client::{ModelDownloadConfig, ModelDownloader, SetupPhase};
 use craft_ai_features::ModelFile;
@@ -78,6 +78,7 @@ fn host(url: &str) -> String {
 pub(crate) fn files(what: Downloadable) -> Result<Vec<ModelFile>, InferenceError> {
     let feature = match what {
         Downloadable::Upscaler(UpscaleModel::General) => upscale_feature(),
+        Downloadable::Upscaler(UpscaleModel::Photo) => photo_feature(),
         Downloadable::Upscaler(UpscaleModel::WebPhoto) => web_photo_feature(),
         Downloadable::Upscaler(UpscaleModel::Art) => art_feature(),
         Downloadable::Upscaler(UpscaleModel::Text) => text_feature(),

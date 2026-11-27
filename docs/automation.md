@@ -22,6 +22,8 @@ repixel-cli models terms faces                        # what the face model down
 repixel-cli models download faces --accept-terms      # download and install it (refused without --accept-terms)
 repixel-cli upscale --faces --face-strength 80 photo.jpg   # enlarge, then restore faces at 80%
 repixel-cli upscale --sharpen 40 photo.jpg                 # enlarge, then sharpen by 40%
+repixel-cli models download photo                         # the photo model (fur, foliage, landscapes; needs a graphics card)
+repixel-cli upscale --model photo dog.jpg                 # enlarge with it: more detail, slower
 repixel-cli models download art                           # the art model (drawings, anime, cartoons)
 repixel-cli upscale --model art drawing.png               # enlarge with it
 repixel-cli upscale --denoise 40 --repair-compression 70 photo.jpg   # keep more grain; repair JPEG first
@@ -72,7 +74,7 @@ Engine commands for enhancement settings:
   reason) until the face model can run; results report `faces` (how many were restored);
 - `enhance.set_scale`.
 
-`repixel-cli upscale` takes the same as `--model general|web-photo`, `--detail auto|full|2|3|4` (Auto by default),
+`repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text`, `--detail auto|full|2|3|4` (Auto by default),
 `--faces` and `--face-strength 0-100` (80 by default).
 
 Engine commands for enhancement:
