@@ -393,7 +393,13 @@ impl RePixelApp {
         if let Availability::Unavailable { reason } = self.upscale() {
             return Some(reason.clone());
         }
-        self.unavailable(&Command::EnhanceRun { id: None, save: None })
+        self.unavailable(&Command::EnhanceRunSelection { save: None })
+    }
+
+    /// How many images are selected, and how many of them have a result to export.
+    pub(crate) fn selection_counts(&self) -> (usize, usize) {
+        let selection = &self.engine.state().selection;
+        (selection.len(), selection.iter().filter(|id| self.engine.result(**id).is_some()).count())
     }
 
     /// The stored settings.
@@ -486,21 +492,22 @@ impl RePixelApp {
             }
         } else if let Some(c) = EnhanceCommands::from_ref(command) {
             match c {
-                EnhanceCommands::Run => self.dispatch(Command::EnhanceRun { id: None, save: self.save_to() }),
+                EnhanceCommands::Run => self.dispatch(Command::EnhanceRunSelection { save: self.save_to() }),
                 EnhanceCommands::RunAll => self.dispatch(Command::EnhanceRunAll { save: self.save_to(), again: false }),
                 EnhanceCommands::CancelAll => self.dispatch(Command::JobCancelAll),
                 EnhanceCommands::ChooseExportFolder => self.pick_export_folder(),
                 EnhanceCommands::Cancel => {
+                    // Every selected image's enhancement.
                     let state = self.engine.state();
-                    let job = state.selected.and_then(|id| state.active_job(id, JobKind::Enhance)).map(|j| j.id);
-                    if let Some(id) = job {
+                    let jobs: Vec<_> = state.selection.iter().filter_map(|id| state.active_job(*id, JobKind::Enhance)).map(|j| j.id).collect();
+                    for id in jobs {
                         self.dispatch(Command::JobCancel { id });
                     }
                 }
                 EnhanceCommands::Export => {
                     let prefs = self.settings.get();
                     let (spec, folder) = (prefs.export_spec(), prefs.export_folder());
-                    self.dispatch(Command::ExportRun { id: None, spec, folder });
+                    self.dispatch(Command::ExportRunSelection { spec, folder });
                 }
                 EnhanceCommands::InstallModel => self.pick_model(),
             }
@@ -556,9 +563,10 @@ impl RePixelApp {
         states.push((PanelCommands::Enhancement.into(), true, Some(interface.side_panel)));
         states.push((PanelCommands::Queue.into(), true, Some(interface.queue)));
         let ready = matches!(self.upscale(), Availability::Ready { .. });
-        let active = |kind| state.selected.and_then(|id| state.active_job(id, kind)).is_some();
-        let run = ready && self.engine.check(&Command::EnhanceRun { id: None, save: None }).is_ok();
-        let export = self.has_result() && !active(JobKind::Export);
+        let run = ready && self.engine.check(&Command::EnhanceRunSelection { save: None }).is_ok();
+        let selected_active = |kind| state.selection.iter().any(|id| state.active_job(*id, kind).is_some());
+        let export = self.engine.check(&Command::ExportRunSelection { spec: repixel_core::ExportSpec::default(), folder: None }).is_ok()
+            && !selected_active(JobKind::Export);
         let install = self.can_pick() && self.engine.check(&Command::ModelsInstall { path: PathBuf::new() }).is_ok();
         // Enhance All has work when some image has no result and is not being enhanced.
         let todo = state.images.iter().any(|i| i.result.is_none() && state.active_job(i.id, JobKind::Enhance).is_none());
@@ -566,7 +574,7 @@ impl RePixelApp {
         let unfinished = state.jobs.iter().any(|j| !j.state.is_final() && !j.cancel_requested);
         states.push((EnhanceCommands::Run.into(), run, None));
         states.push((EnhanceCommands::RunAll.into(), run_all, None));
-        states.push((EnhanceCommands::Cancel.into(), active(JobKind::Enhance), None));
+        states.push((EnhanceCommands::Cancel.into(), selected_active(JobKind::Enhance), None));
         states.push((EnhanceCommands::CancelAll.into(), unfinished, None));
         states.push((EnhanceCommands::Export.into(), export, None));
         states.push((EnhanceCommands::ChooseExportFolder.into(), self.can_pick(), None));

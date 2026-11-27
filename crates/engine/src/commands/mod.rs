@@ -31,6 +31,13 @@ pub enum Command {
     /// Selects an image.
     #[serde(rename = "image.select")]
     ImageSelect { id: ImageId },
+    /// Selects several images; `lead` (one of them, the first when left out) is the one shown and edited.
+    #[serde(rename = "image.select_many")]
+    ImageSelectMany {
+        ids: Vec<ImageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<ImageId>,
+    },
     /// Removes an image from the queue (the file is untouched).
     #[serde(rename = "image.remove")]
     ImageRemove { id: ImageId },
@@ -76,6 +83,13 @@ pub enum Command {
     },
     /// Starts enlarging every image in the queue that has no result yet (all of them with `again`) and is not being
     /// enlarged already, in queue order, each saved as `save` says when given.
+    /// Enlarges every selected image with its own settings (again when it has a result), in the background, each saved
+    /// when `save` is given. Images being enlarged already are left to finish.
+    #[serde(rename = "enhance.run_selection")]
+    EnhanceRunSelection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save: Option<SaveTo>,
+    },
     #[serde(rename = "enhance.run_all")]
     EnhanceRunAll {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +112,14 @@ pub enum Command {
     ExportRun {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<ImageId>,
+        #[serde(default)]
+        spec: ExportSpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<PathBuf>,
+    },
+    /// Writes the result of every selected image that has one, as `export.run` does for one image.
+    #[serde(rename = "export.run_selection")]
+    ExportRunSelection {
         #[serde(default)]
         spec: ExportSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +265,13 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo { id: "image.select", summary: "Select an image", kind: CommandKind::Change, args: Some(r#"{"id": <image id>}"#), needs_selection: false },
     CommandInfo {
+        id: "image.select_many",
+        summary: "Select several images; lead is the one shown and edited (the first when left out)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"ids": [<image id>, ...], "lead": <image id>}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "image.remove",
         summary: "Remove an image from the queue; the file is not touched",
         kind: CommandKind::Change,
@@ -322,6 +351,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "enhance.run_selection",
+        summary: "Start enlarging every selected image with its own settings (again when it has a result), each saved when save is given",
+        kind: CommandKind::Change,
+        args: Some(r#"{"save": {"spec": <export spec>, "folder": "<folder>"}} (optional)"#),
+        needs_selection: true,
+    },
+    CommandInfo {
         id: "enhance.run_all",
         summary: "Start enlarging every image in the queue without a result (all with again), each saved when save is given",
         kind: CommandKind::Change,
@@ -331,6 +367,13 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo { id: "job.cancel", summary: "Ask a job to stop", kind: CommandKind::Change, args: Some(r#"{"id": <job id>}"#), needs_selection: false },
     CommandInfo { id: "job.cancel_all", summary: "Ask every unfinished job to stop", kind: CommandKind::Change, args: None, needs_selection: false },
     CommandInfo { id: "job.list", summary: "List the session's jobs and where each stands", kind: CommandKind::Query, args: None, needs_selection: false },
+    CommandInfo {
+        id: "export.run_selection",
+        summary: "Write the result of every selected image that has one to a new file (or into a folder); never replaces a file",
+        kind: CommandKind::Change,
+        args: Some(r#"{"spec": <export spec>, "folder": "<folder>"} (all optional)"#),
+        needs_selection: true,
+    },
     CommandInfo {
         id: "export.run",
         summary: "Write an image's enhanced result to a new file beside the source (or into a folder); never replaces a file",
@@ -386,6 +429,9 @@ impl Command {
             Command::ImageList => "image.list",
             Command::ImageInspect { .. } => "image.inspect",
             Command::ImageSelect { .. } => "image.select",
+            Command::ImageSelectMany { .. } => "image.select_many",
+            Command::EnhanceRunSelection { .. } => "enhance.run_selection",
+            Command::ExportRunSelection { .. } => "export.run_selection",
             Command::ImageRemove { .. } => "image.remove",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceSetDetail { .. } => "enhance.set_detail",
@@ -443,7 +489,7 @@ pub enum Outcome {
     /// One image's details.
     Image { image: ImageSummary },
     /// The queue.
-    Images { images: Vec<ImageSummary>, selected: Option<ImageId> },
+    Images { images: Vec<ImageSummary>, selected: Option<ImageId>, selection: Vec<ImageId> },
     /// The output size for the selected image.
     OutputSize { source: Dimensions, target: Dimensions },
     /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model, `faces` the face
@@ -526,6 +572,9 @@ mod tests {
             Command::ImageList,
             Command::ImageInspect { id: ImageId::new(1) },
             Command::ImageSelect { id: ImageId::new(1) },
+            Command::ImageSelectMany { ids: vec![ImageId::new(1), ImageId::new(2)], lead: Some(ImageId::new(2)) },
+            Command::EnhanceRunSelection { save: None },
+            Command::ExportRunSelection { spec: ExportSpec::default(), folder: None },
             Command::ImageRemove { id: ImageId::new(1) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },

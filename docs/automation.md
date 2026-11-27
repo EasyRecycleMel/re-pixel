@@ -54,6 +54,11 @@ Engine commands for enhancement settings:
   with (only those with nothing selected); other images keep their own. `image.list` and `image.inspect` report each
   image's `settings`; `enhance.run_all` runs each image with its own;
 - `enhance.apply_to_all`: every open image gets the selected image's settings;
+- `image.select_many` (`{"ids":[1,3],"lead":3}`): selects several images; the lead is the one shown and edited.
+  `image.select` selects one. Setting changes apply to every selected image; `image.list` reports `selection`;
+- `enhance.run_selection` (`{"save":{…}}`, optional): enlarges every selected image with its own settings, again when
+  it has a result, leaving images being enlarged to finish; `export.run_selection` (`{"spec":…,"folder":…}`) writes
+  the result of every selected image that has one;
 - `enhance.set_sharpen` (`{"amount":30}`, 0 to 100 percent): how much the enlarged picture is sharpened (an unsharp
   mask), before any faces are put back. 0 by default;
 - `enhance.set_denoise` (`{"amount":50}`, 0 to 100 percent): the General model's denoise strength, its weights blended

@@ -17,9 +17,7 @@ use craft::ui::bars::{Bar, BarKind, StatusProgress, StatusReadout, StatusValues}
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{AppPaint, Navigator, NavigatorPreview, NavigatorZoomRow, ProxyColor, ViewCommands};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
-use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-};
+use craft::ui::contract::{Bind, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Divider, Progress, Shade, Spinner, Text};
 use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::{Row, Stack};
@@ -228,6 +226,8 @@ fn main_column(ui: &mut Ui, app: &mut RePixelApp, room: Rect) {
     ui.scope_builder(UiBuilder::new().max_rect(viewport), |ui| {
         let _ = CanvasPanel::new().show(ui, |ui, _| canvas(ui, app));
     });
+    // Over the canvas, drawn after it so it takes the clicks in its corner.
+    enhance_button(ui, app, viewport);
     if list > 0.0 {
         let below = Rect::from_min_max(pos2(room.min.x, above.max.y), room.max);
         ui.scope_builder(UiBuilder::new().max_rect(below), |ui| queue(ui, app));
@@ -436,13 +436,14 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
         ColumnSpec::new(STATUS, tr.t("Status"), ColumnWidth::Content),
         ColumnSpec::new(REMOVE, tr.t("Remove"), ColumnWidth::Content),
     ];
-    let at = state.selected.and_then(|id| rows.iter().position(|r| r.id == id));
-    let mut selection = at.map_or_else(Selection::default, Selection::single);
+    let index_of = |id: ImageId| rows.iter().position(|r| r.id == id);
+    let picked: Vec<usize> = state.selection.iter().filter_map(|id| index_of(*id)).collect();
+    let at = state.selected.and_then(index_of);
+    let mut selection = Selection::new(picked.clone(), at, at);
     let remove: Cell<Option<ImageId>> = Cell::new(None);
     let remove_label = tr.t("Remove");
-    let out = Table::<usize>::new(tr.t("Queue"), columns)
-        .select(SelectMode::Single)
-        .activate(ActivateOn::Click)
+    let _ = Table::<usize>::new(tr.t("Queue"), columns)
+        .select(SelectMode::Multi)
         .selection(Bind::bound(&mut selection))
         .empty(tr.t("Opened images appear here."))
         .show_items(ui, &Order(&rows), &mut |key, icx| {
@@ -473,23 +474,56 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
                 }
             })
         });
-    let mut picked = None;
-    for event in &out.events {
-        if let CollectionEvent::Activate(key) = event {
-            picked = rows.get(*key).map(|r| r.id);
-        }
-    }
-    // Arrow keys move the selection without activating: the selected image follows the list's lead.
-    if picked.is_none()
-        && let Some(lead) = selection.lead
-        && Some(lead) != at
-    {
-        picked = rows.get(lead).map(|r| r.id);
-    }
+
     if let Some(id) = remove.get() {
         app.dispatch(Command::ImageRemove { id });
-    } else if let Some(id) = picked {
-        app.dispatch(Command::ImageSelect { id });
+        return;
+    }
+    // Clicks, Shift and Cmd (Ctrl) clicks and the arrow keys change the selection; the engine keeps it. A selection
+    // emptied by a click keeps the one there was.
+    let mut now = selection.items.clone();
+    now.sort_unstable();
+    let mut before = picked;
+    before.sort_unstable();
+    if !now.is_empty() && (now != before || selection.lead != at) {
+        let ids = now.iter().filter_map(|k| rows.get(*k).map(|r| r.id)).collect();
+        let lead = selection.lead.and_then(|k| rows.get(k)).map(|r| r.id);
+        app.dispatch(Command::ImageSelectMany { ids, lead });
+    }
+}
+
+/// `one` for a count of one, otherwise `many` with the count in place of `{}`: "Export 1 image", "Export 3 images".
+fn count_label(tr: &crate::tr::Tr, count: usize, one: &str, many: &str) -> String {
+    if count == 1 { tr.t(one) } else { tr.t(many).replace("{}", &count.to_string()) }
+}
+
+/// How far the Enhance button sits from the viewport's corner, in points.
+const CORNER_INSET: f32 = 14.0;
+
+/// Enhance for the selected images, in the viewport's bottom-right corner: "Enhance this image", "Enhance 3 images";
+/// Stop Enhancing while one of them is being enhanced.
+fn enhance_button(ui: &mut Ui, app: &mut RePixelApp, viewport: Rect) {
+    let tr = app.tr().clone();
+    let state = app.engine().state();
+    let count = state.selection.len();
+    if count == 0 {
+        return;
+    }
+    let enhancing = state.selection.iter().any(|id| state.active_job(*id, JobKind::Enhance).is_some());
+    let (can_run, can_cancel) = (app.command_enabled(EnhanceCommands::Run), app.command_enabled(EnhanceCommands::Cancel));
+    let mut clicked = None;
+    ui.scope_builder(UiBuilder::new().max_rect(viewport.shrink(CORNER_INSET)).layout(Layout::bottom_up(Align::Max)), |ui| {
+        if enhancing {
+            if Button::command(EnhanceCommands::Cancel).enabled(can_cancel).show(ui).clicked() {
+                clicked = Some(EnhanceCommands::Cancel);
+            }
+        } else if Button::new(count_label(&tr, count, "Enhance this image", "Enhance {} images")).variant(Variant::PRIMARY).enabled(can_run).show(ui).clicked()
+        {
+            clicked = Some(EnhanceCommands::Run);
+        }
+    });
+    if let Some(command) = clicked {
+        app.run_command(&command.into());
     }
 }
 
@@ -744,19 +778,12 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             }
         })
         .collect();
-    let enabled = [
-        EnhanceCommands::InstallModel,
-        EnhanceCommands::Run,
-        EnhanceCommands::RunAll,
-        EnhanceCommands::Cancel,
-        EnhanceCommands::CancelAll,
-        EnhanceCommands::Export,
-        EnhanceCommands::ChooseExportFolder,
-    ]
-    .map(|c| app.command_enabled(c));
-    let [can_install, can_run, can_run_all, can_cancel, can_cancel_all, can_export, can_choose] = enabled;
+    let enabled =
+        [EnhanceCommands::InstallModel, EnhanceCommands::Run, EnhanceCommands::CancelAll, EnhanceCommands::Export, EnhanceCommands::ChooseExportFolder]
+            .map(|c| app.command_enabled(c));
+    let [can_install, can_run, can_cancel_all, can_export, can_choose] = enabled;
     let run_reason = app.run_refusal();
-    let has_result = app.has_result();
+    let app_selection = app.selection_counts();
     let facts = image_facts(app);
     let prefs = app.settings().export.clone();
     let state = app.engine().state();
@@ -800,39 +827,25 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut drafts = std::mem::take(&mut app.drafts);
     drafts.sync(target, prefs.quality, &prefs.suffix, Levels { face_strength: faces.strength, sharpen, denoise, compression });
     let busy = active.is_some();
+    // Export counts the selected images it would write: those with a result, or all selected while none has one yet.
+    let (selected_count, with_results) = app_selection;
+    let export_count = if with_results > 0 { with_results } else { selected_count.max(1) };
 
     let _ = Panel::new(tr.t("Enhancement"))
         .footer(|ui, _| {
-            // One column: progress or Enhance, then Export on a row of its own, then how the image stands.
+            // One column: how an enhancement stands while it runs, then Export for the selected images, then how the
+            // selected image stands. Enhance is in the viewport's corner.
             let _ = Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-                match &active {
-                    Some(job) => {
-                        let fraction = match job.state {
-                            JobState::Running { total, .. } if total > 0 => job.state.fraction(),
-                            _ => None,
-                        };
-                        let _ = match fraction {
-                            Some(f) => Progress::new(f).show(ui),
-                            None => Progress::indeterminate().show(ui),
-                        };
-                        let _ = Text::new(job_label(&tr, job)).shade(Shade::Muted).show(ui);
-                        if Button::command(EnhanceCommands::Cancel).enabled(can_cancel).sizing(Sizing::Fill).show(ui).clicked() {
-                            actions.push(EnhanceCommands::Cancel);
-                        }
-                    }
-                    None => {
-                        let _ = Row::new().show(ui, |ui, _| {
-                            if Button::command(EnhanceCommands::RunAll).enabled(can_run_all).show(ui).clicked() {
-                                actions.push(EnhanceCommands::RunAll);
-                            }
-                            // Enhance leads until the image has a result; then Export does.
-                            let run = Button::command(EnhanceCommands::Run).enabled(can_run).sizing(Sizing::Fill);
-                            let run = if has_result { run } else { run.variant(Variant::PRIMARY) };
-                            if run.show(ui).clicked() {
-                                actions.push(EnhanceCommands::Run);
-                            }
-                        });
-                    }
+                if let Some(job) = &active {
+                    let fraction = match job.state {
+                        JobState::Running { total, .. } if total > 0 => job.state.fraction(),
+                        _ => None,
+                    };
+                    let _ = match fraction {
+                        Some(f) => Progress::new(f).show(ui),
+                        None => Progress::indeterminate().show(ui),
+                    };
+                    let _ = Text::new(job_label(&tr, job)).shade(Shade::Muted).show(ui);
                 }
                 if waiting > 1 {
                     let _ = Row::new().show(ui, |ui, _| {
@@ -842,9 +855,13 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                         }
                     });
                 }
-                let export = Button::command(EnhanceCommands::Export).enabled(can_export).sizing(Sizing::Fill);
-                let export = if has_result { export.variant(Variant::PRIMARY) } else { export };
-                if export.show(ui).clicked() {
+                if Button::new(count_label(&tr, export_count, "Export 1 image", "Export {} images"))
+                    .variant(Variant::PRIMARY)
+                    .enabled(can_export)
+                    .sizing(Sizing::Fill)
+                    .show(ui)
+                    .clicked()
+                {
                     actions.push(EnhanceCommands::Export);
                 }
                 // How the selected image stands, in a line or two.

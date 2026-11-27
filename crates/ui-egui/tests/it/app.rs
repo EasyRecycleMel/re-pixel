@@ -301,6 +301,24 @@ fn enhance_all_saves_each_result_and_the_queue_shows_where_each_stands() {
 }
 
 #[test]
+fn enhance_and_export_follow_the_selection_and_enhance_runs_every_selected_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (real_png(dir.path(), 20, 12), real_png(dir.path(), 12, 20));
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![first, second] });
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Enhance this image"));
+    assert!(shown.iter().any(|t| t == "Export 1 image"), "one image selected: {shown:?}");
+    let ids: Vec<_> = app.borrow().as_ref().unwrap().engine().state().images.iter().map(|i| i.id).collect();
+    dispatch(&app, Command::ImageSelectMany { ids, lead: None });
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "Enhance 2 images"));
+    assert!(shown.iter().any(|t| t == "Enhance 2 images") && shown.iter().any(|t| t == "Export 2 images"), "{shown:?}");
+    let enhance = fixture.by_label("Enhance 2 images").expect("the viewport's corner holds Enhance");
+    fixture.click(&enhance).settle();
+    let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Done").count() == 2);
+    assert_eq!(shown.iter().filter(|t| *t == "Done").count(), 2, "both selected images were enhanced: {shown:?}");
+}
+
+#[test]
 fn a_custom_width_sets_the_output_size() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 40, 30);

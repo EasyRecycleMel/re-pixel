@@ -147,8 +147,11 @@ pub struct JobEntry {
 pub struct State {
     /// The queue, in the order images were opened.
     pub images: Vec<ImageEntry>,
-    /// The selected image, if any.
+    /// The selected image, if any: the one the viewport shows and the panel edits (the lead of `selection`).
     pub selected: Option<ImageId>,
+    /// Every selected image, in the queue's order: what Enhance and Export run on, and what setting changes apply to.
+    /// Holds `selected` whenever there is one.
+    pub selection: Vec<ImageId>,
     /// The settings an image opened next starts with: the last ones chosen.
     pub settings: EnhanceSettings,
     /// How the viewport compares the source with the result.

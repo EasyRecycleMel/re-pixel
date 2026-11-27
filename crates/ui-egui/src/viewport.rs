@@ -102,7 +102,7 @@ struct Pane<'a> {
 const SPLIT_STEP: f32 = 0.05;
 /// The gap between the side-by-side panes, in points.
 const PANE_GAP: f32 = 2.0;
-/// How far the name tags sit from the corners of their pane, in points.
+/// How far the name tags sit from the top corners of their pane, in points (the bottom-right corner holds Enhance).
 const TAG_INSET: f32 = 10.0;
 
 /// The viewport's presentation state: where the view is, the hand tool, the split, and requests from buttons.
@@ -158,7 +158,7 @@ impl Viewport {
                 });
                 if self.hold_original {
                     // Said in words as well as shown, while Space holds the original.
-                    tag(&ui.painter_at(room), ui, pos2(room.left() + TAG_INSET, room.bottom() - TAG_INSET), Align2::LEFT_BOTTOM, &label);
+                    tag(&ui.painter_at(room), ui, pos2(room.left() + TAG_INSET, room.top() + TAG_INSET), Align2::LEFT_TOP, &label);
                 }
                 ui.advance_cursor_after_rect(room);
             }
@@ -235,8 +235,8 @@ impl Viewport {
         let stroke = if response.has_focus() || response.dragged() { visuals.selection.stroke } else { visuals.widgets.active.fg_stroke };
         let painter = ui.painter_at(room);
         painter.line_segment([pos2(x, room.top()), pos2(x, room.bottom())], Stroke::new(2.0, stroke.color));
-        tag(&painter, ui, pos2(room.left() + TAG_INSET, room.bottom() - TAG_INSET), Align2::LEFT_BOTTOM, left);
-        tag(&painter, ui, pos2(room.right() - TAG_INSET, room.bottom() - TAG_INSET), Align2::RIGHT_BOTTOM, right);
+        tag(&painter, ui, pos2(room.left() + TAG_INSET, room.top() + TAG_INSET), Align2::LEFT_TOP, left);
+        tag(&painter, ui, pos2(room.right() - TAG_INSET, room.top() + TAG_INSET), Align2::RIGHT_TOP, right);
     }
 
     fn side_by_side(&mut self, ui: &mut Ui, source: &Layer<'_>, result: &Layer<'_>, document: Size, requests: &[ViewRequest]) {
@@ -265,8 +265,8 @@ impl Viewport {
         // Keep the left pane's rect so the status bar's zoom readout and the next pass agree.
         self.view = CanvasView::new(left, self.view.center, self.view.zoom);
         let painter = ui.painter_at(room);
-        tag(&painter, ui, pos2(left.left() + TAG_INSET, left.bottom() - TAG_INSET), Align2::LEFT_BOTTOM, &source.label);
-        tag(&painter, ui, pos2(right.left() + TAG_INSET, right.bottom() - TAG_INSET), Align2::LEFT_BOTTOM, &result.label);
+        tag(&painter, ui, pos2(left.left() + TAG_INSET, left.top() + TAG_INSET), Align2::LEFT_TOP, &source.label);
+        tag(&painter, ui, pos2(right.left() + TAG_INSET, right.top() + TAG_INSET), Align2::LEFT_TOP, &result.label);
         ui.advance_cursor_after_rect(room);
     }
 

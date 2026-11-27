@@ -427,7 +427,7 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
             images.iter().map(describe).chain(skipped.iter().map(|s| format!("skipped {}: {}", s.name, s.reason))).collect::<Vec<_>>().join("\n")
         }
         Outcome::Image { image } => describe(image),
-        Outcome::Images { images, selected } => {
+        Outcome::Images { images, selected, .. } => {
             if images.is_empty() {
                 return "no images".to_owned();
             }

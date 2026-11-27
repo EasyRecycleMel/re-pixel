@@ -130,6 +130,17 @@ impl Engine {
                     return Err(EngineError::Busy(image.id));
                 }
             }
+            Command::EnhanceRunSelection { .. } if self.services.upscalers.is_empty() => {
+                return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
+            }
+            Command::EnhanceRunSelection { .. } if self.state.selection.iter().all(|id| self.state.active_job(*id, JobKind::Enhance).is_some()) => {
+                return Err(self.state.selected.map_or(EngineError::NoSelection, EngineError::Busy));
+            }
+            Command::ExportRunSelection { .. } if !self.state.selection.iter().any(|id| self.results.contains_key(id)) => {
+                let first = self.state.selection.first().copied().ok_or(EngineError::NoSelection)?;
+                let image = self.state.image(first).ok_or(EngineError::UnknownImage(first))?;
+                return Err(if image.result.is_some() { EngineError::Released(first) } else { EngineError::NoResult(first) });
+            }
             Command::EnhanceRunAll { .. } if self.services.upscalers.is_empty() => {
                 return Err(EngineError::Unavailable { command: command.id(), reason: NO_UPSCALER });
             }
@@ -170,8 +181,15 @@ impl Engine {
             Command::FileOpen { paths } => self.open(paths),
             Command::FileOpenFolder { path } => self.open_folder(&path),
             Command::ImageInspect { id } => self.state.image(id).map(|i| Outcome::Image { image: i.summary() }).ok_or(EngineError::UnknownImage(id)),
-            Command::ImageList => Ok(Outcome::Images { images: self.state.images.iter().map(ImageEntry::summary).collect(), selected: self.state.selected }),
+            Command::ImageList => Ok(Outcome::Images {
+                images: self.state.images.iter().map(ImageEntry::summary).collect(),
+                selected: self.state.selected,
+                selection: self.state.selection.clone(),
+            }),
             Command::ImageSelect { id } => self.select(id),
+            Command::ImageSelectMany { ids, lead } => self.select_many(ids, lead),
+            Command::EnhanceRunSelection { save } => self.enhance_selection(save),
+            Command::ExportRunSelection { spec, folder } => self.export_selection(spec, folder),
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceSetDetail { detail } => self.set_detail(detail),
@@ -273,6 +291,7 @@ impl Engine {
             self.events.push(Event::ImagesChanged);
             if self.state.selected.is_none() {
                 self.state.selected = opened.first().map(|s| s.id);
+                self.state.selection = self.state.selected.into_iter().collect();
                 self.events.push(Event::SelectionChanged { selected: self.state.selected });
             }
         }
@@ -280,13 +299,24 @@ impl Engine {
     }
 
     fn select(&mut self, id: ImageId) -> Result<Outcome, EngineError> {
-        if self.state.image(id).is_none() {
-            return Err(EngineError::UnknownImage(id));
+        self.select_many(vec![id], Some(id))
+    }
+
+    /// Selects `ids` (in the queue's order), `lead` the one shown and edited (the first when it is not among them).
+    fn select_many(&mut self, ids: Vec<ImageId>, lead: Option<ImageId>) -> Result<Outcome, EngineError> {
+        if let Some(unknown) = ids.iter().find(|id| self.state.image(**id).is_none()) {
+            return Err(EngineError::UnknownImage(*unknown));
         }
-        if self.state.selected != Some(id) {
-            self.state.selected = Some(id);
-            self.events.push(Event::SelectionChanged { selected: Some(id) });
-            self.touch_result(id);
+        let selection: Vec<ImageId> = self.state.images.iter().map(|i| i.id).filter(|id| ids.contains(id)).collect();
+        let lead = lead.filter(|l| selection.contains(l)).or_else(|| ids.first().copied());
+        if self.state.selection != selection || self.state.selected != lead {
+            self.state.selection = selection;
+            let moved = self.state.selected != lead;
+            self.state.selected = lead;
+            self.events.push(Event::SelectionChanged { selected: lead });
+            if let (true, Some(id)) = (moved, lead) {
+                self.touch_result(id);
+            }
         }
         Ok(Outcome::Done)
     }
@@ -307,16 +337,26 @@ impl Engine {
             }
         }
         self.events.push(Event::ImagesChanged);
+        self.state.selection.retain(|i| *i != id);
         if self.state.selected == Some(id) {
-            let next = self.state.images.get(index).or_else(|| index.checked_sub(1).and_then(|i| self.state.images.get(i)));
-            self.state.selected = next.map(|i| i.id);
+            // The lead moves to another selected image, or to the image beside the removed one.
+            let next = self
+                .state
+                .selection
+                .first()
+                .copied()
+                .or_else(|| self.state.images.get(index).or_else(|| index.checked_sub(1).and_then(|i| self.state.images.get(i))).map(|i| i.id));
+            self.state.selected = next;
+            if self.state.selection.is_empty() {
+                self.state.selection = next.into_iter().collect();
+            }
             self.events.push(Event::SelectionChanged { selected: self.state.selected });
         }
         Ok(Outcome::Done)
     }
 
-    /// Changes the selected image's settings and the ones the next image opened starts with (only those when nothing
-    /// is selected). Other images keep their own.
+    /// Changes every selected image's settings and the ones the next image opened starts with (only those when
+    /// nothing is selected). Other images keep their own.
     fn change(&mut self, edit: impl Fn(&mut EnhanceSettings)) -> Outcome {
         let mut changed = false;
         let mut apply = |settings: &mut EnhanceSettings| {
@@ -325,9 +365,8 @@ impl Engine {
             changed |= *settings != before;
         };
         apply(&mut self.state.settings);
-        if let Some(id) = self.state.selected
-            && let Some(image) = self.state.images.iter_mut().find(|i| i.id == id)
-        {
+        let selection = self.state.selection.clone();
+        for image in self.state.images.iter_mut().filter(|i| selection.contains(&i.id)) {
             apply(&mut image.settings);
         }
         if changed {
@@ -523,6 +562,15 @@ impl Engine {
         Ok(outcome)
     }
 
+    /// Queues every selected image with its own settings (again when it has a result), except those being enlarged
+    /// already. Refused, with nothing started, when one of them cannot run.
+    fn enhance_selection(&mut self, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
+        let selection = self.state.selection.clone();
+        let todo: Vec<ImageEntry> =
+            self.state.images.iter().filter(|i| selection.contains(&i.id) && self.state.active_job(i.id, JobKind::Enhance).is_none()).cloned().collect();
+        self.enhance_these(todo, save)
+    }
+
     /// Queues every image without a result (all with `again`) that is not being enlarged already, each with its own
     /// settings. An image whose size its request cannot make is skipped and the rest still run; the outcome lists the
     /// jobs started. Refused, with nothing started, when an image's model or face setting cannot run.
@@ -535,6 +583,14 @@ impl Engine {
             .filter(|i| i.settings.scale.target_for(i.dimensions).is_ok())
             .cloned()
             .collect();
+        self.enhance_these(todo, save)
+    }
+
+    /// Queues `todo`, each with its own settings; refused, with nothing started, when one of them cannot run.
+    fn enhance_these(&mut self, todo: Vec<ImageEntry>, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
+        for image in &todo {
+            image.settings.scale.target_for(image.dimensions).map_err(|e| EngineError::NotReady(format!("{}: {e}", image.file_name())))?;
+        }
         let mut planned = Vec::with_capacity(todo.len());
         for image in todo {
             match self.runner(image.settings.model).map(|u| u.ready()) {
@@ -593,6 +649,22 @@ impl Engine {
             }
             self.events.push(Event::ResultReleased { image });
         }
+    }
+
+    /// Exports every selected image that has a result in memory; refused when none has.
+    fn export_selection(&mut self, spec: ExportSpec, folder: Option<PathBuf>) -> Result<Outcome, EngineError> {
+        let ready: Vec<ImageId> = self.state.selection.iter().copied().filter(|id| self.results.contains_key(id)).collect();
+        if ready.is_empty() {
+            let first = self.state.selection.first().copied().ok_or(EngineError::NoSelection)?;
+            return Err(EngineError::NoResult(first));
+        }
+        let mut jobs = Vec::with_capacity(ready.len());
+        for id in ready {
+            if let Outcome::Started { job } = self.export(Some(id), spec.clone(), folder.clone())? {
+                jobs.push(job);
+            }
+        }
+        Ok(Outcome::Jobs { jobs })
     }
 
     fn export(&mut self, id: Option<ImageId>, spec: ExportSpec, folder: Option<PathBuf>) -> Result<Outcome, EngineError> {
@@ -1024,6 +1096,34 @@ mod tests {
         e.execute(Command::ImageSelect { id: first }).unwrap();
         e.execute(Command::EnhanceApplyToAll).unwrap();
         assert!(e.state().images.iter().all(|i| i.settings.scale == ScaleRequest::Factor { factor: 2.0 }));
+    }
+
+    #[test]
+    fn the_selection_takes_setting_changes_and_runs_and_exports_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a", "b", "c"].map(|n| real_png(dir.path(), n, 20, 10));
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths: paths.to_vec() }).unwrap();
+        let ids: Vec<ImageId> = e.state().images.iter().map(|i| i.id).collect();
+        // The first and the last selected, the last shown; a change reaches both and not the middle one.
+        e.execute(Command::ImageSelectMany { ids: vec![ids[2], ids[0]], lead: Some(ids[2]) }).unwrap();
+        assert_eq!(e.state().selected, Some(ids[2]));
+        assert_eq!(e.state().selection, vec![ids[0], ids[2]], "in the queue's order");
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        let scale = |e: &Engine, id| e.state().image(id).unwrap().settings.scale;
+        assert_eq!(scale(&e, ids[0]), ScaleRequest::Factor { factor: 2.0 });
+        assert_eq!(scale(&e, ids[1]), ScaleRequest::default(), "an image not selected keeps its own");
+        let Ok(Outcome::Jobs { jobs }) = e.execute(Command::EnhanceRunSelection { save: None }) else { panic!("the selection starts") };
+        assert_eq!(jobs.len(), 2);
+        for job in &jobs {
+            assert_eq!(e.wait(job.id, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        }
+        assert!(e.state().image(ids[1]).unwrap().result.is_none(), "only the selection ran");
+        let Ok(Outcome::Jobs { jobs }) = e.execute(Command::ExportRunSelection { spec: ExportSpec::default(), folder: None }) else { panic!("exports") };
+        assert_eq!(jobs.len(), 2, "one file per selected result");
+        // Removing the lead moves it to another selected image.
+        e.execute(Command::ImageRemove { id: ids[2] }).unwrap();
+        assert_eq!((e.state().selected, e.state().selection.clone()), (Some(ids[0]), vec![ids[0]]));
     }
 
     #[test]
