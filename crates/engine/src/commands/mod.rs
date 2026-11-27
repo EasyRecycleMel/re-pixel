@@ -154,7 +154,7 @@ pub enum Command {
 pub enum DownloadModel {
     /// The General upscale model (Real-ESRGAN General v3).
     General,
-    /// The photo upscale model (Real-ESRGAN x4plus).
+    /// The photo upscale model (4xBHI DAT2 real).
     Photo,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR).
     WebPhoto,
@@ -184,7 +184,7 @@ impl DownloadModel {
     pub fn label(self) -> &'static str {
         match self {
             DownloadModel::General => "Real-ESRGAN General v3",
-            DownloadModel::Photo => "Real-ESRGAN x4plus",
+            DownloadModel::Photo => "4xBHI DAT2 real",
             DownloadModel::WebPhoto => "4xNomosWebPhoto RealPLKSR",
             DownloadModel::Art => "Real-ESRGAN Anime v3",
             DownloadModel::Text => "2x Text2HD RealPLKSR",

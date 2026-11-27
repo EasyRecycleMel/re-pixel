@@ -243,7 +243,39 @@ fn the_web_photo_model_loads_and_enlarges() {
 }
 
 #[test]
-fn the_photo_model_loads_and_enlarges_and_is_not_taken_for_another_network() {
+fn dat_matches_an_independent_onnx_runtime() {
+    let Some(weights) = cached("4xRealWebPhoto_v4_dat2/4xRealWebPhoto_v4_dat2.safetensors") else { return };
+    let Some(onnx) = cached("4xRealWebPhoto_v4_dat2/4xRealWebPhoto_v4_dat2_fp32_opset17.onnx") else { return };
+    if !gpu() {
+        return;
+    }
+    assert_eq!(Kind::of_file(&weights), Some(Kind::Dat));
+    // Not a multiple of the windows' 32 pixels either way, so the padding and the shifted windows' mask are exercised.
+    let (w, h) = (72u32, 56u32);
+    let rgb = scene(w, h);
+    let ours = LoadedBurn::load_as(&weights, Kind::Dat).unwrap().upscale_rgb(&rgb, w, h).unwrap();
+    let model = rten::Model::load_file(&onnx).unwrap();
+    let planar: Vec<f32> = (0..3).flat_map(|c| rgb.iter().skip(c).step_by(3).map(|v| f32::from(*v) / 255.0).collect::<Vec<_>>()).collect();
+    let input = rten_tensor::NdTensor::from_data([1, 3, h as usize, w as usize], planar);
+    let output: rten_tensor::NdTensor<f32, 4> = model.run_one(input.view().into(), None).unwrap().try_into().unwrap();
+    let (ow, oh) = (w as usize * 4, h as usize * 4);
+    assert_eq!(output.shape(), [1, 3, oh, ow]);
+    let mut theirs = vec![0u8; ow * oh * 3];
+    for c in 0..3 {
+        for y in 0..oh {
+            for x in 0..ow {
+                theirs[(y * ow + x) * 3 + c] = (output[[0, c, y, x]].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+    let diff = max_diff(&ours, &theirs);
+    let mean = ours.iter().zip(&theirs).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / ours.len() as f64;
+    eprintln!("largest difference DAT (Burn, GPU) vs the ONNX export (rten): {diff}/255, mean {mean:.4}");
+    assert!(diff <= 1, "{diff}/255");
+}
+
+#[test]
+fn real_esrgan_x4plus_loads_and_enlarges_and_is_not_taken_for_another_network() {
     let Some(pth) = cached("RealESRGAN_x4plus-pth/RealESRGAN_x4plus.pth") else { return };
     if !gpu() {
         return;

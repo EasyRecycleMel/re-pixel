@@ -46,8 +46,9 @@ pub const UPSCALE_ROLE: &str = "upscale-image";
 
 /// The role id of the web-photo model.
 pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
-/// The role id of the photo model.
-pub const PHOTO_ROLE: &str = "upscale-photo";
+/// The role id of the photo model. Its own id since the model behind it changed (Real-ESRGAN x4plus before), so a
+/// tool chosen for the earlier model does not answer for it.
+pub const PHOTO_ROLE: &str = "upscale-photo-dat";
 /// The role id of the art model.
 pub const ART_ROLE: &str = "upscale-art";
 /// The role id of the text model.
@@ -373,6 +374,7 @@ impl Inference {
                 Tiling { context: repixel_upscale_burn::WEB_PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::WEB_PHOTO_MAX_PIXELS, blends: true }
             }
             // Its receptive field is far wider than any tile's context: tiles are blended across their overlap.
+            // The channel attention sees the whole tile: tiles are blended across their overlap.
             UpscaleModel::Photo => Tiling { context: repixel_upscale_burn::PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::PHOTO_MAX_PIXELS, blends: true },
         }
     }
@@ -437,6 +439,9 @@ impl Inference {
             Some(UpscaleModel::Art) => return self.install_srvgg(UpscaleModel::Art, file),
             Some(UpscaleModel::General) => return self.install_srvgg(UpscaleModel::General, file),
             None => {}
+        }
+        if extension.as_deref() == Some("safetensors") && repixel_upscale_burn::Kind::of_file(file) == Some(repixel_upscale_burn::Kind::Dat) {
+            return self.install_photo(file);
         }
         if extension.as_deref() == Some("safetensors") && repixel_upscale_burn::Kind::of_file(file) == Some(repixel_upscale_burn::Kind::RealPlksr) {
             return self.install_web_photo(file);
@@ -542,19 +547,22 @@ impl Inference {
         Ok(Installed { which: UpscaleModel::Text, model: TEXT_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
-    /// Installs the photo model from its checkpoint: converted into the models folder (without executing it), checked
-    /// by loading it on the graphics card, and registered for its own tool.
+    /// Installs a DAT safetensors file as the photo model: checked by loading it on the graphics card, copied into
+    /// the shared models folder and registered for its own tool.
     fn install_photo(&self, file: &Path) -> Result<Installed, InferenceError> {
         let install = |e: String| InferenceError::Install(e);
         if !repixel_upscale_burn::graphics_card_answers() {
             return Err(install("the photo model needs a graphics card, and none answered".to_owned()));
         }
+        repixel_upscale_burn::LoadedBurn::load_as(file, repixel_upscale_burn::Kind::Dat).map_err(|e| install(e.to_string()))?;
         let folder = self.models.join(WEIGHTS_FOLDER);
         std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
-        let weights = std::path::absolute(folder.join(feature::PHOTO_WEIGHTS_FILE)).map_err(|e| install(e.kind().to_string()))?;
-        // The converter writes the checkpoint's tensors as they are; the runner checks every name and shape on load.
-        repixel_upscale_candle::face_pth_to_safetensors(file, &weights).map_err(|e| install(e.to_string()))?;
-        repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::Rrdb).map_err(|e| install(e.to_string()))?;
+        let weights = std::path::absolute(folder.join(feature::PHOTO_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        if std::path::absolute(file).ok().as_deref() != Some(weights.as_path()) {
+            let partial = weights.with_extension("safetensors.partial");
+            std::fs::copy(file, &partial).map_err(|e| install(format!("the model could not be copied: {}", e.kind())))?;
+            std::fs::rename(&partial, &weights).map_err(|e| install(format!("the model could not be put in place: {}", e.kind())))?;
+        }
         let feature = feature::photo_feature().map_err(install)?;
         let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
         let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);

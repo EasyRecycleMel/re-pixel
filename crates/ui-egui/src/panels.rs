@@ -90,7 +90,7 @@ fn comparison_icon(mode: ComparisonMode) -> &'static str {
 fn model_use(model: UpscaleModel) -> &'static str {
     match model {
         UpscaleModel::General => "Most photos and pictures; fast",
-        UpscaleModel::Photo => "Fur, foliage and landscapes; more detail, slower",
+        UpscaleModel::Photo => "Fur, foliage and landscapes; the most detail, slower",
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
         UpscaleModel::Art => "Drawings, anime and cartoons",
         UpscaleModel::Text => "Screenshots, scans and text; 2\u{d7} per pass",

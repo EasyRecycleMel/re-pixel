@@ -32,9 +32,10 @@ LightCraft's face detector code (lightcraft-faces, storytold/lightcraft, MIT OR 
 Credited models. RePixel can run, when a person installs it, the model 4xNomosWebPhoto_RealPLKSR by Philip
 Hofmann (https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR, https://github.com/Phhofm/models), licensed
 under Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/). RePixel names
-him wherever it names the model. Likewise, when a person downloads them: 1xDeJPG_realplksr_otf, the compression
-repair model, by Philip Hofmann (https://github.com/Phhofm/models, Creative Commons Attribution 4.0
-International), and 2x_Text2HD_v.1-RealPLKSR, the text model, by asterixcool
+him wherever it names the model. Likewise, when a person downloads them: 4xBHI_dat2_real, the photo model, by
+Philip Hofmann (https://github.com/Phhofm/models, Creative Commons Attribution 4.0 International),
+1xDeJPG_realplksr_otf, the compression repair model, by Philip Hofmann (https://github.com/Phhofm/models, Creative
+Commons Attribution 4.0 International), and 2x_Text2HD_v.1-RealPLKSR, the text model, by asterixcool
 (https://github.com/starinspace/StarinspaceUpscale, Creative Commons Attribution-ShareAlike 4.0 International,
 https://creativecommons.org/licenses/by-sa/4.0/). RePixel names each author wherever it names the model; weights
 made from the text model must keep its licence.

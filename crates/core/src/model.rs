@@ -10,8 +10,8 @@ pub enum UpscaleModel {
     /// Real-ESRGAN General v3: small and fast, for photos that are a little soft.
     #[default]
     General,
-    /// Real-ESRGAN x4plus: the larger RRDBNet, for photos with fine natural texture (fur, foliage, landscapes).
-    /// Slower; needs a graphics card.
+    /// 4xBHI DAT2 real (DAT, a transformer): photos with fine natural texture (fur, foliage, landscapes), also with
+    /// noise, blur and compression. The most detail and the slowest; needs a graphics card.
     Photo,
     /// 4xNomosWebPhoto RealPLKSR: trained on downscaled, recompressed web photos (blur, noise, JPEG and WebP
     /// artefacts). Slower; needs a graphics card.
