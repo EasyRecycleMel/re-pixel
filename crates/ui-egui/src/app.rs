@@ -429,9 +429,15 @@ impl RePixelApp {
     /// Runs `command` on the engine; the one way the interface changes application state.
     pub fn dispatch(&mut self, command: Command) {
         match self.engine.execute(command) {
-            Ok(Outcome::Opened { skipped, .. }) if !skipped.is_empty() => {
-                let names: Vec<String> = skipped.iter().map(|s| s.name.clone()).collect();
-                self.last_error = Some(format!("{} {}", self.tr.t("Not opened:"), names.join(", ")));
+            Ok(Outcome::Opened { images, skipped }) => {
+                // Images just added show in the image list, which opens for them.
+                if !images.is_empty() {
+                    let _ = self.settings.update(|p| p.interface.queue = true);
+                }
+                self.last_error = (!skipped.is_empty()).then(|| {
+                    let names: Vec<String> = skipped.iter().map(|s| s.name.clone()).collect();
+                    format!("{} {}", self.tr.t("Not opened:"), names.join(", "))
+                });
             }
             Ok(Outcome::Installed { which, model, bound }) => {
                 self.last_error = None;
@@ -545,9 +551,10 @@ impl RePixelApp {
         self.settings.get().interface.side_panel
     }
 
-    /// Whether the image list under the viewport shows.
+    /// Whether the image list under the viewport shows: while images are open and it was not hidden. With no image
+    /// open it stays hidden; opening images shows it again.
     pub(crate) fn queue_shown(&self) -> bool {
-        self.settings.get().interface.queue
+        self.settings.get().interface.queue && !self.engine.state().images.is_empty()
     }
 
     /// The image list's height as its divider left it, if it was moved.
@@ -578,7 +585,7 @@ impl RePixelApp {
         }
         let interface = &self.settings.get().interface;
         states.push((PanelCommands::Enhancement.into(), true, Some(interface.side_panel)));
-        states.push((PanelCommands::Queue.into(), true, Some(interface.queue)));
+        states.push((PanelCommands::Queue.into(), !state.images.is_empty(), Some(interface.queue && !state.images.is_empty())));
         let ready = matches!(self.upscale(), Availability::Ready { .. });
         let run = ready && self.engine.check(&Command::EnhanceRunSelection { save: None }).is_ok();
         let selected_active = |kind| state.selection.iter().any(|id| state.active_job(*id, kind).is_some());

@@ -351,7 +351,7 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
         .show(ui, |ui, _| {
             // Down while the list shows (it folds down), up while it is hidden (it comes back up).
             let (icon, label) = if list_shown { ("chevron_down", "Hide Image List") } else { ("chevron_up", "Show Image List") };
-            if IconButton::new(IconId::new(icon)).label(tr.t(label)).show(ui).clicked() {
+            if IconButton::new(IconId::new(icon)).label(tr.t(label)).enabled(count > 0).show(ui).clicked() {
                 toggle_list = true;
             }
             Divider::vertical().show(ui);
@@ -545,7 +545,6 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
         .select(SelectMode::Multi)
         .selection(Bind::bound(&mut selection))
         .header_field(CHECK, Checkbox::new(Bind::given(all)).label(tr.t("Select all images")), |out| select_all.set(out.value().copied()))
-        .empty(tr.t("Opened images appear here."))
         .show_items(ui, &Order(&rows), &mut |key, icx| {
             let Some(row) = rows.get(*key) else { return ListRow::new(String::new()) };
             let mut list_row = ListRow::new(row.name.clone())

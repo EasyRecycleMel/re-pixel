@@ -169,8 +169,8 @@ fn about_names_the_app_and_its_version() {
     assert!(shown.iter().any(|t| t.contains(env!("CARGO_PKG_VERSION"))), "{shown:?}");
 }
 
-/// Settings and the window's regions survive a restart: a hidden Queue stays hidden, and the stored appearance and
-/// starting scale are read back.
+/// Settings and the window's regions survive a restart: a hidden settings column stays hidden, and the stored
+/// appearance and starting scale are read back.
 #[test]
 fn settings_and_the_hidden_regions_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -182,17 +182,17 @@ fn settings_and_the_hidden_regions_survive_a_restart() {
     {
         let (mut fixture, app) = window_with(Some(store));
         fixture.settle();
-        assert!(texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue shows at first");
-        run(&app, PanelCommands::Queue);
+        assert!(texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column shows at first");
+        run(&app, PanelCommands::Enhancement);
         fixture.settle();
-        assert!(!texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue is hidden");
+        assert!(!texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column is hidden");
         let _ = app.borrow_mut().as_mut().unwrap().close_requested();
     }
     let (store, _) = SettingsStore::<Prefs>::open(Location::Dir(dir.path().to_path_buf()));
-    assert!(!store.get().interface.queue, "the hidden queue was saved");
+    assert!(!store.get().interface.side_panel, "the hidden settings column was saved");
     let (mut fixture, app) = window_with(Some(store));
     fixture.settle();
-    assert!(!texts(&fixture).iter().any(|t| t == "Opened images appear here."), "the queue is still hidden");
+    assert!(!texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column is still hidden");
     let app = app.borrow();
     let app = app.as_ref().unwrap();
     assert_eq!(app.settings().interface.appearance, "light");
@@ -318,6 +318,24 @@ fn enhance_and_export_follow_the_selection_and_enhance_runs_every_selected_image
     fixture.click(&enhance).settle();
     let shown = settle_until(&mut fixture, |t| t.iter().filter(|s| *s == "Done").count() == 2);
     assert_eq!(shown.iter().filter(|t| *t == "Done").count(), 2, "both selected images were enhanced: {shown:?}");
+}
+
+#[test]
+fn the_image_list_stays_hidden_until_images_are_opened_and_opens_for_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (real_png(dir.path(), 20, 12), real_png(dir.path(), 12, 20));
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    fixture.settle();
+    assert!(fixture.by_label("Queue").is_none(), "no image list while no image is open");
+    dispatch(&app, Command::FileOpen { paths: vec![first] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
+    assert!(fixture.by_label("Queue").is_some(), "opening an image shows the list");
+    let hide = fixture.by_label("Hide Image List").unwrap();
+    fixture.click(&hide).settle();
+    assert!(fixture.by_label("Queue").is_none());
+    dispatch(&app, Command::FileOpen { paths: vec![second] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "2 images"));
+    assert!(fixture.by_label("Queue").is_some(), "adding images shows the list again");
 }
 
 #[test]
