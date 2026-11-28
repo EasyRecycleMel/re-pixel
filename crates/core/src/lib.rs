@@ -31,6 +31,6 @@ pub use export::{ExportFormat, ExportSpec, JpegQuality};
 pub use faces::FaceRestore;
 pub use ids::{ImageId, JobId};
 pub use job::JobState;
-pub use model::UpscaleModel;
+pub use model::{PhotoVersion, UpscaleModel};
 pub use scale::{NativeScale, Resample, ScalePlan, ScaleRequest};
 pub use settings::EnhanceSettings;

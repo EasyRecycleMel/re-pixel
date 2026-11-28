@@ -4,7 +4,7 @@
 //! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
 //! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, PhotoVersion, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -143,6 +143,9 @@ pub enum Command {
     /// Reports what downloading a model fetches and on what terms.
     #[serde(rename = "models.terms")]
     ModelsTerms { model: DownloadModel },
+    /// Chooses which model "Photo" runs: the detailed one (recommended) or the faster one, for every image.
+    #[serde(rename = "models.set_photo_version")]
+    ModelsSetPhotoVersion { version: PhotoVersion },
     /// Sets the viewport's comparison mode.
     #[serde(rename = "view.set_comparison")]
     ViewSetComparison { mode: ComparisonMode },
@@ -156,6 +159,8 @@ pub enum DownloadModel {
     General,
     /// The photo upscale model (4xBHI DAT2 real).
     Photo,
+    /// The photo model's faster version (Real-ESRGAN x4plus).
+    PhotoFast,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR).
     WebPhoto,
     /// The art upscale model (Real-ESRGAN Anime v3).
@@ -174,6 +179,7 @@ impl DownloadModel {
         match model {
             UpscaleModel::General => DownloadModel::General,
             UpscaleModel::Photo => DownloadModel::Photo,
+            UpscaleModel::PhotoFast => DownloadModel::PhotoFast,
             UpscaleModel::WebPhoto => DownloadModel::WebPhoto,
             UpscaleModel::Art => DownloadModel::Art,
             UpscaleModel::Text => DownloadModel::Text,
@@ -185,6 +191,7 @@ impl DownloadModel {
         match self {
             DownloadModel::General => "Real-ESRGAN General v3",
             DownloadModel::Photo => "4xBHI DAT2 real",
+            DownloadModel::PhotoFast => "Real-ESRGAN x4plus",
             DownloadModel::WebPhoto => "4xNomosWebPhoto RealPLKSR",
             DownloadModel::Art => "Real-ESRGAN Anime v3",
             DownloadModel::Text => "2x Text2HD RealPLKSR",
@@ -198,6 +205,7 @@ impl DownloadModel {
         match self {
             DownloadModel::General => repixel_inference::Downloadable::Upscaler(UpscaleModel::General),
             DownloadModel::Photo => repixel_inference::Downloadable::Upscaler(UpscaleModel::Photo),
+            DownloadModel::PhotoFast => repixel_inference::Downloadable::Upscaler(UpscaleModel::PhotoFast),
             DownloadModel::WebPhoto => repixel_inference::Downloadable::Upscaler(UpscaleModel::WebPhoto),
             DownloadModel::Art => repixel_inference::Downloadable::Upscaler(UpscaleModel::Art),
             DownloadModel::Text => repixel_inference::Downloadable::Upscaler(UpscaleModel::Text),
@@ -410,6 +418,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "models.set_photo_version",
+        summary: "Choose which model Photo runs: detailed (a transformer, the most detail; recommended) or faster (Real-ESRGAN x4plus, about twice as fast, softer)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"version": "detailed" | "faster"}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "models.status",
         summary: "Report whether AI upscaling can run, and why not when it cannot",
         kind: CommandKind::Query,
@@ -457,6 +472,7 @@ impl Command {
             Command::ModelsInstall { .. } => "models.install",
             Command::ModelsDownload { .. } => "models.download",
             Command::ModelsTerms { .. } => "models.terms",
+            Command::ModelsSetPhotoVersion { .. } => "models.set_photo_version",
             Command::ViewSetComparison { .. } => "view.set_comparison",
         }
     }
@@ -600,6 +616,7 @@ mod tests {
             Command::ModelsInstall { path: PathBuf::from("/models/m.pth") },
             Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true },
             Command::ModelsTerms { model: DownloadModel::Faces },
+            Command::ModelsSetPhotoVersion { version: PhotoVersion::Faster },
             Command::ViewSetComparison { mode: ComparisonMode::Split },
         ]
     }

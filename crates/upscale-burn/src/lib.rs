@@ -7,8 +7,8 @@
 //!   same safetensors file. A request is one tile.
 //! - [`PlksrBurnRunner`] runs RealPLKSR models (the web-photo model) the same way.
 //! - [`DatBurnRunner`] runs DAT, a transformer (Philip Hofmann's `4xBHI_dat2_real`, the photo model), the same way.
-//! - [`RrdbBurnRunner`] runs Real-ESRGAN's larger RRDBNet (`RealESRGAN_x4plus`) the same way; no tool offers it since
-//!   the photo model became DAT.
+//! - [`RrdbBurnRunner`] runs Real-ESRGAN's larger RRDBNet (`RealESRGAN_x4plus`, the photo model's faster version) the
+//!   same way.
 //! - [`GfpganBurnRunner`] restores faces (engine `burn`, model `gfpgan-v1.4`, capability `image.restore-face`): one
 //!   aligned 512 × 512 face in as a PNG, the restored face out. Finding, aligning and pasting faces back is the
 //!   caller's.
@@ -64,7 +64,7 @@ pub const PHOTO_MAX_PIXELS: u64 = 256 * 256;
 /// The overlap its blended tiles fade across, in source pixels.
 pub const PHOTO_OVERLAP: u32 = 32;
 
-/// Real-ESRGAN's `RealESRGAN_x4plus` (RRDBNet, BSD-3-Clause), which the RRDBNet runner names.
+/// The faster photo model's id: Real-ESRGAN's `RealESRGAN_x4plus` (RRDBNet, BSD-3-Clause).
 pub const RRDB_MODEL_ID: &str = "realesrgan-x4plus";
 /// Its name for people.
 pub const RRDB_LABEL: &str = "Real-ESRGAN x4plus (4\u{d7})";

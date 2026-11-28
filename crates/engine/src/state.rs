@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState};
+use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState, PhotoVersion};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -156,6 +156,8 @@ pub struct State {
     pub settings: EnhanceSettings,
     /// How the viewport compares the source with the result.
     pub comparison: ComparisonMode,
+    /// Which model "Photo" runs, for every image: chosen in Preferences (`models.set_photo_version`).
+    pub photo_version: PhotoVersion,
     /// Every job of the session, oldest first.
     pub jobs: Vec<JobEntry>,
 }

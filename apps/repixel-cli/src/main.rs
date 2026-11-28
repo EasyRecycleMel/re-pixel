@@ -11,7 +11,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use clap::{Parser, Subcommand, ValueEnum};
-use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, PhotoVersion, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
 use repixel_inference::Inference;
 use std::io::Write as _;
@@ -73,11 +73,15 @@ enum Cmd {
         #[arg(long, default_value = "-repixel")]
         suffix: String,
         /// The model: general (small and fast, for slightly soft photos), photo (fur, foliage and landscapes, also
-        /// noisy or compressed; a transformer: the most detail, slower; needs a graphics card), web-photo (downscaled,
-        /// recompressed web photos; needs a graphics
-        /// card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass; needs a graphics card).
+        /// noisy or compressed; needs a graphics card), web-photo (downscaled, recompressed web photos; needs a
+        /// graphics card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass; needs a
+        /// graphics card).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
+        /// Which model photo runs: detailed (a transformer, the most detail; recommended) or faster (Real-ESRGAN
+        /// x4plus, about twice as fast, softer; `models download photo-faster` fetches it).
+        #[arg(long, value_enum, default_value_t = PhotoVersionArg::Detailed)]
+        photo_version: PhotoVersionArg,
         /// The picture's real detail: auto (shrink a picture that was enlarged before), full (as it is), or 2, 3, 4
         /// (shrink by that much first).
         #[arg(long, default_value = "auto", value_parser = parse_detail)]
@@ -142,6 +146,8 @@ enum DownloadArg {
     General,
     /// The photo upscale model (4xBHI DAT2 real by Philip Hofmann, CC-BY-4.0; needs a graphics card).
     Photo,
+    /// The photo model's faster version (Real-ESRGAN x4plus, BSD-3-Clause; needs a graphics card).
+    PhotoFaster,
     /// The web-photo upscale model (4xNomosWebPhoto RealPLKSR by Philip Hofmann, CC-BY-4.0).
     WebPhoto,
     /// The art upscale model (Real-ESRGAN Anime v3, BSD-3-Clause).
@@ -159,6 +165,7 @@ impl From<DownloadArg> for DownloadModel {
         match m {
             DownloadArg::General => DownloadModel::General,
             DownloadArg::Photo => DownloadModel::Photo,
+            DownloadArg::PhotoFaster => DownloadModel::PhotoFast,
             DownloadArg::WebPhoto => DownloadModel::WebPhoto,
             DownloadArg::Art => DownloadModel::Art,
             DownloadArg::Text => DownloadModel::Text,
@@ -185,6 +192,21 @@ impl From<ModelArg> for UpscaleModel {
             ModelArg::WebPhoto => UpscaleModel::WebPhoto,
             ModelArg::Art => UpscaleModel::Art,
             ModelArg::Text => UpscaleModel::Text,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PhotoVersionArg {
+    Detailed,
+    Faster,
+}
+
+impl From<PhotoVersionArg> for PhotoVersion {
+    fn from(v: PhotoVersionArg) -> Self {
+        match v {
+            PhotoVersionArg::Detailed => PhotoVersion::Detailed,
+            PhotoVersionArg::Faster => PhotoVersion::Faster,
         }
     }
 }
@@ -239,6 +261,7 @@ fn main() -> ExitCode {
             quality,
             suffix,
             model,
+            photo_version,
             detail,
             faces,
             face_strength,
@@ -264,6 +287,7 @@ fn main() -> ExitCode {
             };
             let setup = vec![
                 Command::EnhanceSetScale { request },
+                Command::ModelsSetPhotoVersion { version: photo_version.into() },
                 Command::EnhanceSetModel { model: model.into() },
                 Command::EnhanceSetDetail { detail },
                 Command::EnhanceSetFaces { faces: FaceRestore { restore: faces, strength: face_strength } },

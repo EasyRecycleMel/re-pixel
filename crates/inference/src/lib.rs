@@ -49,6 +49,8 @@ pub const WEB_PHOTO_ROLE: &str = "upscale-web-photo";
 /// The role id of the photo model. Its own id since the model behind it changed (Real-ESRGAN x4plus before), so a
 /// tool chosen for the earlier model does not answer for it.
 pub const PHOTO_ROLE: &str = "upscale-photo-dat";
+/// The role id of the photo model's faster version (Real-ESRGAN x4plus; the photo model's own id before).
+pub const PHOTO_FAST_ROLE: &str = "upscale-photo";
 /// The role id of the art model.
 pub const ART_ROLE: &str = "upscale-art";
 /// The role id of the text model.
@@ -142,6 +144,11 @@ pub fn photo_role() -> Result<Role, InferenceError> {
     upscale_tool_role(PHOTO_ROLE, "Upscale photo")
 }
 
+/// The faster photo model's role.
+pub fn photo_fast_role() -> Result<Role, InferenceError> {
+    upscale_tool_role(PHOTO_FAST_ROLE, "Upscale photo (faster)")
+}
+
 /// The art model's role.
 pub fn art_role() -> Result<Role, InferenceError> {
     upscale_tool_role(ART_ROLE, "Upscale art")
@@ -181,6 +188,7 @@ pub struct Inference {
     client: AiClient,
     upscale: Role,
     photo: Role,
+    photo_fast: Role,
     web_photo: Role,
     art: Role,
     text: Role,
@@ -207,6 +215,7 @@ impl Inference {
             client,
             upscale: upscale_role()?,
             photo: photo_role()?,
+            photo_fast: photo_fast_role()?,
             web_photo: web_photo_role()?,
             art: art_role()?,
             text: text_role()?,
@@ -229,6 +238,7 @@ impl Inference {
             client,
             upscale: upscale_role()?,
             photo: photo_role()?,
+            photo_fast: photo_fast_role()?,
             web_photo: web_photo_role()?,
             art: art_role()?,
             text: text_role()?,
@@ -244,6 +254,7 @@ impl Inference {
         match model {
             UpscaleModel::General => &self.upscale,
             UpscaleModel::Photo => &self.photo,
+            UpscaleModel::PhotoFast => &self.photo_fast,
             UpscaleModel::WebPhoto => &self.web_photo,
             UpscaleModel::Art => &self.art,
             UpscaleModel::Text => &self.text,
@@ -376,6 +387,8 @@ impl Inference {
             // Its receptive field is far wider than any tile's context: tiles are blended across their overlap.
             // The channel attention sees the whole tile: tiles are blended across their overlap.
             UpscaleModel::Photo => Tiling { context: repixel_upscale_burn::PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::PHOTO_MAX_PIXELS, blends: true },
+            // Its receptive field is far wider than any tile's context: tiles are blended across their overlap.
+            UpscaleModel::PhotoFast => Tiling { context: repixel_upscale_burn::PHOTO_OVERLAP, max_pixels: repixel_upscale_burn::RRDB_MAX_PIXELS, blends: true },
         }
     }
 
@@ -383,7 +396,7 @@ impl Inference {
     pub fn native_scale(&self, model: UpscaleModel) -> u32 {
         match model {
             UpscaleModel::Text => 2,
-            UpscaleModel::General | UpscaleModel::Photo | UpscaleModel::WebPhoto | UpscaleModel::Art => 4,
+            UpscaleModel::General | UpscaleModel::Photo | UpscaleModel::PhotoFast | UpscaleModel::WebPhoto | UpscaleModel::Art => 4,
         }
     }
 
@@ -436,6 +449,7 @@ impl Inference {
             Some(UpscaleModel::WebPhoto) => return self.install_web_photo(file),
             Some(UpscaleModel::Text) => return self.install_text(file),
             Some(UpscaleModel::Photo) => return self.install_photo(file),
+            Some(UpscaleModel::PhotoFast) => return self.install_photo_fast(file),
             Some(UpscaleModel::Art) => return self.install_srvgg(UpscaleModel::Art, file),
             Some(UpscaleModel::General) => return self.install_srvgg(UpscaleModel::General, file),
             None => {}
@@ -545,6 +559,26 @@ impl Inference {
         let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
         let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
         Ok(Installed { which: UpscaleModel::Text, model: TEXT_LABEL.to_owned(), weights, bound: enabled.bound })
+    }
+
+    /// Installs the faster photo model from its checkpoint: converted into the models folder (without executing it),
+    /// checked by loading it on the graphics card, and registered for its own tool.
+    fn install_photo_fast(&self, file: &Path) -> Result<Installed, InferenceError> {
+        let install = |e: String| InferenceError::Install(e);
+        if !repixel_upscale_burn::graphics_card_answers() {
+            return Err(install("the photo model needs a graphics card, and none answered".to_owned()));
+        }
+        let folder = self.models.join(WEIGHTS_FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| install(format!("the models folder could not be made: {}", e.kind())))?;
+        let weights = std::path::absolute(folder.join(feature::PHOTO_FAST_WEIGHTS_FILE)).map_err(|e| install(e.kind().to_string()))?;
+        // The converter writes the checkpoint's tensors as they are; the runner checks every name and shape on load.
+        repixel_upscale_candle::face_pth_to_safetensors(file, &weights).map_err(|e| install(e.to_string()))?;
+        repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::Rrdb).map_err(|e| install(e.to_string()))?;
+        let feature = feature::photo_fast_feature().map_err(install)?;
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        Ok(Installed { which: UpscaleModel::PhotoFast, model: repixel_upscale_burn::RRDB_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
     /// Installs a DAT safetensors file as the photo model: checked by loading it on the graphics card, copied into

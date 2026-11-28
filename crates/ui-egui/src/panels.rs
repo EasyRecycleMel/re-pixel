@@ -86,11 +86,12 @@ fn comparison_icon(mode: ComparisonMode) -> &'static str {
     }
 }
 
-/// What each model is for, in a line under its name.
+/// What each model is for, in a line under its name ("Photo" says which version runs, as Preferences chose).
 fn model_use(model: UpscaleModel) -> &'static str {
     match model {
         UpscaleModel::General => "Most photos and pictures; fast",
         UpscaleModel::Photo => "Fur, foliage and landscapes; the most detail, slower",
+        UpscaleModel::PhotoFast => "Fur, foliage and landscapes; faster, softer",
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
         UpscaleModel::Art => "Drawings, anime and cartoons",
         UpscaleModel::Text => "Screenshots, scans and text; 2\u{d7} per pass",
@@ -878,8 +879,11 @@ impl Drafts {
 /// A model as the AI Model section shows it.
 struct ModelRow {
     model: UpscaleModel,
+    /// The model that runs for it now (the faster photo model when Preferences chose it).
+    runs: UpscaleModel,
     ready: bool,
-    /// What its download fetches, in bytes.
+    /// Its download, and what it fetches, in bytes.
+    download: DownloadModel,
     bytes: Option<u64>,
     /// Its latest download job.
     job: Option<JobEntry>,
@@ -980,14 +984,19 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     // Each model: whether it is installed, its download's size, and its latest download job.
     let latest_download =
         |model: DownloadModel| app.engine().state().jobs.iter().rev().find(|j| j.kind == JobKind::Download && j.name == model.label()).cloned();
+    // Each row is a choice offered; "Photo" shows the version Preferences chose (its state, download and line).
+    let photo_version = app.engine().state().photo_version;
     let models: Vec<ModelRow> = UpscaleModel::ALL
         .iter()
         .map(|&m| {
-            let download = DownloadModel::upscaler(m);
+            let runs = m.resolve(photo_version);
+            let download = DownloadModel::upscaler(runs);
             ModelRow {
                 model: m,
-                ready: matches!(app.availability(m), Availability::Ready { .. }),
+                runs,
+                ready: matches!(app.availability(runs), Availability::Ready { .. }),
                 bytes: app.download_size(download),
+                download,
                 job: latest_download(download),
             }
         })
@@ -1118,7 +1127,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     for row in &models {
                         Radio::new(row.model).label(tr.t(row.model.label())).show(ui);
                         let line =
-                            if row.ready { tr.t(model_use(row.model)) } else { format!("{} \u{b7} {}", tr.t(model_use(row.model)), tr.t("not installed")) };
+                            if row.ready { tr.t(model_use(row.runs)) } else { format!("{} \u{b7} {}", tr.t(model_use(row.runs)), tr.t("not installed")) };
                         let _ = Text::new(line).shade(Shade::Muted).show(ui);
                         if row.ready {
                             continue;
@@ -1130,7 +1139,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                                 let size = row.bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
                                 let label = format!("{} {}{size}", tr.t("Download"), tr.t(row.model.label()));
                                 if Button::new(label).icon(IconId::new("cloud")).show(ui).clicked() {
-                                    edits.download = Some(DownloadModel::upscaler(row.model));
+                                    edits.download = Some(row.download);
                                 }
                                 if let Some(JobEntry { state: JobState::Failed { message }, .. }) = &row.job {
                                     let _ = Text::new(format!("{} {message}", tr.t("Download failed:"))).show(ui);

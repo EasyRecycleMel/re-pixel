@@ -172,6 +172,15 @@ pub const PHOTO_BYTES: u64 = 139_792_588;
 /// Its SHA-256, taken from the release file.
 pub const PHOTO_SHA256: &str = "1f651fe8e2b7ad978eee0db9c8de89b7bbfd9d2d671ffababb9baf6e2d5b38f6";
 
+/// The photo model's faster version: Real-ESRGAN's `RealESRGAN_x4plus` (RRDBNet, 4×), GitHub release v0.1.0.
+pub const PHOTO_FAST_FILE: &str = "RealESRGAN_x4plus.pth";
+/// Its size in bytes.
+pub const PHOTO_FAST_BYTES: u64 = 67_040_989;
+/// Its SHA-256, taken from the release file (GitHub publishes none).
+pub const PHOTO_FAST_SHA256: &str = "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1";
+/// The file the runner loads, converted from the checkpoint on install.
+pub const PHOTO_FAST_WEIGHTS_FILE: &str = "RealESRGAN_x4plus.safetensors";
+
 /// The text model's checkpoint: asterixcool's 2x_Text2HD v1 (RealPLKSR, 2×).
 pub const TEXT_FILE: &str = "2x_Text2HD_v.1-RealPLKSR.pth";
 /// Its size in bytes.
@@ -272,6 +281,42 @@ pub fn photo_feature() -> Result<Feature, String> {
         "dat-upscale",
         file,
         vec![route(repixel_upscale_burn::ENGINE, repixel_upscale_burn::PHOTO_MODEL_ID, repixel_upscale_burn::PHOTO_LABEL, false, "Needs a graphics card.")],
+    )
+}
+
+/// The photo tool's faster version: Real-ESRGAN's larger network, on the graphics card through Burn.
+pub fn photo_fast_feature() -> Result<Feature, String> {
+    let file = ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: PHOTO_FAST_FILE.to_owned(),
+        size_bytes: PHOTO_FAST_BYTES,
+        sha256: PHOTO_FAST_SHA256.to_owned(),
+        source: Source::Url { url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth".to_owned() },
+        licence: Licence {
+            name: "BSD-3-Clause (code); weights' terms not separately stated".to_owned(),
+            url: Some("https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE".to_owned()),
+            accept_required: false,
+            note: Some(
+                "By Xintao Wang and others (Real-ESRGAN). The weights come with no terms of their own; they were trained on DF2K and OST, \
+                 which are published for research."
+                    .to_owned(),
+            ),
+        },
+    };
+    upscale_tool(
+        crate::PHOTO_FAST_ROLE,
+        "Upscale photo (faster)",
+        "Enlarges photos with Real-ESRGAN's larger network: about twice as fast as the photo model, softer.",
+        repixel_upscale_burn::RRDB_LABEL,
+        "realesrgan-upscale",
+        file,
+        vec![route(
+            repixel_upscale_burn::ENGINE,
+            repixel_upscale_burn::RRDB_MODEL_ID,
+            repixel_upscale_burn::RRDB_LABEL,
+            false,
+            "Needs a graphics card. The checkpoint is converted to safetensors when it is installed.",
+        )],
     )
 }
 

@@ -4,7 +4,9 @@
 //! The files, their addresses, sizes and fingerprints are the tools' descriptions in [`crate::feature`]; the fetch
 //! is the shared client's downloader. RePixel ships no model.
 
-use crate::feature::{FACE_FILE, art_feature, face_feature, photo_feature, repair_feature, text_feature, upscale_feature, web_photo_feature};
+use crate::feature::{
+    FACE_FILE, art_feature, face_feature, photo_fast_feature, photo_feature, repair_feature, text_feature, upscale_feature, web_photo_feature,
+};
 use crate::{Inference, InferenceError};
 use craft_ai_client::{ModelDownloadConfig, ModelDownloader, SetupPhase};
 use craft_ai_features::ModelFile;
@@ -79,6 +81,7 @@ pub(crate) fn files(what: Downloadable) -> Result<Vec<ModelFile>, InferenceError
     let feature = match what {
         Downloadable::Upscaler(UpscaleModel::General) => upscale_feature(),
         Downloadable::Upscaler(UpscaleModel::Photo) => photo_feature(),
+        Downloadable::Upscaler(UpscaleModel::PhotoFast) => photo_fast_feature(),
         Downloadable::Upscaler(UpscaleModel::WebPhoto) => web_photo_feature(),
         Downloadable::Upscaler(UpscaleModel::Art) => art_feature(),
         Downloadable::Upscaler(UpscaleModel::Text) => text_feature(),
@@ -112,7 +115,7 @@ pub fn download_terms(what: Downloadable) -> Result<Download, InferenceError> {
 pub(crate) fn pinned_upscaler(path: &Path) -> Option<UpscaleModel> {
     let len = std::fs::metadata(path).ok()?.len();
     let mut digest = None;
-    for model in UpscaleModel::ALL {
+    for model in UpscaleModel::EVERY {
         // The first file is the model; any after it (the General model's weak-denoise sibling) go with it.
         if let Some(file) = files(Downloadable::Upscaler(model)).ok()?.into_iter().next() {
             if file.size_bytes != len {
@@ -213,7 +216,7 @@ mod tests {
 
     #[test]
     fn every_model_has_its_publishers_files_and_only_the_face_model_asks_for_terms() {
-        for what in UpscaleModel::ALL.map(Downloadable::Upscaler).into_iter().chain([Downloadable::Faces, Downloadable::Repair]) {
+        for what in UpscaleModel::EVERY.map(Downloadable::Upscaler).into_iter().chain([Downloadable::Faces, Downloadable::Repair]) {
             let download = download_terms(what).unwrap();
             assert!(!download.files.is_empty() && download.bytes > 0, "{what:?} fetches something");
             assert!(download.files.iter().all(|f| !f.host.is_empty() && !f.host.contains('/')), "{what:?} names only the site");

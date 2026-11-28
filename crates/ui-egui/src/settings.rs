@@ -72,11 +72,13 @@ impl Default for Interface {
 pub struct EnhancementPrefs {
     /// The scale factor a session starts at: `"1"`, `"2"`, `"4"`, `"6"` or `"8"`.
     pub default_scale: String,
+    /// Which model "Photo" runs: `"detailed"` (recommended) or `"faster"`.
+    pub photo_model: String,
 }
 
 impl Default for EnhancementPrefs {
     fn default() -> Self {
-        EnhancementPrefs { default_scale: "4".to_owned() }
+        EnhancementPrefs { default_scale: "4".to_owned(), photo_model: "detailed".to_owned() }
     }
 }
 
@@ -119,6 +121,11 @@ impl Prefs {
         (!folder.is_empty()).then(|| PathBuf::from(folder))
     }
 
+    /// Which model "Photo" runs; anything unknown is the detailed one.
+    pub fn photo_version(&self) -> repixel_core::PhotoVersion {
+        if self.enhancement.photo_model == "faster" { repixel_core::PhotoVersion::Faster } else { repixel_core::PhotoVersion::Detailed }
+    }
+
     /// The scale a session starts at, within the factors the panel offers.
     pub fn default_scale(&self) -> f64 {
         match self.enhancement.default_scale.as_str() {
@@ -145,6 +152,10 @@ pub(crate) fn document(saved: Prefs) -> Option<SettingsDocument<Prefs>> {
             ("6", "6\u{d7}"),
             ("8", "8\u{d7}"),
         ]),
+        SettingRule::new("enhancement.photoModel")
+            .label("Photo model")
+            .help("Which model Photo runs: Detailed has the most detail; Faster (Real-ESRGAN x4plus) is about twice as fast and softer.")
+            .choices(&[("detailed", "Detailed (recommended)"), ("faster", "Faster")]),
         SettingRule::new("export.format").label("Format").choices(&[("png", "PNG"), ("jpeg", "JPEG")]),
         SettingRule::new("export.quality").label("JPEG quality").int(1..=100).shown_when("export.format", "jpeg"),
         SettingRule::new("export.suffix").label("Name suffix").help("Added to the original's name, so a result never takes it."),

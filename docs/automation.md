@@ -23,6 +23,8 @@ repixel-cli models download faces --accept-terms      # download and install it 
 repixel-cli upscale --faces --face-strength 80 photo.jpg   # enlarge, then restore faces at 80%
 repixel-cli upscale --sharpen 40 photo.jpg                 # enlarge, then sharpen by 40%
 repixel-cli models download photo                         # the photo model (a transformer; fur, foliage, landscapes; needs a graphics card)
+repixel-cli models download photo-faster                  # its faster version (Real-ESRGAN x4plus; about twice as fast, softer)
+repixel-cli upscale --model photo --photo-version faster dog.jpg   # run Photo with the faster version
 repixel-cli upscale --model photo dog.jpg                 # enlarge with it: the most detail, slower
 repixel-cli models download art                           # the art model (drawings, anime, cartoons)
 repixel-cli upscale --model art drawing.png               # enlarge with it
@@ -89,7 +91,10 @@ Engine commands for enhancement:
   (`"devices": "Metal GPU"`);
 - `models.terms` (`{"model":"faces"}`, or `general`, `web_photo`): each file the download fetches, its size, site and terms, and whether the
   terms must be accepted (`{"result":"terms","files":[…],"bytes":…}`);
-- `models.status`: `{"models":{"general":…,"web_photo":…,"art":…,"text":…},"faces":…,"denoise":true|false,"compression":…}`,
+- `models.set_photo_version` (`{"version":"detailed"}` or `"faster"`): which model Photo runs for every image, as
+  Preferences' Photo model sets it; an image keeps Photo as its choice, and the version is fixed when an enhancement
+  is queued;
+- `models.status`: `{"models":{"general":…,"photo":…,"photo_fast":…,"web_photo":…,"art":…,"text":…},"faces":…,"denoise":true|false,"compression":…}`,
   each an availability (`"status":"ready"` with the model and devices, or `"unavailable"` with the reason);
 - `models.download` (`{"model":"general"}`, `web_photo`, `art`, `text`, `compression`, or `{"model":"faces","accept_terms":true}`):
   downloads a model from its publishers as a background job (`"kind":"download"`, named after the model, progress in

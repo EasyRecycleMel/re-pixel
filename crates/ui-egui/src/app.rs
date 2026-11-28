@@ -179,7 +179,7 @@ impl RePixelApp {
             downloads_after: Vec::new(),
             download_bytes: Vec::new(),
         };
-        app.download_bytes = UpscaleModel::ALL
+        app.download_bytes = UpscaleModel::EVERY
             .map(DownloadModel::upscaler)
             .into_iter()
             .chain([DownloadModel::Compression, DownloadModel::Faces])
@@ -234,6 +234,7 @@ impl RePixelApp {
     fn apply_settings(&mut self, start: bool) {
         let prefs = self.settings.get().clone();
         self.env.mode = prefs.mode();
+        self.dispatch(Command::ModelsSetPhotoVersion { version: prefs.photo_version() });
         if start {
             self.dispatch(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: prefs.default_scale() } });
         }
@@ -256,7 +257,8 @@ impl RePixelApp {
 
     /// Whether AI upscaling can run, as the engine last reported (at start and after an install).
     pub fn upscale(&self) -> &Availability {
-        self.availability(self.engine.state().current().model)
+        let state = self.engine.state();
+        self.availability(state.current().model.resolve(state.photo_version))
     }
 
     /// Whether `model` can run, as the engine last reported.
@@ -343,6 +345,9 @@ impl RePixelApp {
                                 }
                                 Some(DownloadModel::General) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::General });
+                                }
+                                Some(DownloadModel::PhotoFast) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Photo });
                                 }
                                 Some(DownloadModel::Photo) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Photo });

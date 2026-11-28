@@ -100,7 +100,7 @@ impl Services {
     /// With the shared AI client, which also runs the upscaler's tiles.
     pub fn with_inference(mut self, inference: repixel_inference::Inference) -> Self {
         let inference = Arc::new(inference);
-        for model in UpscaleModel::ALL {
+        for model in UpscaleModel::EVERY {
             self.upscalers.insert(model, Arc::new(repixel_enhancement::ModelTiles::new(inference.clone(), model)));
         }
         self.faces = Some(Arc::new(repixel_enhancement::ModelFaces::new(inference.clone())));

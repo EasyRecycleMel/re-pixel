@@ -161,9 +161,9 @@ impl Engine {
         Ok(())
     }
 
-    /// The runner of `model`.
-    fn runner(&self, model: UpscaleModel) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
-        self.services.upscalers.get(&model)
+    /// The runner of the model `choice` runs now ("Photo" is its faster version when that is chosen).
+    fn runner(&self, choice: UpscaleModel) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
+        self.services.upscalers.get(&choice.resolve(self.state.photo_version))
     }
 
     /// The image `id` names, or the selected one.
@@ -193,7 +193,8 @@ impl Engine {
             Command::ImageRemove { id } => self.remove(id),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceSetDetail { detail } => self.set_detail(detail),
-            Command::EnhanceSetModel { model } => Ok(self.change(|s| s.model = model)),
+            // An image keeps the choice offered ("Photo"); which version runs is decided when it is enhanced.
+            Command::EnhanceSetModel { model } => Ok(self.change(|s| s.model = model.offered())),
             Command::EnhanceSetFaces { faces } => self.set_faces(faces),
             Command::EnhanceSetSharpen { amount } => self.set_sharpen(amount),
             Command::EnhanceApplyToAll => Ok(self.apply_to_all()),
@@ -221,6 +222,13 @@ impl Engine {
             Command::ModelsDownload { model, accept_terms } => self.download(model, accept_terms),
             Command::ModelsTerms { model } => terms(model),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
+            Command::ModelsSetPhotoVersion { version } => {
+                if self.state.photo_version != version {
+                    self.state.photo_version = version;
+                    self.events.push(Event::ModelsChanged);
+                }
+                Ok(Outcome::Done)
+            }
         }
     }
 
@@ -427,7 +435,7 @@ impl Engine {
 
     fn models_status(&self) -> Outcome {
         Outcome::ModelsStatus {
-            models: UpscaleModel::ALL.iter().map(|&m| (m, self.availability(m))).collect(),
+            models: UpscaleModel::EVERY.iter().map(|&m| (m, self.availability(m))).collect(),
             faces: self.face_availability(),
             denoise: self.services.inference.as_ref().is_some_and(|i| i.denoise_available()),
             compression: self.repair_availability(),
@@ -552,7 +560,9 @@ impl Engine {
     fn queue_enhance(&mut self, image: &ImageEntry, save: Option<SaveTo>, faces: Option<f32>) -> Result<Outcome, EngineError> {
         let limits = repixel_image_io::ImportLimits::default();
         let settings = image.settings;
-        let (path, request, detail, model) = (image.path.clone(), settings.scale, settings.detail, settings.model);
+        // The version that runs is fixed here, so a change of version while the job waits does not change it.
+        let model = settings.model.resolve(self.state.photo_version);
+        let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
         let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen, denoise, repair });
         let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
@@ -952,7 +962,7 @@ mod tests {
         let mut e = Engine::new(Services::none());
         let out = e.execute(Command::ModelsStatus).unwrap();
         let Outcome::ModelsStatus { models, faces, .. } = out else { panic!("a status") };
-        assert_eq!(models.len(), UpscaleModel::ALL.len(), "every model is reported");
+        assert_eq!(models.len(), UpscaleModel::EVERY.len(), "every model is reported, the photo model's faster version too");
         assert!(models.values().chain([&faces]).all(|a| matches!(a, Availability::Unavailable { .. })));
     }
 
@@ -1142,6 +1152,30 @@ mod tests {
         assert_eq!(result.model, "Web stand-in");
         assert_eq!(result.detail, 2, "shrunk as asked, not as the refused setting");
         assert_eq!((result.width, result.height), (64, 48), "back up to the size asked for");
+    }
+
+    #[test]
+    fn photo_runs_the_version_chosen_and_an_image_keeps_photo_as_its_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 16, 12);
+        let named = |name: &str| Arc::new(Nearest { scale: 4, hold: false, ready: Ok(name.into()) });
+        let services = Services::standard(None)
+            .with_upscaler(Nearest::new(4))
+            .with_upscaler_for(UpscaleModel::Photo, named("Detailed stand-in"))
+            .with_upscaler_for(UpscaleModel::PhotoFast, named("Faster stand-in"));
+        let mut e = Engine::new(services);
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        // Naming the faster model directly still leaves the image on the choice offered.
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::PhotoFast }).unwrap();
+        assert_eq!(e.state().current().model, UpscaleModel::Photo);
+        let run = |e: &mut Engine| {
+            let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+            assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+            e.state().selected_image().and_then(|i| i.result.clone()).unwrap().model
+        };
+        assert_eq!(run(&mut e), "Detailed stand-in", "the detailed version by default");
+        e.execute(Command::ModelsSetPhotoVersion { version: repixel_core::PhotoVersion::Faster }).unwrap();
+        assert_eq!(run(&mut e), "Faster stand-in");
     }
 
     /// A stand-in face model: one face in the middle of any picture, restored as a white square.
