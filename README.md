@@ -35,12 +35,19 @@ on the graphics card: about 4 µs per source pixel end to end on an Apple M4, so
 in about 10 seconds, plus a few seconds for the first picture of a run. See [docs/model-integration.md](docs/model-integration.md),
 [docs/model-licensing.md](docs/model-licensing.md) and [ROADMAP.md](ROADMAP.md).
 
+## Download
+
+On a Mac with Apple silicon, download the `.dmg` from [Releases](https://github.com/juansebsol/re-pixel/releases),
+open it and drag RePixel to Applications. The first time you open it, macOS asks you to allow it in System Settings →
+Privacy & Security → Open Anyway.
+
 ## Build
 
 ```bash
 cargo run -p repixel                  # desktop app
 cargo run -p repixel-cli -- commands  # command-line companion
 cargo xtask ci                        # checks
+packaging/macos/package.sh            # Mac app and disk image, in target/dist/
 ```
 
 Requirements and details: [docs/development.md](docs/development.md).

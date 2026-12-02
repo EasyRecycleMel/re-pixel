@@ -16,6 +16,7 @@ cargo xtask ci                       # the whole gate
 cargo xtask egui-fork                # egui packages come from the framework's fork commit
 cargo xtask layers                   # crate layering
 cargo test -p repixel-engine         # one crate
+packaging/macos/package.sh           # release build as RePixel.app and a .dmg in target/dist/
 ```
 
 The first build compiles the Craft framework and takes several minutes; later builds are incremental.
