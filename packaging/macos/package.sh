@@ -36,7 +36,7 @@ rm -rf "$app" "$dmg" "$stage"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/release/$executable" "$app/Contents/MacOS/$executable"
 
-# The icon: every size macOS asks for, from the 1024 px drawing (`cargo xtask icon` redraws it).
+# The icon: every size macOS asks for, from the 1024 px icon (`cargo xtask icon` makes it from a picture).
 iconset="$dist/$name.iconset"
 rm -rf "$iconset"
 mkdir -p "$iconset"

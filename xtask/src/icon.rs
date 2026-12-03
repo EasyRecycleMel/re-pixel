@@ -1,17 +1,17 @@
-//! `cargo xtask icon [FILE]`: draws RePixel's app icon, 1024 × 1024, into `assets/app-icon/repixel-1024.png` (or
-//! FILE).
+//! `cargo xtask icon [--frame] PICTURE [FILE]`: fits PICTURE (a PNG) into the macOS app-icon shape and writes it,
+//! 1024 × 1024, to `assets/app-icon/repixel-1024.png` (or FILE).
 //!
-//! The picture is drawn here from shapes, so it is our own work and is changed in code: a small landscape at dusk,
-//! split down the middle as the app's Split view splits a picture, coarse pixels on the left and smooth on the
-//! right, with the divider and its handle. The tile fills the macOS app-icon shape (824 px of the 1024 px canvas,
-//! a square with continuous corners) and nothing is drawn outside it: macOS 26 and later shrink an icon that
-//! reaches outside that shape onto a grey tile.
+//! The shape is 824 px of the 1024 px canvas, a square with continuous corners, and nothing is drawn outside it:
+//! macOS 26 and later shrink an icon that reaches outside that shape onto a grey tile. The picture's opaque part is
+//! scaled to cover the shape with a little to spare, so a rounded tile of its own and its soft edges fall outside; a
+//! picture whose opaque part does not cover the shape is refused. With `--frame`, the picture's border is a frame of
+//! one colour around its tile: that colour, wherever it reaches from the border, counts as transparent.
 
 use std::path::Path;
 
-/// The canvas the shapes below are measured on.
-const CANVAS: f32 = 1024.0;
-/// Samples per pixel along each axis.
+/// The side of the icon, and of the canvas the shape is measured on.
+const CANVAS: usize = 1024;
+/// Samples per pixel along each axis, for the shape's edge.
 const SUPER: usize = 4;
 const CENTRE: f32 = 512.0;
 /// Half the tile's side: 824 px across, 100 px margins.
@@ -20,30 +20,33 @@ const HALF: f32 = 412.0;
 /// into the corners without a jump in curvature, close to the continuous corners of the macOS icon shape.
 const CORNER: f32 = 283.0;
 const EXPONENT: f32 = 3.3;
-/// Coarse pixels across the whole tile (the left half shows half of them).
-const CELLS: usize = 12;
-const DIVIDER_X: f32 = 512.0;
-const DIVIDER_HALF_WIDTH: f32 = 6.0;
-const HANDLE_Y: f32 = 772.0;
-const HANDLE_RADIUS: f32 = 52.0;
-const SUN: (f32, f32) = (512.0, 452.0);
-const SUN_RADIUS: f32 = 150.0;
+/// How far, in canvas pixels, the picture's opaque part reaches past the shape on every side.
+const BLEED: f32 = 8.0;
+/// The alpha from which a pixel of the picture counts as opaque.
+const OPAQUE: u8 = 200;
+/// How far each channel of a pixel may be from the frame's colour for the pixel to count as frame.
+const FRAME_TOLERANCE: u8 = 12;
 
-/// Sky colours from the top of the tile down to the horizon, as (y, sRGB).
-const SKY: [(f32, [u8; 3]); 4] = [(100.0, [24, 22, 78]), (340.0, [82, 42, 138]), (520.0, [226, 92, 122]), (650.0, [255, 168, 112])];
-/// The far ridge and the near one, as (x, y) corners from the left edge of the canvas to the right.
-const FAR: [(f32, f32); 9] =
-    [(0.0, 600.0), (180.0, 520.0), (300.0, 590.0), (430.0, 500.0), (560.0, 585.0), (690.0, 470.0), (820.0, 570.0), (930.0, 515.0), (1024.0, 560.0)];
-const NEAR: [(f32, f32); 8] = [(0.0, 700.0), (190.0, 640.0), (330.0, 715.0), (480.0, 632.0), (620.0, 728.0), (760.0, 650.0), (900.0, 712.0), (1024.0, 680.0)];
+/// A picture as straight-alpha sRGB RGBA, row by row.
+pub struct Picture {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
 
-/// Writes the icon, `size` pixels square, to `out` as an RGBA PNG.
-pub fn write(out: &Path, size: usize) -> Result<(), String> {
-    let rgba = draw(size);
+/// Fits the picture at `picture` into the icon shape, its frame cleared first if `frame`, and writes the icon to
+/// `out` as an RGBA PNG.
+pub fn write(picture: &Path, out: &Path, frame: bool) -> Result<(), String> {
+    let mut picture = read(picture)?;
+    if frame {
+        picture.clear_frame()?;
+    }
+    let rgba = fit(&picture)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let file = std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let side = u32::try_from(size).map_err(|e| e.to_string())?;
+    let side = u32::try_from(CANVAS).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side, side);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -53,37 +56,67 @@ pub fn write(out: &Path, size: usize) -> Result<(), String> {
     writer.finish().map_err(|e| e.to_string())
 }
 
-/// The icon as straight-alpha sRGB RGBA, `size` pixels square, each pixel the average of SUPER × SUPER samples.
-pub fn draw(size: usize) -> Vec<u8> {
-    let coarse = coarse_cells();
-    let unit = CANVAS / size as f32;
-    let mut rgba = Vec::with_capacity(size * size * 4);
-    for py in 0..size {
-        for px in 0..size {
-            let mut sum = [0.0f32; 3];
-            let mut covered = 0usize;
-            for sy in 0..SUPER {
-                for sx in 0..SUPER {
-                    let x = (px as f32 + (sx as f32 + 0.5) / SUPER as f32) * unit;
-                    let y = (py as f32 + (sy as f32 + 0.5) / SUPER as f32) * unit;
-                    if let Some(c) = shade(x, y, &coarse) {
-                        for (s, v) in sum.iter_mut().zip(c) {
-                            *s += v;
-                        }
-                        covered += 1;
-                    }
-                }
-            }
+/// Reads an 8-bit PNG (any colour type) as RGBA.
+pub fn read(path: &Path) -> Result<Picture, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|e| fail(&e))?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| fail(&"too large"))?];
+    let info = reader.next_frame(&mut buf).map_err(|e| fail(&e))?;
+    buf.truncate(info.buffer_size());
+    let channels = match info.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => return Err(fail(&"palette colours were not expanded")),
+    };
+    let rgba = buf
+        .chunks_exact(channels)
+        .flat_map(|p| match *p {
+            [g] => [g, g, g, 255],
+            [g, a] => [g, g, g, a],
+            [r, g, b] => [r, g, b, 255],
+            [r, g, b, a] => [r, g, b, a],
+            _ => [0; 4],
+        })
+        .collect();
+    Ok(Picture { width: info.width as usize, height: info.height as usize, rgba })
+}
+
+/// The icon as straight-alpha sRGB RGBA, CANVAS pixels square: the picture's opaque part, scaled to cover the shape
+/// and centred on it, shown fully opaque inside the shape.
+pub fn fit(picture: &Picture) -> Result<Vec<u8>, String> {
+    let (x0, y0, x1, y1) = picture.opaque_bounds().ok_or("the picture has no opaque part")?;
+    // Picture pixels per canvas pixel, and the point of the picture that lands on the canvas's centre.
+    let scale = (x1 - x0).min(y1 - y0) as f32 / (2.0 * (HALF + BLEED));
+    let centre = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+    let mut rgba = Vec::with_capacity(CANVAS * CANVAS * 4);
+    for py in 0..CANVAS {
+        for px in 0..CANVAS {
+            let covered = coverage(px, py);
             if covered == 0 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
-            } else {
-                let n = covered as f32;
-                rgba.extend(sum.map(|s| to_srgb(s / n)));
-                rgba.push((n / (SUPER * SUPER) as f32 * 255.0).round() as u8);
+                continue;
             }
+            let x = centre.0 + (px as f32 + 0.5 - CENTRE) * scale;
+            let y = centre.1 + (py as f32 + 0.5 - CENTRE) * scale;
+            if !picture.opaque_at(x, y) {
+                return Err(format!("the picture's opaque part does not cover the icon shape at ({px}, {py})"));
+            }
+            rgba.extend(picture.sample(x, y));
+            rgba.push((covered as f32 / (SUPER * SUPER) as f32 * 255.0).round() as u8);
         }
     }
-    rgba
+    Ok(rgba)
+}
+
+/// How many of the SUPER × SUPER samples of canvas pixel (px, py) lie on the tile.
+fn coverage(px: usize, py: usize) -> usize {
+    let at = |p: usize, s: usize| p as f32 + (s as f32 + 0.5) / SUPER as f32;
+    (0..SUPER * SUPER).filter(|i| on_tile(at(px, i % SUPER), at(py, i / SUPER))).count()
 }
 
 /// Whether (x, y) lies on the tile.
@@ -97,156 +130,141 @@ fn on_tile(x: f32, y: f32) -> bool {
     u.powf(EXPONENT) + v.powf(EXPONENT) <= 1.0
 }
 
-/// The colour at (x, y), linear RGB, or nothing off the tile.
-fn shade(x: f32, y: f32, coarse: &[[f32; 3]]) -> Option<[f32; 3]> {
-    if !on_tile(x, y) {
-        return None;
-    }
-    let mut c = if x < DIVIDER_X { cell(x, y, coarse) } else { scene(x, y) };
-    // The divider stands off the picture by a soft shadow on both sides.
-    let off = (x - DIVIDER_X).abs();
-    c = darken(c, 0.45 * (-(off / 20.0).powi(2)).exp());
-    if off <= DIVIDER_HALF_WIDTH {
-        c = srgb([250, 248, 255]);
-    }
-    let r = (x - DIVIDER_X).hypot(y - HANDLE_Y);
-    c = darken(c, 0.5 * (1.0 - ((r - HANDLE_RADIUS) / 26.0).clamp(0.0, 1.0)).powi(2));
-    if r <= HANDLE_RADIUS {
-        c = srgb([250, 248, 255]);
-        if in_arrow(x - DIVIDER_X, y - HANDLE_Y) {
-            c = srgb([58, 36, 112]);
+impl Picture {
+    /// Makes the frame transparent: the border's colour, which must be one colour, wherever it reaches from the
+    /// border through pixels of that colour.
+    pub fn clear_frame(&mut self) -> Result<(), String> {
+        let border = self.border();
+        let frame = self.pixel(0, 0);
+        let is_frame = |p: [u8; 4]| p.iter().zip(frame).all(|(a, b)| a.abs_diff(b) <= FRAME_TOLERANCE);
+        if border.is_empty() || !border.iter().all(|&i| is_frame(self.at(i))) {
+            return Err("the picture's border is not one colour, so it has no frame to clear".to_owned());
         }
-    }
-    Some(c)
-}
-
-/// The two arrows on the handle, pointing left and right, at (dx, dy) from the handle's centre.
-fn in_arrow(dx: f32, dy: f32) -> bool {
-    let (near, far, half_height) = (9.0, 31.0, 16.0);
-    let along = dx.abs();
-    (near..=far).contains(&along) && dy.abs() <= (far - along) * half_height / (far - near)
-}
-
-/// The smooth landscape at (x, y), linear RGB.
-fn scene(x: f32, y: f32) -> [f32; 3] {
-    let mut c = sky(y);
-    let d = (x - SUN.0).hypot(y - SUN.1);
-    if d <= SUN_RADIUS {
-        let t = ((y - (SUN.1 - SUN_RADIUS)) / (2.0 * SUN_RADIUS)).clamp(0.0, 1.0);
-        c = mix(srgb([255, 232, 150]), srgb([255, 138, 84]), t);
-    } else {
-        let glow = (1.0 - (d - SUN_RADIUS) / (0.45 * SUN_RADIUS)).clamp(0.0, 1.0).powi(2);
-        c = mix(c, srgb([255, 150, 140]), 0.4 * glow);
-    }
-    if y >= ridge(&FAR, x) {
-        let t = ((y - 470.0) / 300.0).clamp(0.0, 1.0);
-        c = mix(srgb([128, 62, 140]), srgb([84, 40, 112]), t);
-    }
-    if y >= ridge(&NEAR, x) {
-        let t = ((y - 632.0) / 292.0).clamp(0.0, 1.0);
-        c = mix(srgb([50, 28, 92]), srgb([22, 14, 52]), t);
-    }
-    c
-}
-
-/// The sky's colour at height y.
-fn sky(y: f32) -> [f32; 3] {
-    let mut c = srgb(SKY[0].1);
-    for pair in SKY.windows(2) {
-        if let [(y0, c0), (y1, c1)] = pair
-            && y >= *y0
-        {
-            c = mix(srgb(*c0), srgb(*c1), ((y - y0) / (y1 - y0)).clamp(0.0, 1.0));
+        let mut reached = vec![false; self.width * self.height];
+        let mut stack = border;
+        while let Some(i) = stack.pop() {
+            if reached.get(i).is_none_or(|r| *r) || !is_frame(self.at(i)) {
+                continue;
+            }
+            if let Some(r) = reached.get_mut(i) {
+                *r = true;
+            }
+            let (x, y) = (i % self.width, i / self.width);
+            stack.extend((x > 0).then(|| i - 1));
+            stack.extend((x + 1 < self.width).then_some(i + 1));
+            stack.extend((y > 0).then(|| i - self.width));
+            stack.extend((y + 1 < self.height).then_some(i + self.width));
         }
-    }
-    c
-}
-
-/// The height of a ridge at x, between its corners.
-fn ridge(corners: &[(f32, f32)], x: f32) -> f32 {
-    for pair in corners.windows(2) {
-        if let [(x0, y0), (x1, y1)] = pair
-            && x <= *x1
-        {
-            return y0 + (y1 - y0) * ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+        for (pixel, _) in self.rgba.as_chunks_mut::<4>().0.iter_mut().zip(&reached).filter(|(_, r)| **r) {
+            *pixel = [0; 4];
         }
+        Ok(())
     }
-    corners.last().map_or(CANVAS, |c| c.1)
-}
 
-/// The coarse pixel at (x, y): the average of the smooth landscape over its cell.
-fn cell(x: f32, y: f32, coarse: &[[f32; 3]]) -> [f32; 3] {
-    let side = 2.0 * HALF / CELLS as f32;
-    let index = |v: f32| (((v - (CENTRE - HALF)) / side).floor().max(0.0) as usize).min(CELLS - 1);
-    coarse.get(index(y) * CELLS + index(x)).copied().unwrap_or_default()
-}
+    /// The indices of the pixels along the picture's edges.
+    fn border(&self) -> Vec<usize> {
+        let (w, h) = (self.width, self.height);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let rows = (0..w).flat_map(|x| [x, (h - 1) * w + x]);
+        rows.chain((0..h).flat_map(|y| [y * w, y * w + w - 1])).collect()
+    }
 
-/// Every cell's average colour, row by row.
-fn coarse_cells() -> Vec<[f32; 3]> {
-    let side = 2.0 * HALF / CELLS as f32;
-    let samples = 24;
-    let mut cells = Vec::with_capacity(CELLS * CELLS);
-    for row in 0..CELLS {
-        for col in 0..CELLS {
-            let mut sum = [0.0f32; 3];
-            for sy in 0..samples {
-                for sx in 0..samples {
-                    let x = CENTRE - HALF + (col as f32 + (sx as f32 + 0.5) / samples as f32) * side;
-                    let y = CENTRE - HALF + (row as f32 + (sy as f32 + 0.5) / samples as f32) * side;
-                    for (s, v) in sum.iter_mut().zip(scene(x, y)) {
-                        *s += v;
-                    }
+    fn at(&self, i: usize) -> [u8; 4] {
+        self.rgba.get(i * 4..i * 4 + 4).and_then(|p| p.try_into().ok()).unwrap_or_default()
+    }
+
+    fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        self.at(y * self.width + x)
+    }
+
+    /// The bounds, end exclusive, of the pixels at least OPAQUE.
+    fn opaque_bounds(&self) -> Option<(usize, usize, usize, usize)> {
+        let mut bounds: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if self.pixel(x, y)[3] >= OPAQUE {
+                    let (x0, y0, x1, y1) = bounds.unwrap_or((x, y, x + 1, y + 1));
+                    bounds = Some((x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)));
                 }
             }
-            cells.push(sum.map(|s| s / (samples * samples) as f32));
         }
+        bounds
     }
-    cells
+
+    /// Whether the pixel under (x, y) is opaque; outside the picture it is not.
+    fn opaque_at(&self, x: f32, y: f32) -> bool {
+        x >= 0.0 && y >= 0.0 && (x as usize) < self.width && (y as usize) < self.height && self.pixel(x as usize, y as usize)[3] >= OPAQUE
+    }
+
+    /// The colour at (x, y), from the 4 × 4 pixels around it (Catmull-Rom); pixel centres lie at half-integers.
+    fn sample(&self, x: f32, y: f32) -> [u8; 3] {
+        let (u, v) = (x - 0.5, y - 0.5);
+        let (i, j) = (u.floor(), v.floor());
+        let (wx, wy) = (catmull_rom(u - i), catmull_rom(v - j));
+        let clamp = |p: f32, n: usize| (p.max(0.0) as usize).min(n - 1);
+        let mut sum = [0.0f32; 3];
+        for (dy, wy) in wy.iter().enumerate() {
+            for (dx, wx) in wx.iter().enumerate() {
+                let p = self.pixel(clamp(i + dx as f32 - 1.0, self.width), clamp(j + dy as f32 - 1.0, self.height));
+                for (s, c) in sum.iter_mut().zip(p) {
+                    *s += f32::from(c) * wx * wy;
+                }
+            }
+        }
+        sum.map(|s| s.round().clamp(0.0, 255.0) as u8)
+    }
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
-}
-
-fn darken(c: [f32; 3], amount: f32) -> [f32; 3] {
-    c.map(|v| v * (1.0 - amount))
-}
-
-/// An sRGB colour as linear RGB.
-fn srgb(c: [u8; 3]) -> [f32; 3] {
-    c.map(|v| {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    })
-}
-
-/// A linear value as an sRGB byte.
-fn to_srgb(v: f32) -> u8 {
-    let v = v.clamp(0.0, 1.0);
-    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0).round() as u8
+/// The weights of the four pixels around a point `t` of the way from the second to the third.
+fn catmull_rom(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [(-t3 + 2.0 * t2 - t) / 2.0, (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0, (-3.0 * t3 + 4.0 * t2 + t) / 2.0, (t3 - t2) / 2.0]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// macOS 26 and later put an icon that reaches outside the app-icon shape on a grey tile: nothing may be
-    /// drawn in the margin, and the tile itself is opaque.
+    /// macOS 26 and later put an icon that reaches outside the app-icon shape on a grey tile: the icon the app ships
+    /// has nothing outside the shape and is opaque all over it.
     #[test]
-    fn the_icon_stays_inside_the_tile_and_fills_it() {
-        let size = 128;
-        let rgba = draw(size);
-        let alpha = |x: usize, y: usize| rgba[(y * size + x) * 4 + 3];
-        let margin = size * 100 / 1024;
-        for i in 0..size {
-            for edge in [0, margin - 1, size - margin, size - 1] {
-                assert_eq!(alpha(i, edge), 0, "drawn in the margin at ({i}, {edge})");
-                assert_eq!(alpha(edge, i), 0, "drawn in the margin at ({edge}, {i})");
+    fn the_app_icon_stays_inside_the_shape_and_fills_it() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/app-icon/repixel-1024.png");
+        let icon = read(&path);
+        assert!(icon.is_ok(), "{icon:?}", icon = icon.as_ref().err());
+        let Ok(icon) = icon else { return };
+        assert_eq!((icon.width, icon.height), (CANVAS, CANVAS));
+        for py in 0..CANVAS {
+            for px in 0..CANVAS {
+                let (alpha, covered) = (icon.pixel(px, py)[3], coverage(px, py));
+                if covered == 0 {
+                    assert_eq!(alpha, 0, "drawn outside the shape at ({px}, {py})");
+                } else if covered == SUPER * SUPER {
+                    assert_eq!(alpha, 255, "not opaque inside the shape at ({px}, {py})");
+                }
             }
         }
-        for (x, y) in [(size / 2, size / 2), (margin + 2, size / 2), (size / 2, size - margin - 2)] {
-            assert_eq!(alpha(x, y), 255, "not opaque at ({x}, {y})");
+    }
+
+    /// The frame is cleared only where it reaches from the border: ink of the frame's colour inside the tile stays.
+    #[test]
+    fn clearing_the_frame_keeps_ink_of_its_colour_inside_the_tile() {
+        let (width, height) = (8, 8);
+        let ink = (4, 4);
+        let mut rgba = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let tile = (2..6).contains(&x) && (2..6).contains(&y) && (x, y) != ink;
+                rgba.extend(if tile { [90, 140, 190, 255] } else { [0, 0, 0, 255] });
+            }
         }
+        let mut picture = Picture { width, height, rgba };
+        assert!(picture.clear_frame().is_ok());
+        assert_eq!(picture.pixel(0, 0)[3], 0, "the frame was not cleared");
+        assert_eq!(picture.pixel(1, 4)[3], 0, "the frame was not cleared next to the tile");
+        assert_eq!(picture.pixel(ink.0, ink.1)[3], 255, "ink inside the tile was cleared");
+        assert_eq!(picture.pixel(3, 3)[3], 255, "the tile was cleared");
     }
 }

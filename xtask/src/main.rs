@@ -3,7 +3,9 @@
 //! - `ci`: everything below in order, stopping at the first failure (craft-xtask's step runner).
 //! - `egui-fork`: every egui package in Cargo.lock comes from the fork and commit the framework is built with.
 //! - `layers`: the dependency layering of docs/architecture.md.
-//! - `icon [FILE]`: draws the app icon into `assets/app-icon/repixel-1024.png` (or FILE); not part of `ci`.
+//! - `icon [--frame] PICTURE [FILE]`: fits PICTURE (a PNG) into the macOS app-icon shape as
+//!   `assets/app-icon/repixel-1024.png` (or FILE); `--frame` when the picture's tile sits in a frame of one colour;
+//!   not part of `ci`.
 
 mod icon;
 mod layers;
@@ -18,8 +20,8 @@ fn main() -> ExitCode {
         Some("ci") => ci(),
         Some("egui-fork") => egui_fork(&root_or_exit()),
         Some("layers") => layers(&root_or_exit()),
-        Some("icon") => draw_icon(&root_or_exit()),
-        _ => Err("usage: cargo xtask <ci | egui-fork | layers | icon [FILE]>".to_owned()),
+        Some("icon") => fit_icon(&root_or_exit()),
+        _ => Err("usage: cargo xtask <ci | egui-fork | layers | icon [--frame] PICTURE [FILE]>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -37,9 +39,12 @@ fn root_or_exit() -> PathBuf {
     })
 }
 
-fn draw_icon(root: &Path) -> Result<(), String> {
-    let out = std::env::args_os().nth(2).map_or_else(|| root.join("assets/app-icon/repixel-1024.png"), PathBuf::from);
-    icon::write(&out, 1024)?;
+fn fit_icon(root: &Path) -> Result<(), String> {
+    let (flags, paths): (Vec<_>, Vec<_>) = std::env::args_os().skip(2).partition(|a| a == "--frame");
+    let mut paths = paths.into_iter().map(PathBuf::from);
+    let picture = paths.next().ok_or("usage: cargo xtask icon [--frame] PICTURE [FILE]")?;
+    let out = paths.next().unwrap_or_else(|| root.join("assets/app-icon/repixel-1024.png"));
+    icon::write(&picture, &out, !flags.is_empty())?;
     println!("icon: wrote {}", out.display());
     Ok(())
 }
