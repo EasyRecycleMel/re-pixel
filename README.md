@@ -1,9 +1,24 @@
+<p align="center"><img src="docs/images/repixel-icon.png" alt="RePixel's icon: a jumping spider on a blue tile" width="96" height="96"></p>
+
 # RePixel
 
 *Beyond resolution.*
 
 RePixel is an open-source desktop application for AI image upscaling, enhancement and restoration, written in
 Rust. It runs locally: no account, no subscription, no cloud requirement, and no Python or JavaScript at run time.
+
+![RePixel's window showing a small, grainy, compressed photo of a barn owl next to its 4× enlargement with the Photo model](docs/images/repixel-window.png)
+
+A 400 × 305 px photo with grain and heavy JPEG compression, enlarged 4× with the Photo model; the owl's face at the
+same size:
+
+| Ordinary resampling | RePixel (Photo) |
+|---|---|
+| ![The owl's face enlarged 4× by ordinary resampling: grainy, blocky and soft](docs/images/owl-resampled.png) | ![The owl's face enlarged 4× by RePixel's Photo model: clean, with sharp feathers and twigs](docs/images/owl-repixel.png) |
+
+<sub>Photo: American barn owl, Peter Pearsall/USFWS, public domain
+([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:USFWS_barn_owl_(25613160093).jpg)), shrunk to 400 px
+with grain and JPEG compression added for this example.</sub>
 
 RePixel is built on the shared libraries of the Craft apps (the `craft` framework from
 [storytold/craft-libs](https://github.com/storytold/craft-libs) and the AI layer from

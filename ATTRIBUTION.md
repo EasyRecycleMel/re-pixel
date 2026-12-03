@@ -16,6 +16,15 @@ scaled down to cover the shape and everything outside the shape made transparent
 carries none of the generator's metadata. The outline approximates the macOS app-icon shape; no Apple artwork was
 used.
 
+**README pictures.** `docs/images/repixel-icon.png` is the app icon at 192 px. `docs/images/repixel-window.png` is a
+capture of RePixel's own window; `docs/images/owl-resampled.png` and `docs/images/owl-repixel.png` are the same
+160 × 120 px crop of the owl's face enlarged 4×, by macOS `sips` resampling and by RePixel's Photo model
+(4xBHI_dat2_real, Philip Hofmann, CC-BY-4.0). The photo is "American Barn Owl Tyto furcata" by Peter Pearsall, U.S.
+Fish and Wildlife Service, 2016, a work of the U.S. federal government in the public domain, from Wikimedia Commons
+(https://commons.wikimedia.org/wiki/File:USFWS_barn_owl_(25613160093).jpg; the 500 px version Commons serves of the
+2048 × 1560 original, SHA-1 `6352bdcc…7e8e4a92`). For the example it was shrunk to 400 × 305 px, given Gaussian grain
+(σ about 10 of 255) and saved as JPEG at quality 50. The photo itself is not in the repository.
+
 **Model weights** are never in the repository (`*.pth`, `*.onnx`, `*.safetensors` and `models/cache/` are ignored).
 For development, `models/cache/` may hold Real-ESRGAN's `realesr-general-x4v3.pth` (xinntao/Real-ESRGAN release
 v0.2.5.0, BSD-3-Clause code, weights' terms not separately stated; development only, see
