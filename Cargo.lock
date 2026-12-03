@@ -9760,6 +9760,7 @@ version = "0.1.0"
 dependencies = [
  "craft",
  "craft-ai-egui",
+ "eframe",
  "raw-window-handle",
  "repixel-core",
  "repixel-engine",

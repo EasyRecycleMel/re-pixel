@@ -951,12 +951,11 @@ pub fn run(services: Services, open: Vec<PathBuf>) -> Result<(), String> {
         None => Store::in_memory(),
     };
     let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN)).placement(Arc::new(Mutex::new(placement)));
-    craft::ui::shell::app::run(spec, move |ctx: &Context| {
+    crate::start::run(spec, move |ctx: &Context| {
         let mut app = RePixelApp::new(Engine::new(services), tr).with_settings(settings).with_host(ctx).with_system_menus(ctx);
         if !open.is_empty() {
             app.open_dropped(open);
         }
         app
     })
-    .map_err(|e| e.to_string())
 }

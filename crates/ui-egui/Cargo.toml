@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 craft = { workspace = true, features = ["ui-app", "dialogs", "settings", "menu", "window"] }
+# Opens the window with RePixel's icon, as the Craft apps do (the framework's eframe).
+eframe = { workspace = true }
 # The parent-window type craft-dialogs' `pump` takes (the version craft-dialogs uses; MIT OR Apache-2.0 OR Zlib).
 raw-window-handle = "0.6.2"
 repixel-core = { workspace = true }

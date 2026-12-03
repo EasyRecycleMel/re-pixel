@@ -50,6 +50,7 @@ uses the framework's default faces and has no font pin yet.
 | `clap` (derive) | MIT OR Apache-2.0 | CLI | Arguments |
 | `proptest` (dev) | MIT OR Apache-2.0 | core | Property tests for overflow and validation |
 | `tempfile` (dev) | MIT OR Apache-2.0 | image-io, engine, inference, CLI, UI tests | Isolated stores and generated fixtures |
+| `eframe` 0.37 (default features off; the egui fork through `[patch]`) | MIT OR Apache-2.0 | ui-egui | Opens the window with RePixel's icon, as the Craft apps do (already in the graph through the framework) |
 | `raw-window-handle` 0.6 | MIT OR Apache-2.0 OR Zlib | ui-egui | Names the "no parent window" type craft-dialogs' `pump` takes (already in the graph through craft-dialogs) |
 | `candle-core`, `candle-nn` `=0.11.1` (default features off; `metal` and `accelerate` on macOS) | MIT OR Apache-2.0 | upscale-candle | The network (convolutions, pixel shuffle, upsampling) on Metal and the CPU; safetensors; the safe pickle reader for `.pth` conversion. The same Candle the shared Candle engine pins |
 | `burn` `=0.22.1` (default features off; `std`, `wgpu`, `autotune`, `fusion`, and `metal` on macOS; not `persistence`, which brings an embedded database with a cloud-sync client) | MIT OR Apache-2.0 | upscale-burn | The network on the graphics card: wgpu (Metal, Vulkan, DirectX 12), native Metal shaders on macOS, kernels chosen by measurement. The version the shared Burn engine pins. Brings the GPU stack (cubecl, wgpu) and two unmodified MPL-2.0 crates, `colored` and `buildid` (see `deny.toml` and `NOTICE`) |

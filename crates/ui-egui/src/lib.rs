@@ -21,6 +21,7 @@ mod loader;
 mod menus;
 mod panels;
 pub mod settings;
+mod start;
 mod tr;
 mod viewport;
 
