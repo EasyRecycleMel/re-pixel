@@ -94,8 +94,13 @@ fn model_use(model: UpscaleModel) -> &'static str {
         UpscaleModel::PhotoFast => "Fur, foliage and landscapes; faster, softer",
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
         UpscaleModel::Art => "Drawings, anime and cartoons",
-        UpscaleModel::Text => "Screenshots, scans and text; 2\u{d7} per pass",
+        UpscaleModel::Text => "Screenshots, scans and text",
     }
+}
+
+/// The ⓘ button at the end of a section's header: its tooltip explains the section, so the panel itself stays short.
+fn about(ui: &mut Ui, tr: &crate::tr::Tr, section: &str, text: &str) {
+    let _ = IconButton::new(IconId::new("info")).label(format!("{} {}", tr.t("About"), tr.t(section))).tooltip(text.to_owned()).show(ui);
 }
 
 /// The status bar: the zoom and a document readout while an image is shown, the queue position, the last error,
@@ -974,12 +979,12 @@ fn navigator(ui: &mut Ui, app: &mut RePixelApp) {
 fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let output = output_line(app);
-    let (model, devices, reason) = match app.upscale() {
-        Availability::Ready { connection, model, devices } => {
+    let (model, reason) = match app.upscale() {
+        Availability::Ready { connection, model, .. } => {
             let name = if connection == model { model.clone() } else { format!("{model} \u{b7} {connection}") };
-            (name, devices.clone(), None)
+            (name, None)
         }
-        Availability::Unavailable { reason } => (tr.t("No model available"), None, Some(reason.clone())),
+        Availability::Unavailable { reason } => (tr.t("No model available"), Some(reason.clone())),
     };
     // Each model: whether it is installed, its download's size, and its latest download job.
     let latest_download =
@@ -1122,13 +1127,12 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 let _ = Text::new(output.clone()).role(TypeRole::BodyStrong).show(ui);
             });
 
-            let _ = Section::new(tr.t("AI Model")).show(ui, |ui, _| {
+            // What each model is for, in the section's ⓘ and in each choice's tooltip.
+            let model_help = models.iter().map(|row| format!("{}: {}", tr.t(row.model.label()), tr.t(model_use(row.runs)))).collect::<Vec<_>>().join("\n");
+            let _ = Section::new(tr.t("AI Model")).controls(|ui, _| about(ui, &tr, "AI Model", &model_help)).show(ui, |ui, _| {
                 let out = RadioGroup::new(tr.t("Model"), Bind::given(current_model)).enabled(!busy).show(ui, |ui, _| {
                     for row in &models {
-                        Radio::new(row.model).label(tr.t(row.model.label())).show(ui);
-                        let line =
-                            if row.ready { tr.t(model_use(row.runs)) } else { format!("{} \u{b7} {}", tr.t(model_use(row.runs)), tr.t("not installed")) };
-                        let _ = Text::new(line).shade(Shade::Muted).show(ui);
+                        Radio::new(row.model).label(tr.t(row.model.label())).tooltip(tr.t(model_use(row.runs))).show(ui);
                         if row.ready {
                             continue;
                         }
@@ -1149,10 +1153,9 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     }
                 });
                 edits.model = out.output.events.committed().copied();
-                let _ = Text::new(model.clone()).role(TypeRole::BodyStrong).show(ui);
-                if let Some(devices) = &devices {
-                    let _ = Text::new(format!("{} {devices}", tr.t("Runs on"))).shade(Shade::Muted).show(ui);
-                }
+                Field::new(tr.t("Using")).show(ui, |ui, _| {
+                    let _ = Text::new(model.clone()).show(ui);
+                });
                 if let Some(reason) = &reason {
                     let _ = Text::new(reason.clone()).shade(Shade::Muted).show(ui);
                     if Button::command(EnhanceCommands::InstallModel).enabled(can_install).show(ui).clicked() {
@@ -1161,7 +1164,8 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 }
             });
 
-            let _ = Section::new(tr.t("Size")).show(ui, |ui, _| {
+            let size_help = tr.t("Scale: how many times larger the result is; Custom sets a width or height in pixels.\nReal detail: a picture that was enlarged before holds less detail than its size. Auto finds its real detail and shrinks it to that first, so the model works on real pixels. As is uses the picture as it is; \u{bd}, \u{2153} and \u{bc} shrink it by that much.");
+            let _ = Section::new(tr.t("Size")).initially_open(false).controls(|ui, _| about(ui, &tr, "Size", &size_help)).show(ui, |ui, _| {
                 let mut entries: Vec<Entry<u32>> = FACTORS.iter().map(|&f| Entry::new(f, format!("{f}\u{d7}"))).collect();
                 let custom = Entry::new(CUSTOM, tr.t("Custom"));
                 entries.push(if target.is_some() { custom } else { custom.enabled(false).disabled_reason(tr.t("Open an image to set a size in pixels")) });
@@ -1190,16 +1194,11 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     let out = Segmented::new(tr.t("Real detail"), Bind::given(detail_key), &details).enabled(!busy).show(ui);
                     edits.detail = out.events.committed().copied();
                 });
-                let hint = match detail_key {
-                    DETAIL_AUTO => tr.t("Shrinks a picture that was enlarged before, so the model works at its real detail."),
-                    DETAIL_FULL => tr.t("The picture as it is."),
-                    _ => tr.t("Shrinks the picture first, then the model enlarges it in passes."),
-                };
-                let _ = Text::new(hint).shade(Shade::Muted).show(ui);
             });
 
-            let _ = Section::new(tr.t("Adjustments")).show(ui, |ui, _| {
-                // Denoise: the General model's strength, once its denoise weights are installed.
+            let adjustments_help = tr.t("Denoise (General model): 100% removes noise as the model does; lower keeps more of the grain.\nCompression repair: removes JPEG blocks and ringing before enlarging.\nSharpen: lifts fine detail after enlarging; restored faces are not sharpened again.");
+            let _ = Section::new(tr.t("Adjustments")).initially_open(false).controls(|ui, _| about(ui, &tr, "Adjustments", &adjustments_help)).show(ui, |ui, _| {
+                // Denoise: the General model's strength, once its denoise weights are installed; shown for it alone.
                 match (current_model, denoise_ready, &denoise_job) {
                     (UpscaleModel::General, true, _) => {
                         let mut amount = drafts.denoise.unwrap_or(f64::from(denoise));
@@ -1208,19 +1207,15 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                         if let Some(amount) = out.edit.events.committed().copied() {
                             edits.denoise = Some(amount.round().clamp(0.0, 100.0) as u8);
                         }
-                        let _ = Text::new(tr.t("100% removes noise as the General model does; lower keeps more of the grain.")).shade(Shade::Muted).show(ui);
                     }
                     (UpscaleModel::General, false, Some(job)) if !job.state.is_final() => download_progress(ui, &tr, job),
                     (UpscaleModel::General, false, _) => {
-                        let _ = Text::new(tr.t("Denoise needs the General model's denoise weights.")).shade(Shade::Muted).show(ui);
                         let size = denoise_bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
                         if Button::new(format!("{}{size}", tr.t("Download Denoise Weights"))).icon(IconId::new("cloud")).show(ui).clicked() {
                             edits.download = Some(DownloadModel::General);
                         }
                     }
-                    _ => {
-                        let _ = Text::new(tr.t("Denoise strength is for the General model.")).shade(Shade::Muted).show(ui);
-                    }
+                    _ => {}
                 }
                 // Compression repair: a 1× pass before enlarging, for any model, once its model is installed.
                 match (&repair_model, &repair_job) {
@@ -1235,7 +1230,6 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     }
                     (Availability::Unavailable { .. }, Some(job)) if !job.state.is_final() => download_progress(ui, &tr, job),
                     (Availability::Unavailable { .. }, _) => {
-                        let _ = Text::new(tr.t("Compression repair removes JPEG blocks and ringing before enlarging.")).shade(Shade::Muted).show(ui);
                         let size = compression_bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
                         if Button::new(format!("{}{size}", tr.t("Download Compression Repair Model"))).icon(IconId::new("cloud")).show(ui).clicked() {
                             edits.download = Some(DownloadModel::Compression);
@@ -1251,10 +1245,10 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 if let Some(amount) = out.edit.events.committed().copied() {
                     edits.sharpen = Some(amount.round().clamp(0.0, 100.0) as u8);
                 }
-                let _ = Text::new(tr.t("Lifts fine detail after enlarging; faces put back are not sharpened again.")).shade(Shade::Muted).show(ui);
             });
 
-            let _ = Section::new(tr.t("Faces")).show(ui, |ui, _| match (&face_model, download.as_ref().filter(|j| !j.state.is_final())) {
+            let faces_help = tr.t("Restores blurry or small faces after enlarging, with a face model. Strength sets how much of the restored face is used.");
+            let _ = Section::new(tr.t("Faces")).initially_open(false).controls(|ui, _| about(ui, &tr, "Faces", &faces_help)).show(ui, |ui, _| match (&face_model, download.as_ref().filter(|j| !j.state.is_final())) {
                 (Availability::Ready { model, .. }, _) => {
                     let mut restore = faces.restore;
                     let out = Switch::new(Bind::bound(&mut restore)).label(tr.t("Restore faces")).enabled(!busy).show(ui);
@@ -1269,12 +1263,13 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                             edits.faces = Some(FaceRestore { strength: strength.round().clamp(0.0, 100.0) as u8, ..faces });
                         }
                     }
-                    let _ = Text::new(model.clone()).shade(Shade::Muted).show(ui);
+                    Field::new(tr.t("Using")).show(ui, |ui, _| {
+                        let _ = Text::new(model.clone()).show(ui);
+                    });
                 }
                 (Availability::Unavailable { .. }, Some(job)) => download_progress(ui, &tr, job),
                 (Availability::Unavailable { .. }, None) => {
-                    // Without the model there is nothing to switch on: the download, and what it is for.
-                    let _ = Text::new(tr.t("Restores blurry or small faces.")).shade(Shade::Muted).show(ui);
+                    // Without the model there is nothing to switch on: its download (what it is for is in the ⓘ).
                     if Button::new(tr.t("Download Face Model\u{2026}")).show(ui).clicked() {
                         edits.download = Some(DownloadModel::Faces);
                     }
@@ -1292,7 +1287,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 let _ = Text::new(tr.t("Each image keeps its own settings; Enhance All uses each one's.")).shade(Shade::Muted).show(ui);
             }
 
-            let _ = Section::new(tr.t("Image Info")).initially_open(false).show(ui, |ui, _| match &facts {
+            let _ = Section::new(tr.t("Image Info")).show(ui, |ui, _| match &facts {
                 Some((rows, color)) => {
                     for (label, value) in rows {
                         Field::new(label.clone()).show(ui, |ui, _| {

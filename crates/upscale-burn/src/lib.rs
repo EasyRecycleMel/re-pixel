@@ -75,7 +75,7 @@ pub const RRDB_MAX_PIXELS: u64 = 384 * 384;
 /// The face restorer's id: TencentARC's GFPGAN v1.4.
 pub const FACE_MODEL_ID: &str = "gfpgan-v1.4";
 /// The face restorer's name for people.
-pub const FACE_LABEL: &str = "GFPGAN v1.4 (TencentARC)";
+pub const FACE_LABEL: &str = "GFPGAN v1.4, by TencentARC";
 /// The capability the face restorer answers: one aligned 512 × 512 face in, restored out.
 pub const FACE_CAPABILITY: &str = "image.restore-face";
 /// The request option that sets the General model's denoise strength (a number from 0 to 1; 1 as published).

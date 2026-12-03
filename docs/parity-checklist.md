@@ -23,7 +23,7 @@ The professional upscaling workflow RePixel aims for, described in our own words
 | Processing | Seamless tiles | ✅ General: exact (tiled equals whole within 0/255); Web photo: runs whole up to 768 px, blended tiles beyond (no visible seam; not measured against whole) |
 | Processing | Memory budget for very large results | 🟡 saved results are released past 4 GiB (oldest first); one very large result is still held whole |
 | Processing | Progress and cancellation | ✅ per tile, in the panel, the status bar and the CLI |
-| Processing | GPU acceleration | 🟡 the graphics card through Burn on Apple Silicon (General: about 4 µs per source pixel end to end on an M4; Web photo: about 17 µs), shown in the panel and status bar; registered but not measured on Windows or Linux |
+| Processing | GPU acceleration | 🟡 the graphics card through Burn on Apple Silicon (General: about 4 µs per source pixel end to end on an M4; Web photo: about 17 µs), shown in the status bar; registered but not measured on Windows or Linux |
 | Processing | Batch over the whole queue | ✅ Enhance All (window, `enhance.run_all`, CLI), Stop All, each result saved as it is made when asked |
 | Export | Format, quality, destination, never overwrite the source | ✅ PNG or JPEG with quality, name suffix, beside each original or a chosen folder, sRGB profile, never overwrites; in the export window Export opens, Preferences and the CLI |
 | Export | TIFF, 16-bit, keeping metadata and the original colour profile | ⬜ |

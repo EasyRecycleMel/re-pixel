@@ -264,7 +264,7 @@ impl Inference {
     /// Whether `model` can run now, as the shared client resolves its tool.
     pub fn status(&self, model: UpscaleModel) -> UpscaleStatus {
         match self.client.status(self.role(model)) {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
     }
@@ -272,7 +272,7 @@ impl Inference {
     /// Whether compression can be repaired now, as the shared client resolves its tool.
     pub fn repair_status(&self) -> UpscaleStatus {
         match self.client.status(&self.repair) {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
     }
@@ -326,7 +326,7 @@ impl Inference {
     /// Whether faces can be restored now, as the shared client resolves the face tool.
     pub fn face_status(&self) -> UpscaleStatus {
         match self.client.status(&self.faces) {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
     }
@@ -413,7 +413,7 @@ impl Inference {
     /// Whether upscaling can run now, as the shared client resolves it.
     pub fn upscale_status(&self) -> UpscaleStatus {
         match self.role_status() {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: ready.connection_label, model: ready.model_label },
+            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
         }
     }
@@ -656,6 +656,16 @@ impl Inference {
         // person's agreement, which this adapter never assumes).
         let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
         Ok(TileJob::new(job))
+    }
+}
+
+/// A route's label as people see the model: its name without where it runs (", graphics card", ", processor"),
+/// which the shared store's route labels (and a local connection's label, the same) carry and RePixel reports apart,
+/// as the devices a model runs on.
+fn model_name(label: String) -> String {
+    match label.strip_suffix(", graphics card").or_else(|| label.strip_suffix(", processor")) {
+        Some(name) => name.to_owned(),
+        None => label,
     }
 }
 

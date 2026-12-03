@@ -72,6 +72,12 @@ fn settle_until(fixture: &mut Fixture, done: impl Fn(&[String]) -> bool) -> Vec<
     texts(fixture)
 }
 
+/// Opens the settings section titled `title`: Size, Adjustments and Faces start closed.
+fn open_section(fixture: &mut Fixture, title: &str) {
+    let header = fixture.by_label(title).unwrap_or_else(|| panic!("the panel has a {title} section"));
+    fixture.click(&header).settle();
+}
+
 fn dispatch(app: &Shared, command: Command) {
     if let Some(app) = app.borrow_mut().as_mut() {
         app.dispatch(command);
@@ -376,7 +382,7 @@ fn export_asks_for_its_choices_in_a_window_and_keeps_them_only_when_exporting() 
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Stand-in model")));
-    assert!(fixture.by_label("Format").is_none(), "the settings column has no export choices");
+    assert!(fixture.by_label("JPEG").is_none(), "the settings column has no export choices");
     run(&app, EnhanceCommands::Run);
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Done"));
     let format = |app: &Shared| app.borrow().as_ref().map(|a| a.settings().export.format.clone());
@@ -432,6 +438,7 @@ fn a_custom_width_sets_the_output_size() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    open_section(&mut fixture, "Size");
     let custom = fixture.by_label("Custom").expect("the scale control has a custom size");
     fixture.click(&custom).settle();
     let width = fixture.by_label("Width").expect("a width field once the size is custom");
@@ -456,6 +463,7 @@ fn the_panel_chooses_the_model_and_the_real_detail() {
     assert_eq!(model, Some(repixel_core::UpscaleModel::WebPhoto));
     let shown = texts(&fixture);
     assert!(shown.iter().any(|t| t == "No model available"), "a model that is not installed says so: {shown:?}");
+    open_section(&mut fixture, "Size");
     let half = fixture.by_label("\u{bd}").expect("the real-detail choice is in the panel");
     fixture.click(&half).settle();
     let detail = app.borrow().as_ref().map(|a| a.engine().state().current().detail);
@@ -497,7 +505,8 @@ impl repixel_enhancement::FaceRestorer for NoFaces {
 #[test]
 fn without_the_face_model_the_panel_offers_its_download_and_shows_its_terms_before_it() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
-    settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Restores blurry")));
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Faces"));
+    open_section(&mut fixture, "Faces");
     let download = fixture.by_label("Download Face Model\u{2026}").expect("the panel offers the face model's download");
     fixture.click(&download).settle();
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("GFPGANv1.4.pth")));
@@ -521,6 +530,8 @@ fn without_the_face_model_the_panel_offers_its_download_and_shows_its_terms_befo
 #[test]
 fn with_the_face_model_restore_faces_is_switched_on_from_the_panel() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)).with_faces(Arc::new(NoFaces)), None);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Faces"));
+    open_section(&mut fixture, "Faces");
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Face stand-in"));
     let restore = fixture.by_label("Restore faces").expect("the panel has the face switch");
     fixture.click(&restore).settle();
@@ -584,4 +595,27 @@ fn split_shows_the_original_left_of_the_divider_and_space_held_shows_it_whole() 
     fixture.frame(vec![craft::ui::testing::focus::key_release(craft::egui::Key::Space, craft::egui::Modifiers::NONE)]).settle();
     let (cut, _) = cut_and_whole(&viewport_pictures(&mut fixture));
     assert!(!cut.is_empty(), "the split is back once Space is let go");
+}
+
+#[test]
+fn adjustments_offer_denoise_only_for_the_general_model() {
+    let (mut fixture, _app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "Adjustments"));
+    open_section(&mut fixture, "Adjustments");
+    let denoise = |fixture: &Fixture| texts(fixture).iter().any(|t| t.contains("Denoise"));
+    assert!(denoise(&fixture), "the General model offers its denoise strength");
+    let web = fixture.by_label("Web photo").expect("the model choice is in the panel");
+    fixture.click(&web).settle();
+    assert!(!denoise(&fixture), "another model shows nothing about it: {:?}", texts(&fixture));
+}
+
+#[test]
+fn a_small_picture_opens_enlarged_to_fill_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    let zoom = shown.iter().filter_map(|t| t.strip_suffix('%')).filter_map(|z| z.trim().parse::<f64>().ok()).next();
+    assert!(zoom.is_some_and(|z| z > 100.0), "the picture is shown larger than its pixels: {shown:?}");
 }

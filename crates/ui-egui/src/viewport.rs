@@ -105,6 +105,9 @@ const PANE_GAP: f32 = 2.0;
 /// How far the name tags sit from the top corners of their pane, in points (the bottom-right corner holds Enhance).
 const TAG_INSET: f32 = 10.0;
 
+/// The highest device zoom Fit on Screen reaches: a small picture grows to fill the view, as large as it can be shown.
+const FIT_CEILING: f64 = 64.0;
+
 /// The viewport's presentation state: where the view is, the hand tool, the split, and requests from buttons.
 pub(crate) struct Viewport {
     view: CanvasView,
@@ -173,12 +176,16 @@ impl Viewport {
         let Pane { label, room, view } = pane;
         let hand = &mut self.hand;
         let mut hosted = None;
-        let shown = Canvas::new(label.to_owned()).view(view).document(ViewTarget::new(document)).queued(requests).show_at(ui, room, |ui, body| {
-            if let Some(pass) = tool_pass(&body.env) {
-                hosted = Some(ToolHost::new().run(ui, &pass, &mut *hand));
-            }
-            draw(ui, body.rect);
-        });
+        let shown = Canvas::new(label.to_owned()).view(view).document(ViewTarget::new(document).fit_ceiling(FIT_CEILING)).queued(requests).show_at(
+            ui,
+            room,
+            |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    hosted = Some(ToolHost::new().run(ui, &pass, &mut *hand));
+                }
+                draw(ui, body.rect);
+            },
+        );
         if let Some(next) = hosted.and_then(|h| h.view).or(shown.output.view) {
             self.view = next;
         }
