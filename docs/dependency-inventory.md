@@ -45,6 +45,7 @@ uses the framework's default faces and has no font pin yet.
 |---|---|---|---|
 | `serde` (+derive) | MIT OR Apache-2.0 | core, engine | Typed JSON for commands and outcomes |
 | `serde_json` | MIT OR Apache-2.0 | engine, CLI, xtask | Command JSON, `cargo metadata` |
+| `png` 0.18 | MIT OR Apache-2.0 | xtask | Writes the app icon `cargo xtask icon` draws (already in the graph through the image codecs) |
 | `thiserror` | MIT OR Apache-2.0 | core, engine, inference | Error types |
 | `clap` (derive) | MIT OR Apache-2.0 | CLI | Arguments |
 | `proptest` (dev) | MIT OR Apache-2.0 | core | Property tests for overflow and validation |

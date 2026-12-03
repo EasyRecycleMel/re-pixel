@@ -15,3 +15,4 @@ workspace = true
 craft = { workspace = true }
 craft-xtask = { workspace = true }
 serde_json = { workspace = true }
+png = { workspace = true }

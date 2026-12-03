@@ -13465,6 +13465,7 @@ version = "0.1.0"
 dependencies = [
  "craft",
  "craft-xtask",
+ "png 0.18.1",
  "serde_json",
 ]
 

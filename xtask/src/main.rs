@@ -3,7 +3,9 @@
 //! - `ci`: everything below in order, stopping at the first failure (craft-xtask's step runner).
 //! - `egui-fork`: every egui package in Cargo.lock comes from the fork and commit the framework is built with.
 //! - `layers`: the dependency layering of docs/architecture.md.
+//! - `icon [FILE]`: draws the app icon into `assets/app-icon/repixel-1024.png` (or FILE); not part of `ci`.
 
+mod icon;
 mod layers;
 
 use craft_xtask::runner::{self, RunOptions, Step, TestMode};
@@ -16,7 +18,8 @@ fn main() -> ExitCode {
         Some("ci") => ci(),
         Some("egui-fork") => egui_fork(&root_or_exit()),
         Some("layers") => layers(&root_or_exit()),
-        _ => Err("usage: cargo xtask <ci | egui-fork | layers>".to_owned()),
+        Some("icon") => draw_icon(&root_or_exit()),
+        _ => Err("usage: cargo xtask <ci | egui-fork | layers | icon [FILE]>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -32,6 +35,13 @@ fn root_or_exit() -> PathBuf {
         eprintln!("xtask: {e}");
         std::process::exit(1)
     })
+}
+
+fn draw_icon(root: &Path) -> Result<(), String> {
+    let out = std::env::args_os().nth(2).map_or_else(|| root.join("assets/app-icon/repixel-1024.png"), PathBuf::from);
+    icon::write(&out, 1024)?;
+    println!("icon: wrote {}", out.display());
+    Ok(())
 }
 
 fn ci() -> Result<(), String> {
