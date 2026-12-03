@@ -7,7 +7,9 @@
 
 use crate::app::{ExportWindow, RePixelApp};
 use crate::commands::{EnhanceCommands, FileCommands, PanelCommands};
-use crate::viewport::{Layer, Scene};
+use crate::crop::CropShape;
+use crate::shape_cards;
+use crate::viewport::{CropBefore, Layer, Scene};
 use craft::behavior::kurbo::Size;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, PixelSize, Selection};
 use craft::egui::{Align, CursorIcon, Id, Key, Layout, Rangef, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
@@ -18,12 +20,13 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{AppPaint, Navigator, NavigatorPreview, NavigatorZoomRow, ProxyColor, ViewCommands};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnKind, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SweepApply,
-    SweepStep, ToggleColumn, ToggleEdit,
+    Bind, CollectionEvent, ColumnKind, ColumnSpec, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, SideLabel, Sizing, SweepApply, SweepStep, ToggleColumn, ToggleEdit,
 };
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Divider, Progress, Shade, Spinner, Text};
 use craft::ui::form::{Field, SliderField};
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{ListRow, ThumbAspect, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::popover::DropVeil;
@@ -31,7 +34,10 @@ use craft::ui::sections::{DialogRole, FooterButton, Panel, Section};
 use craft::ui::shell::CanvasPanel;
 use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
-use repixel_core::{ComparisonMode, FaceRestore, ImageId, JobState, Region, ScaleRequest, SourceDetail, UpscaleModel};
+use craft::ui::value_drag::Slider;
+use repixel_core::{
+    ComparisonMode, CropRatio, FaceRestore, ImageId, JobState, MAX_STRAIGHTEN, Orientation, Region, ScaleRequest, SourceDetail, Straighten, UpscaleModel,
+};
 use repixel_engine::{Availability, Command, DownloadModel, ImageEntry, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
@@ -108,12 +114,15 @@ fn about(ui: &mut Ui, tr: &crate::tr::Tr, section: &str, text: &str) {
 pub(crate) fn status(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
-    // The canvas's document: the result when the comparison shows it, the source otherwise.
+    // The canvas's document: the result when the comparison shows it, the source as it is enhanced (its crop)
+    // otherwise, or the whole picture while the crop tool is open.
     let shows_result = state.comparison != ComparisonMode::Original;
+    let cropping = app.viewport.cropping();
     let selected = state.selected_image().map(|i| {
         let document = match (&i.result, shows_result) {
+            _ if cropping => i.picture(),
             (Some(r), true) => repixel_core::Dimensions::new(r.width, r.height).unwrap_or(i.dimensions),
-            _ => i.dimensions,
+            _ => i.input(),
         };
         (i.id, document, i.file_name())
     });
@@ -401,9 +410,12 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
     // which is drawn over it.
     let cropping = app.viewport.cropping();
     let mode = if app.viewport.holding_original() || cropping { ComparisonMode::Original } else { state.comparison };
-    let (picture, crop) = state.image(id).map_or((None, None), |i| (Some(i.dimensions), i.crop));
+    let (picture, crop) = state.image(id).map_or((None, None), |i| (Some(i.picture()), i.crop));
     // A result made from a crop is compared with the same part of the original.
-    let made_from = state.image(id).and_then(|i| i.result.as_ref()).and_then(|r| r.crop);
+    let made_from = state.image(id).and_then(|i| i.result.as_ref()).map(|r| (r.orientation, r.straighten, r.crop));
+    // The fine turn the original is drawn at: the one being dragged on the slider, else the image's own.
+    let live = app.viewport.straighten_live(id);
+    let level = live.or_else(|| state.image(id).map(|i| i.straighten.degrees())).unwrap_or(0.0);
     let result = app.engine().result(id).zip(state.image(id).and_then(|i| i.result.as_ref()).map(|r| r.job));
     // Modes that show a result say there is none (automation can still set them).
     if mode.needs_result() && result.is_none() {
@@ -442,15 +454,29 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
     };
     let source_image = shown.image.clone();
     let source_revision = shown.revision;
+    let (raw, raw_revision, shown_orientation) = (shown.raw.clone(), shown.raw_revision, shown.orientation);
     let source = Layer { label: tr.t("Original"), image: &source_image, revision: source_revision };
-    let compared = match (mode, made_from) {
-        (ComparisonMode::Split | ComparisonMode::SideBySide, Some(region)) => app.viewport.cropped_source(id, &source_image, source_revision, region),
+    // The original as it is enhanced: turned, levelled and cut as the result beside it was made, or as the image is
+    // set to be now. The crop tool shows the whole turned picture instead, levelled over the canvas, to move the frame
+    // on.
+    let input_now = state.image(id).map(|i| (i.orientation, i.straighten, i.crop));
+    let wanted = match (mode, made_from) {
+        _ if cropping => None,
+        (ComparisonMode::Split | ComparisonMode::SideBySide, Some(made)) if result.is_some() => Some(made),
+        _ => input_now,
+    };
+    let compared = match wanted {
+        Some((orientation, straighten, region)) if region.is_some() || orientation != shown_orientation || !straighten.is_level() => {
+            app.viewport.prepared_source(id, &raw, raw_revision, (orientation, straighten), region)
+        }
         _ => None,
     };
     let source = match &compared {
         Some((part, revision)) => Layer { label: source.label, image: part, revision: *revision },
         None => source,
     };
+    // The original alone is drawn levelled over the canvas; a comparison's original is levelled in its pixels.
+    let original_alone = matches!((mode, &result), (ComparisonMode::Original, _) | (_, None));
     let scene = match (mode, &result) {
         (ComparisonMode::Original, _) | (_, None) => Scene::Single(source),
         (ComparisonMode::Enhanced, Some((image, job))) => Scene::Single(enhanced(&tr, image, *job)),
@@ -458,11 +484,40 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         (ComparisonMode::SideBySide, Some((image, job))) => Scene::SideBySide { source, result: enhanced(&tr, image, *job) },
     };
     app.viewport.show(ui, id, scene);
-    if let (true, Some(picture)) = (cropping, picture)
-        && let Some(region) = app.viewport.crop_frame(ui, picture, crop, &tr.t("Crop frame"))
-    {
-        app.dispatch(Command::ImageSetCrop { id: Some(id), region });
+    if cropping && original_alone && (level != 0.0 || live.is_some()) {
+        app.viewport.paint_straightened(ui, id, &source_image, source_revision, level, live.is_some());
     }
+    if let (true, Some(picture)) = (cropping, picture) {
+        let (change, finish) = app.viewport.crop_frame(ui, picture, crop, &tr.t("Crop frame"));
+        if let Some(region) = change {
+            app.dispatch(Command::ImageSetCrop { id: Some(id), region });
+        }
+        match finish {
+            Some(true) => finish_crop(app, true),
+            Some(false) => finish_crop(app, false),
+            None => {}
+        }
+    }
+}
+
+/// Closes the crop frame: `apply` keeps the crop, orientation and straightening as they are now, otherwise the ones
+/// the image had before are put back.
+fn finish_crop(app: &mut RePixelApp, apply: bool) {
+    if let Some(before) = app.viewport.end_crop()
+        && !apply
+    {
+        let id = Some(before.id);
+        if let Some(now) = app.engine().state().image(before.id).map(|i| i.orientation).filter(|now| *now != before.orientation) {
+            app.dispatch(Command::ImageOrient { id, by: now.inverse().then(before.orientation) });
+        }
+        app.dispatch(Command::ImageStraighten { id, degrees: before.straighten });
+        app.dispatch(Command::ImageSetCrop { id, region: before.crop });
+    }
+}
+
+/// What image `image` has now, for Cancel to put back.
+fn crop_before(image: &ImageEntry) -> CropBefore {
+    CropBefore { id: image.id, crop: image.crop, orientation: image.orientation, straighten: image.straighten }
 }
 
 /// The result as a canvas layer. Its revision follows the job that made it, so a new result is read anew.
@@ -519,8 +574,9 @@ pub(crate) fn queue(ui: &mut Ui, app: &mut RePixelApp) {
                 .result
                 .as_ref()
                 .and_then(|r| repixel_core::Dimensions::new(r.width, r.height).ok())
-                .or_else(|| settings.scale.target_for(image.dimensions).ok());
-            let scale = target.map(|t| f64::from(t.width()) / f64::from(image.dimensions.width().max(1)));
+                .or_else(|| settings.scale.target_for(image.input()).ok());
+            // How many times larger than what is enhanced: the crop, or the whole turned picture.
+            let scale = target.map(|t| f64::from(t.width()) / f64::from(image.input().width().max(1)));
             QueueRow {
                 id: image.id,
                 checked: state.selection.contains(&image.id),
@@ -874,6 +930,13 @@ pub(crate) struct Drafts {
     /// The crop's left, top, width and height, and the image size and crop they show.
     crop: [Option<f64>; 4],
     crop_of: Option<(repixel_core::Dimensions, Option<Region>)>,
+    /// The crop ratio's two sides, and the ratio they show.
+    ratio: [Option<f64>; 2],
+    ratio_of: Option<Option<CropRatio>>,
+    /// The straighten slider's angle in degrees, the angle field's, and the image's straightening they last showed.
+    straighten: f64,
+    straighten_typed: Option<f64>,
+    straighten_of: Option<Straighten>,
 }
 
 impl Drafts {
@@ -889,6 +952,23 @@ impl Drafts {
                 }
                 None => [None; 4],
             };
+        }
+    }
+
+    /// Shows `level` on the straighten slider, unless the slider is away from it in a drag of its own.
+    fn sync_straighten(&mut self, level: Straighten) {
+        if self.straighten_of != Some(level) {
+            self.straighten_of = Some(level);
+            self.straighten = level.degrees();
+            self.straighten_typed = Some(level.degrees());
+        }
+    }
+
+    /// Shows `ratio` in the ratio fields.
+    fn sync_ratio(&mut self, ratio: Option<CropRatio>) {
+        if self.ratio_of != Some(ratio) {
+            self.ratio_of = Some(ratio);
+            self.ratio = ratio.map_or([None; 2], |r| [Some(f64::from(r.width())), Some(f64::from(r.height()))]);
         }
     }
 
@@ -976,8 +1056,8 @@ struct PanelEdits {
     download: Option<DownloadModel>,
     /// The crop to set (`Some(None)` removes it).
     crop: Option<Option<Region>>,
-    /// The crop frame shown or hidden.
-    cropping: Option<bool>,
+    /// The crop frame opened.
+    start_crop: bool,
 }
 
 /// The settings column at the end edge: the navigator over the selected image, then a panel whose body scrolls (the
@@ -985,7 +1065,380 @@ struct PanelEdits {
 /// foot; Export opens the export window.
 fn side(ui: &mut Ui, app: &mut RePixelApp) {
     navigator(ui, app);
-    settings(ui, app);
+    match app.engine().state().selected_image().map(|i| (i.id, i.picture(), i.crop)) {
+        Some((id, picture, crop)) if app.viewport.cropping() => crop_settings(ui, app, id, picture, crop),
+        _ => {
+            app.viewport.set_straighten_live(None);
+            settings(ui, app);
+        }
+    }
+}
+
+/// How a picture lies, in a few words for the Rotate section.
+fn turned_words(o: Orientation) -> &'static str {
+    match (o.mirrored(), o.turns()) {
+        (false, 1) => "turned right",
+        (false, 2) => "upside down",
+        (false, 3) => "turned left",
+        (true, 0) => "mirrored",
+        (true, 1) => "mirrored and turned right",
+        (true, 2) => "flipped",
+        (true, 3) => "mirrored and turned left",
+        _ => "as taken",
+    }
+}
+
+/// The shapes offered as cards between Free and Original and Custom: a plain name, the ratio, and what it is for.
+const SHAPES: [(&str, u32, u32, &str); 6] = [
+    ("Square", 1, 1, "Profile pictures and square posts"),
+    ("Portrait", 4, 5, "Tall posts and prints"),
+    ("Phone", 9, 16, "Phone screens, stories and short videos"),
+    ("Photo", 3, 2, "The shape most cameras take"),
+    ("Classic", 4, 3, "Tablets, older screens and phone cameras"),
+    ("Wide", 16, 9, "TVs, laptops and video"),
+];
+/// The cards' places: Free, Original, the offered shapes from `CARD_FIRST`, then Custom.
+const CARD_FREE: usize = 0;
+const CARD_ORIGINAL: usize = 1;
+const CARD_FIRST: usize = 2;
+const CARD_CUSTOM: usize = CARD_FIRST + SHAPES.len();
+
+/// What the crop panel asks of the app after it is drawn.
+#[derive(Default)]
+struct CropEdits {
+    shape: Option<CropShape>,
+    /// The frame fitted to the new shape's proportions.
+    fit: bool,
+    crop: Option<Option<Region>>,
+    /// Closed: `Some(true)` keeps the crop, `Some(false)` puts back the one from before.
+    finish: Option<bool>,
+    /// The picture turned or mirrored further.
+    orient: Option<Orientation>,
+    /// The fine turn set, in degrees.
+    straighten: Option<f64>,
+}
+
+/// A number field with its short `letter` inside it, named `name` in full, filling its share of a row.
+fn lettered(
+    ui: &mut Ui,
+    tr: &crate::tr::Tr,
+    name: &str,
+    letter: &str,
+    value: &mut Option<f64>,
+    range: std::ops::RangeInclusive<f64>,
+    unit: Option<&'static str>,
+) -> bool {
+    let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(tr.t(letter)))).scrub(true);
+    let mut committed = false;
+    Field::new(tr.t(name)).side(side).layout(FieldLayout::Inside).show(ui, |ui, _| {
+        let field = NumberField::new(tr.t(name), Bind::bound(value)).range(range.clone()).step(1.0).sizing(Sizing::FillWidth);
+        let out = match unit {
+            Some(unit) => field.unit(unit),
+            None => field,
+        }
+        .show(ui);
+        committed = out.edit.events.committed().is_some();
+    });
+    committed
+}
+
+/// The crop panel, in place of the settings while the crop frame is shown over image `id` (a `picture` picture, crop
+/// `crop`): cards of the shapes the frame can keep, each the picture cut to it (a shape of one's own typed as its two
+/// sides), a button that turns the shape, the crop's size and what it enlarges to, its place and size in pixels, then
+/// Cancel and Apply.
+fn crop_settings(ui: &mut Ui, app: &mut RePixelApp, id: ImageId, picture: repixel_core::Dimensions, crop: Option<Region>) {
+    let tr = app.tr().clone();
+    let (orientation, straighten) = app.engine().state().image(id).map(|i| (i.orientation, i.straighten)).unwrap_or_default();
+    if let Some(now) = app.engine().state().image(id).map(crop_before) {
+        app.viewport.crop_follows(now);
+    }
+    let shape = app.viewport.crop_shape();
+    let opened = app.viewport.crop_opened();
+    let ratio = shape.ratio(picture);
+    let enlarged = app.engine().state().image(id).and_then(|i| i.settings.scale.target_for(i.input()).ok());
+    let thumb = app.loader.as_ref().and_then(|l| l.thumb(id)).map(|t| (t.id(), t.size_vec2()));
+    let mut drafts = std::mem::take(&mut app.drafts);
+    drafts.sync_crop(Some(picture), crop);
+    drafts.sync_ratio(ratio);
+    drafts.sync_straighten(straighten);
+    let mut edits = CropEdits::default();
+    let size = crop.map_or(picture, Region::size);
+    // The offered shape the frame keeps, upright or turned.
+    // A card of exactly that shape first (16:9 is Wide), else one it is the turn of (16:9 is Phone laid down only when no
+    // card is 16:9).
+    let offered = |r: CropRatio| {
+        let exact = SHAPES.iter().position(|&(_, w, h, _)| (w, h) == (r.width(), r.height()));
+        exact.or_else(|| SHAPES.iter().position(|&(_, w, h, _)| (h, w) == (r.width(), r.height())))
+    };
+    let lit = match shape {
+        CropShape::Free => CARD_FREE,
+        CropShape::Original => CARD_ORIGINAL,
+        CropShape::Ratio(r) => offered(r).map_or(CARD_CUSTOM, |i| CARD_FIRST + i),
+        CropShape::Custom(_) => CARD_CUSTOM,
+    };
+    let own = f64::from(picture.width()) / f64::from(picture.height());
+    let mut cards = vec![
+        shape_cards::Card {
+            name: tr.t("Free"),
+            detail: tr.t("Any shape"),
+            tip: tr.t("Drag the frame to any shape"),
+            look: shape_cards::Look::Free,
+            selected: lit == CARD_FREE,
+        },
+        shape_cards::Card {
+            name: tr.t("Original"),
+            detail: tr.t("As taken"),
+            tip: tr.t("Keeps the picture's own shape"),
+            look: shape_cards::Look::Ratio(own),
+            selected: lit == CARD_ORIGINAL,
+        },
+    ];
+    for (i, &(name, w, h, tip)) in SHAPES.iter().enumerate() {
+        let selected = lit == CARD_FIRST + i;
+        // The lit card shows the shape as the frame keeps it, turned or not.
+        let (w, h) = match ratio {
+            Some(r) if selected => (r.width(), r.height()),
+            _ => (w, h),
+        };
+        let look = shape_cards::Look::Ratio(f64::from(w) / f64::from(h));
+        cards.push(shape_cards::Card { name: tr.t(name), detail: format!("{w}:{h}"), tip: tr.t(tip), look, selected });
+    }
+    let custom = match shape {
+        CropShape::Custom(r) => Some(r),
+        _ => None,
+    };
+    cards.push(shape_cards::Card {
+        name: tr.t("Custom"),
+        detail: custom.map_or_else(|| tr.t("Your own"), |r| r.to_string()),
+        tip: tr.t("Type the width and height of a shape of your own"),
+        look: shape_cards::Look::Custom(custom.map(CropRatio::value)),
+        selected: lit == CARD_CUSTOM,
+    });
+    // Free, Square and Original-as-is have nothing to turn.
+    let turnable = ratio.is_some_and(|r| r.width() != r.height());
+    let help = tr.t("Pick a shape for the frame: each card shows your picture cut to it. Free lets you drag any shape (Shift keeps the frame's own), Original keeps the picture's, and Custom takes a width and height of your own. The turn button stands a shape upright or lays it down.\nOn the picture, drag an edge or corner to resize the frame (Option: about its centre), drag inside it to move it, or drag outside it to draw a new one. Once the frame has focus, the arrow keys move it (Shift: ten pixels), Enter applies and Escape cancels.");
+
+    // Its own ids, so its sections keep their own open state, apart from the settings panel's.
+    let _ = Panel::new(tr.t("Crop"))
+        .id_salt("repixel-crop-panel")
+        .footer(|ui, _| {
+            // Cancel and Apply share the width.
+            let _ = Row::new().fill_width().show(ui, |ui, _| {
+                if Button::new(tr.t("Cancel")).sizing(Sizing::Fill).show(ui).clicked() {
+                    edits.finish = Some(false);
+                }
+                if Button::new(tr.t("Apply")).variant(Variant::PRIMARY).sizing(Sizing::Fill).show(ui).clicked() {
+                    edits.finish = Some(true);
+                }
+            });
+        })
+        .show(ui, |ui, _| {
+            // The header's buttons, read after the section: their closure lives beside the body's, which edits too.
+            let (reset_clicked, turn_clicked) = (Cell::new(false), Cell::new(false));
+            let _ = Section::new(tr.t("Shape"))
+                .id_salt(("repixel-crop-shape", opened))
+                .initially_open(true)
+                .controls(|ui, _| {
+                    // Shows the way the shape would lie once swapped.
+                    let upright = ratio.is_some_and(|r| r.width() < r.height());
+                    let turn = IconButton::new(IconId::new(if upright { "orientation_landscape" } else { "orientation_portrait" }))
+                        .label(tr.t("Swap width and height"))
+                        .tooltip(tr.t(if upright { "Swap width and height: lay the shape down" } else { "Swap width and height: stand the shape upright" }))
+                        .enabled(turnable)
+                        .show(ui);
+                    if turn.clicked() {
+                        turn_clicked.set(true);
+                    }
+                    let reset = IconButton::new(IconId::new("reset"))
+                        .label(tr.t("Reset crop"))
+                        .tooltip(tr.t("Reset: the frame covers the whole picture, any shape"))
+                        .enabled(crop.is_some() || shape != CropShape::Free)
+                        .show(ui);
+                    if reset.clicked() {
+                        reset_clicked.set(true);
+                    }
+                    about(ui, &tr, "Crop", &help);
+                })
+                .show(ui, |ui, _| {
+                    if let Some(picked) = shape_cards::show(ui, "repixel-crop-shapes", &cards, thumb) {
+                        let next = match picked {
+                            CARD_FREE => Some(CropShape::Free),
+                            CARD_ORIGINAL => Some(CropShape::Original),
+                            // Custom starts from the shape the frame keeps, or the frame's own.
+                            CARD_CUSTOM => ratio.or_else(|| CropRatio::of(size)).or_else(|| CropRatio::new(1, 1).ok()).map(CropShape::Custom),
+                            i => SHAPES.get(i - CARD_FIRST).and_then(|&(_, w, h, _)| CropRatio::new(w, h).ok()).map(CropShape::Ratio),
+                        };
+                        if let Some(next) = next.filter(|n| *n != shape) {
+                            edits.fit = !matches!(next, CropShape::Free | CropShape::Custom(_));
+                            edits.shape = Some(next);
+                        }
+                    }
+                    if custom.is_some() {
+                        // The shape of one's own: its two sides.
+                        let _ = Row::new().fill_width().show(ui, |ui, _| {
+                            let range = 1.0..=f64::from(repixel_core::MAX_RATIO_SIDE);
+                            let mut typed = lettered(ui, &tr, "Shape width", "W", &mut drafts.ratio[0], range.clone(), None);
+                            typed |= lettered(ui, &tr, "Shape height", "H", &mut drafts.ratio[1], range, None);
+                            if typed
+                                && let [Some(w), Some(h)] = drafts.ratio
+                                && let Ok(typed) = CropRatio::new(w.round() as u32, h.round() as u32)
+                            {
+                                edits.shape = Some(CropShape::Custom(typed));
+                                edits.fit = true;
+                            }
+                        });
+                    }
+                });
+            if turn_clicked.get()
+                && let Some(r) = ratio
+            {
+                edits.shape = Some(match shape {
+                    CropShape::Ratio(_) => CropShape::Ratio(r.swapped()),
+                    _ => CropShape::Custom(r.swapped()),
+                });
+                edits.fit = true;
+            }
+            if reset_clicked.get() {
+                edits.crop = Some(None);
+                edits.shape = Some(CropShape::Free);
+            }
+
+            // Rotate and the crop's numbers start closed, so the shapes have the room; they open on a click.
+            let _ = Section::new(tr.t("Rotate")).id_salt(("repixel-crop-rotate", opened)).initially_open(false).show(ui, |ui, _| {
+                // Two to a row: the turns, then the mirrors.
+                let rows = [
+                    [
+                        ("Rotate left", "rotate_ccw", "Turn the picture a quarter to the left", Orientation::LEFT),
+                        ("Rotate right", "rotate_cw", "Turn the picture a quarter to the right", Orientation::RIGHT),
+                    ],
+                    [
+                        ("Mirror", "swap_horizontal", "Swap the picture's left and right", Orientation::FLIP_HORIZONTAL),
+                        ("Flip", "swap_vertical", "Turn the picture upside down as in a mirror", Orientation::FLIP_VERTICAL),
+                    ],
+                ];
+                for row in rows {
+                    let _ = Row::new().fill_width().show(ui, |ui, _| {
+                        for (name, icon, tip, by) in row {
+                            if Button::new(tr.t(name)).icon(IconId::new(icon)).tooltip(tr.t(tip)).sizing(Sizing::Fill).show(ui).clicked() {
+                                edits.orient = Some(by);
+                            }
+                        }
+                    });
+                }
+                if !orientation.is_identity() {
+                    let _ = Text::new(format!("{} {}", tr.t("Now"), tr.t(turned_words(orientation)))).shade(Shade::Muted).show(ui);
+                }
+                // Straighten: a fine turn either way from level, on a slider centred on 0; the buttons beside it and
+                // the arrow keys move it a tenth of a degree, the field takes an exact angle.
+                let _ = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    let _ = Text::new(tr.t("Straighten")).role(TypeRole::BodyStrong).show(ui);
+                    let _ = Row::new().show(ui, |ui, _| {
+                        let out = NumberField::new(tr.t("Straighten angle"), Bind::bound(&mut drafts.straighten_typed))
+                            .range(-MAX_STRAIGHTEN..=MAX_STRAIGHTEN)
+                            .step(0.1)
+                            .unit("\u{b0}")
+                            .show(ui);
+                        if let Some(Some(degrees)) = out.edit.events.committed().copied() {
+                            edits.straighten = Some(degrees);
+                        }
+                        let level = IconButton::new(IconId::new("reset"))
+                            .label(tr.t("Level"))
+                            .tooltip(tr.t("Level: no fine turn"))
+                            .enabled(!straighten.is_level())
+                            .show(ui);
+                        if level.clicked() {
+                            edits.straighten = Some(0.0);
+                        }
+                    });
+                });
+                let _ = Row::new().fill_width().show(ui, |ui, _| {
+                    let nudge = |ui: &mut Ui, icon: &'static str, name: &str| {
+                        IconButton::new(IconId::new(icon)).label(tr.t(name)).tooltip(tr.t(name)).show(ui).clicked()
+                    };
+                    if nudge(ui, "rotate_ccw", "Tilt left a tenth of a degree") {
+                        edits.straighten = Some(straighten.degrees() - 0.1);
+                    }
+                    let shown = format!("{:+.1}\u{b0}", drafts.straighten);
+                    let out = Slider::new(Bind::bound(&mut drafts.straighten), -MAX_STRAIGHTEN..=MAX_STRAIGHTEN)
+                        .label(tr.t("Straighten"))
+                        .step(0.1)
+                        .marks_labelled([(-MAX_STRAIGHTEN, "-45\u{b0}"), (0.0, "0\u{b0}"), (MAX_STRAIGHTEN, "45\u{b0}")])
+                        .ticks(6)
+                        .value_text(shown)
+                        .sizing(Sizing::Fill)
+                        .show(ui);
+                    if let Some(&degrees) = out.events.committed() {
+                        edits.straighten = Some(degrees);
+                    }
+                    if nudge(ui, "rotate_cw", "Tilt right a tenth of a degree") {
+                        edits.straighten = Some(straighten.degrees() + 0.1);
+                    }
+                });
+            });
+
+            let _ = Section::new(tr.t("Crop size")).id_salt(("repixel-crop-size", opened)).initially_open(false).show(ui, |ui, _| {
+                let _ = Text::new(format!("{size} px")).role(TypeRole::Title).show(ui);
+                if let Some(enlarged) = enlarged {
+                    let _ = Text::new(format!("{} {enlarged} px", tr.t("Enlarges to"))).shade(Shade::Muted).show(ui);
+                }
+                // The frame's place and size in pixels, two to a row.
+                let mut committed = false;
+                let rows = [
+                    [("Crop left", "X", 0.0, picture.width() - 1), ("Crop top", "Y", 0.0, picture.height() - 1)],
+                    [("Crop width", "W", 1.0, picture.width()), ("Crop height", "H", 1.0, picture.height())],
+                ];
+                for (row, pair) in rows.into_iter().enumerate() {
+                    let _ = Row::new().fill_width().show(ui, |ui, _| {
+                        for (col, (name, letter, min, max)) in pair.into_iter().enumerate() {
+                            committed |= lettered(ui, &tr, name, letter, &mut drafts.crop[row * 2 + col], min..=f64::from(max), Some("px"));
+                        }
+                    });
+                }
+                if committed && let [Some(x), Some(y), Some(w), Some(h)] = drafts.crop {
+                    let frame = craft::behavior::kurbo::Rect::new(x, y, x + w, y + h).intersect(crate::crop::whole(picture));
+                    edits.crop = Some(crate::crop::region_of(frame, picture));
+                    // Numbers typed in pixels set the proportions too.
+                    edits.shape = Some(CropShape::Free);
+                }
+            });
+        });
+    app.drafts = drafts;
+
+    // The picture is drawn at the slider's angle while a drag on it has not set it yet.
+    let dragging = edits.straighten.is_none() && (app.drafts.straighten - straighten.degrees()).abs() > 1e-9;
+    app.viewport.set_straighten_live(dragging.then_some((id, app.drafts.straighten)));
+    if let Some(degrees) = edits.straighten.and_then(|d| Straighten::new(d.clamp(-MAX_STRAIGHTEN, MAX_STRAIGHTEN)).ok()) {
+        app.dispatch(Command::ImageStraighten { id: Some(id), degrees });
+    }
+    if let Some(by) = edits.orient {
+        app.dispatch(Command::ImageOrient { id: Some(id), by });
+        // The crop turned with the picture, so a shape it keeps now lies the other way too.
+        if by.turns() % 2 == 1 {
+            let turned = match shape {
+                CropShape::Ratio(r) => CropShape::Ratio(r.swapped()),
+                CropShape::Custom(r) => CropShape::Custom(r.swapped()),
+                other => other,
+            };
+            app.viewport.set_crop_shape(turned);
+        }
+    }
+    if let Some(shape) = edits.shape {
+        app.viewport.set_crop_shape(shape);
+    }
+    if let Some(region) = edits.crop {
+        app.dispatch(Command::ImageSetCrop { id: Some(id), region });
+    }
+    if let (true, Some(shape)) = (edits.fit, edits.shape) {
+        match shape.ratio(picture) {
+            Some(ratio) => app.dispatch(Command::ImageFitCrop { id: Some(id), ratio }),
+            // The picture's own proportions too fine for a ratio: the whole picture has them.
+            None if shape == CropShape::Original => app.dispatch(Command::ImageSetCrop { id: Some(id), region: None }),
+            None => {}
+        }
+    }
+    if let Some(apply) = edits.finish {
+        finish_crop(app, apply);
+    }
 }
 
 /// The navigator: the selected image fitted in a box, the part in view outlined; a press or drag there moves the
@@ -994,15 +1447,34 @@ fn navigator(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let room = ui.available_rect_before_wrap();
     let rect = Rect::from_min_size(room.min, vec2(room.width(), NAVIGATOR_HEIGHT.min(room.height())));
-    let selected = app.engine().state().selected;
+    let state = app.engine().state();
+    let selected = state.selected;
     let thumb = selected.and_then(|id| app.loader.as_ref().and_then(|l| l.thumb(id))).map(|t| t.id());
     let document = app.viewport.document().filter(|_| selected.is_some());
+    // The part of the thumbnail the view shows: the crop the shown picture is cut to (the result's when a comparison
+    // shows it), or all of it while the crop tool shows the whole picture.
+    let part = state.selected_image().and_then(|i| {
+        let shows_result = state.comparison != ComparisonMode::Original && i.result.is_some();
+        let crop = if app.viewport.cropping() {
+            None
+        } else if shows_result {
+            i.result.as_ref().and_then(|r| r.crop)
+        } else {
+            i.crop
+        };
+        let (w, h) = (i.picture().width() as f32, i.picture().height() as f32);
+        crop.map(|c| {
+            let (x, y) = (c.x() as f32, c.y() as f32);
+            Rect::from_min_max(pos2(x / w, y / h), pos2((x + c.size().width() as f32) / w, (y + c.size().height() as f32) / h))
+        })
+    });
+    let uv = part.unwrap_or(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| match document {
         Some(document) => {
             let mut view = *app.viewport.view_mut();
             let preview = match thumb {
                 Some(texture) => NavigatorPreview::Paint(AppPaint::new(move |cx, at: Rect| {
-                    cx.picture(texture, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                    cx.picture(texture, at, uv, 0.0);
                 })),
                 None => NavigatorPreview::None,
             };
@@ -1059,9 +1531,8 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let selected = state.selected_image().cloned();
     let several = state.images.len() > 1;
     let target = selected.as_ref().and_then(|i| request.target_for(i.input()).ok());
-    let picture = selected.as_ref().map(|i| i.dimensions);
+    let picture = selected.as_ref().map(|i| i.picture());
     let crop = selected.as_ref().and_then(|i| i.crop);
-    let cropping = app.viewport.cropping();
     let scale_key = match request {
         ScaleRequest::Factor { factor } => FACTORS.iter().copied().find(|&f| f64::from(f) == factor).unwrap_or(CUSTOM),
         _ => CUSTOM,
@@ -1214,14 +1685,14 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 }
             });
 
-            let size_help = tr.t("Crop: enhance only part of the picture. Drag the frame's edges or corners on the picture, drag inside it to move it, or drag outside it to draw a new one; Option resizes it about its centre. Once the frame has focus, the arrow keys move it (Shift: ten pixels).\nScale: how many times larger the result is; Custom sets a width or height in pixels.\nReal detail: a picture that was enlarged before holds less detail than its size. Auto finds its real detail and shrinks it to that first, so the model works on real pixels. As is uses the picture as it is; \u{bd}, \u{2153} and \u{bc} shrink it by that much.");
+            let size_help = tr.t("Crop: enhance only part of the picture. The crop button opens a frame over it and the crop panel, where a ratio keeps its proportions.\nScale: how many times larger the result is; Custom sets a width or height in pixels.\nReal detail: a picture that was enlarged before holds less detail than its size. Auto finds its real detail and shrinks it to that first, so the model works on real pixels. As is uses the picture as it is; \u{bd}, \u{2153} and \u{bc} shrink it by that much.");
             // The header's crop button, read after the section: its closure lives beside the body's, which edits too.
             let crop_clicked = std::cell::Cell::new(false);
             let size_controls = |ui: &mut Ui| {
                 let toggle = IconButton::new(IconId::new("crop"))
                     .label(tr.t("Crop"))
-                    .tooltip(tr.t(if cropping { "Hide the crop frame" } else { "Crop: enhance only part of the picture" }))
-                    .selected(cropping)
+                    .tooltip(tr.t("Crop: enhance only part of the picture"))
+                    .selected(crop.is_some())
                     .enabled(picture.is_some())
                     .show(ui);
                 if toggle.clicked() {
@@ -1230,30 +1701,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 about(ui, &tr, "Size", &size_help);
             };
             let _ = Section::new(tr.t("Size")).initially_open(false).controls(|ui, _| size_controls(ui)).show(ui, |ui, _| {
-                if let (true, Some(p)) = (cropping, picture) {
-                    // The frame's numbers, for the keyboard and for exact values.
-                    let fields = [("Crop left", p.width() - 1), ("Crop top", p.height() - 1), ("Crop width", p.width()), ("Crop height", p.height())];
-                    let mut committed = false;
-                    for (at, (name, max)) in fields.into_iter().enumerate() {
-                        Field::new(tr.t(name)).show(ui, |ui, _| {
-                            let min = if at < 2 { 0.0 } else { 1.0 };
-                            let out = NumberField::new(tr.t(name), Bind::bound(&mut drafts.crop[at])).range(min..=f64::from(max)).unit("px").show(ui);
-                            committed |= out.edit.events.committed().is_some();
-                        });
-                    }
-                    if committed && let [Some(x), Some(y), Some(w), Some(h)] = drafts.crop {
-                        let frame = craft::behavior::kurbo::Rect::new(x, y, x + w, y + h).intersect(crate::crop::whole(p));
-                        edits.crop = Some(crate::crop::region_of(frame, p));
-                    }
-                    let _ = Row::new().show(ui, |ui, _| {
-                        if Button::new(tr.t("Whole picture")).enabled(crop.is_some()).show(ui).clicked() {
-                            edits.crop = Some(None);
-                        }
-                        if Button::new(tr.t("Done")).variant(Variant::PRIMARY).show(ui).clicked() {
-                            edits.cropping = Some(false);
-                        }
-                    });
-                } else if crop.is_some() && Button::new(tr.t("Remove crop")).show(ui).clicked() {
+                if crop.is_some() && Button::new(tr.t("Remove crop")).show(ui).clicked() {
                     edits.crop = Some(None);
                 }
                 let mut entries: Vec<Entry<u32>> = FACTORS.iter().map(|&f| Entry::new(f, format!("{f}\u{d7}"))).collect();
@@ -1287,7 +1735,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             });
 
             if crop_clicked.get() {
-                edits.cropping = Some(!cropping);
+                edits.start_crop = true;
             }
 
             let adjustments_help = tr.t("Denoise (General model): 100% removes noise as the model does; lower keeps more of the grain.\nCompression repair: removes JPEG blocks and ringing before enlarging.\nSharpen: lifts fine detail after enlarging; restored faces are not sharpened again.");
@@ -1439,8 +1887,11 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     if let Some(region) = edits.crop {
         app.dispatch(Command::ImageSetCrop { id: None, region });
     }
-    if let Some(on) = edits.cropping {
-        app.viewport.set_cropping(on);
+    if edits.start_crop
+        && let Some(image) = app.engine().state().selected_image()
+    {
+        let before = crop_before(image);
+        app.viewport.start_crop(before);
     }
     if let Some(model) = edits.download {
         app.open_download(model);

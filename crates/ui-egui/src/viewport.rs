@@ -5,7 +5,7 @@
 //! reduced to the GPU's limit and a detail texture of the part in view when zoomed in, so images larger than
 //! one texture still show their own pixels at 100%. RePixel supplies the pixels through [`ImageSource`].
 
-use crate::crop::{self, Drag};
+use crate::crop::{self, CropShape, Drag};
 use craft::behavior::geometry::BoxPart;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Size};
@@ -18,7 +18,7 @@ use craft::ui::canvas::{
 };
 use craft::ui::contract::{Show as _, ShowContainer as _};
 use craft::ui::primitives::{Checker, Revision};
-use repixel_core::{Dimensions, ImageId, Region};
+use repixel_core::{Dimensions, ImageId, Orientation, Region, Straighten};
 use repixel_image_io::DisplayImage;
 use std::sync::Arc;
 
@@ -112,10 +112,18 @@ const TAG_INSET: f32 = 10.0;
 
 /// How far from the crop frame's edges a press still takes an edge or a corner, in points.
 const CROP_REACH: f32 = 10.0;
-/// The side of the crop frame's handles, in points.
-const CROP_HANDLE: f32 = 8.0;
+/// How far each arm of the crop frame's corner brackets runs along its edges, in points.
+const CROP_ARM: f32 = 18.0;
+/// The length of the grip at the middle of each of the frame's edges, in points.
+const CROP_GRIP: f32 = 24.0;
+/// The thickness of the brackets and grips, in points.
+const CROP_WEIGHT: f32 = 3.0;
 /// A new crop frame drawn smaller than this, in points, is taken as a click and changes nothing.
 const CROP_MIN_DRAW: f32 = 4.0;
+/// The longest edge of the picture drawn turned while it is straightened.
+const LEVEL_PREVIEW_EDGE: u32 = 4096;
+/// About how far apart the level grid's lines are, in points.
+const LEVEL_GRID_STEP: f32 = 36.0;
 /// Cropped originals' revisions start here, far from the loader's and the results'.
 const CROP_REVISIONS: u64 = 1 << 41;
 
@@ -137,18 +145,40 @@ pub(crate) struct Viewport {
     hold_original: bool,
     /// Whether the crop frame is shown over the original, to be dragged.
     cropping: bool,
+    /// The proportions the crop frame keeps.
+    crop_shape: CropShape,
+    /// The image being cropped and what it had before, which Cancel puts back.
+    crop_before: Option<CropBefore>,
+    /// How many times the crop tool has opened: the crop panel's sections take it into their ids, so each opening
+    /// starts with them as they start.
+    crop_opened: u64,
+    /// The fine turn being dragged on the straighten slider, before it is set: the picture is drawn at it.
+    straighten_live: Option<(ImageId, f64)>,
+    /// The picture as a texture to draw turned while it is straightened: which image and revision it is of.
+    level_preview: Option<(ImageId, u64, craft::egui::TextureHandle)>,
     /// The drag on the crop frame under way, and the frame it has made so far (in the picture's pixels).
     crop_drag: Option<(Drag, craft::behavior::kurbo::Rect)>,
-    /// The original cut to a result's crop, for the comparison views: which image, picture and crop it is of, and
-    /// its revision.
+    /// The original turned and cut as a result was made from it, for the comparison views: which image, picture,
+    /// orientation and crop it is of, and its revision.
     cropped: Option<CroppedSource>,
 }
 
-/// The original cut to the crop a result was made from.
+/// What an image had when the crop panel opened over it, which Cancel puts back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CropBefore {
+    pub id: ImageId,
+    pub crop: Option<Region>,
+    pub orientation: Orientation,
+    pub straighten: Straighten,
+}
+
+/// The original turned and cut as a result was made from it.
 struct CroppedSource {
     image: ImageId,
     source_revision: u64,
-    region: Region,
+    orientation: Orientation,
+    straighten: Straighten,
+    region: Option<Region>,
     pixels: Arc<DisplayImage>,
     revision: u64,
 }
@@ -164,6 +194,11 @@ impl Viewport {
             room: None,
             hold_original: false,
             cropping: false,
+            crop_shape: CropShape::Free,
+            crop_before: None,
+            crop_opened: 0,
+            straighten_live: None,
+            level_preview: None,
             crop_drag: None,
             cropped: None,
         }
@@ -174,33 +209,152 @@ impl Viewport {
         self.cropping
     }
 
-    /// Shows the crop frame over the original, or hides it (a drag under way is dropped).
-    pub(crate) fn set_cropping(&mut self, on: bool) {
-        self.cropping = on;
+    /// Shows the crop frame over the image `before` names, with what it has now (Cancel puts it back).
+    pub(crate) fn start_crop(&mut self, before: CropBefore) {
+        self.cropping = true;
+        self.crop_before = Some(before);
         self.crop_drag = None;
+        self.crop_opened += 1;
+        // The whole picture comes back in place of the crop: fitted, to see all of it.
+        self.requests.push(ViewRequest::Command(ViewCommands::FitOnScreen));
     }
 
-    /// The original `source` (revision `revision` of image `id`) cut to `region`, and its revision, kept until any of
-    /// them changes. `None` when the region reaches past the picture.
-    pub(crate) fn cropped_source(&mut self, id: ImageId, source: &DisplayImage, revision: u64, region: Region) -> Option<(Arc<DisplayImage>, u64)> {
-        let fresh = self.cropped.as_ref().is_some_and(|c| c.image == id && c.source_revision == revision && c.region == region);
+    /// How many times the crop tool has opened.
+    pub(crate) fn crop_opened(&self) -> u64 {
+        self.crop_opened
+    }
+
+    /// While cropping, follows the selection to the image `now` names: Cancel then puts that image's back.
+    pub(crate) fn crop_follows(&mut self, now: CropBefore) {
+        if self.cropping && self.crop_before.is_none_or(|before| before.id != now.id) {
+            self.crop_before = Some(now);
+        }
+    }
+
+    /// Hides the crop frame (a drag under way, on the frame or the straighten slider, is dropped), giving what the
+    /// image had before.
+    pub(crate) fn end_crop(&mut self) -> Option<CropBefore> {
+        if self.cropping {
+            // The crop takes the whole picture's place: fitted, to see all of it.
+            self.requests.push(ViewRequest::Command(ViewCommands::FitOnScreen));
+        }
+        self.cropping = false;
+        self.crop_drag = None;
+        self.straighten_live = None;
+        self.crop_before.take()
+    }
+
+    /// The fine turn being dragged for image `id`, before it is set.
+    pub(crate) fn straighten_live(&self, id: ImageId) -> Option<f64> {
+        self.straighten_live.filter(|(of, _)| *of == id).map(|(_, degrees)| degrees)
+    }
+
+    /// Sets the fine turn being dragged, or none once it is set.
+    pub(crate) fn set_straighten_live(&mut self, live: Option<(ImageId, f64)>) {
+        self.straighten_live = live;
+    }
+
+    /// Draws the picture just shown (a `Scene::Single` of `image`, revision `revision` of image `id`) turned by
+    /// `degrees` about its centre and enlarged to fill its frame, as straightening makes it; with `grid`, a fine grid
+    /// over it to level against. The turn is drawn on the graphics card from a texture of the picture, so a drag on
+    /// the slider follows at once.
+    pub(crate) fn paint_straightened(&mut self, ui: &Ui, id: ImageId, image: &DisplayImage, revision: u64, degrees: f64, grid: bool) {
+        let Some(room) = self.room else { return };
+        let view = self.view;
+        if view.rect == Rect::NOTHING {
+            return;
+        }
+        let fresh = self.level_preview.as_ref().is_some_and(|(of, rev, _)| (*of, *rev) == (id, revision));
         if !fresh {
-            let pixels = Arc::new(source.cropped(region)?);
+            let small = repixel_image_io::thumbnail(image, LEVEL_PREVIEW_EDGE);
+            let size = [small.dimensions.width() as usize, small.dimensions.height() as usize];
+            let texture =
+                ui.ctx().load_texture("repixel-level-preview", ColorImage::from_rgba_unmultiplied(size, &small.rgba), craft::egui::TextureOptions::LINEAR);
+            self.level_preview = Some((id, revision, texture));
+        }
+        let Some((_, _, texture)) = &self.level_preview else { return };
+        let (w, h) = (f64::from(image.dimensions.width()), f64::from(image.dimensions.height()));
+        let picture = Rect::from_two_pos(view.to_screen(Point::new(0.0, 0.0)), view.to_screen(Point::new(w, h)));
+        let clip = picture.intersect(room);
+        if !clip.is_positive() {
+            return;
+        }
+        let painter = ui.painter_at(clip);
+        let cover = Straighten::new(degrees).map_or(1.0, |s| s.cover(image.dimensions)) as f32;
+        let (sin, cos) = (degrees as f32).to_radians().sin_cos();
+        let (hw, hh) = (picture.width() / 2.0 * cover, picture.height() / 2.0 * cover);
+        let c = picture.center();
+        // Clockwise on screen for a positive turn (y grows downwards).
+        let turn = |x: f32, y: f32| pos2(c.x + x * cos - y * sin, c.y + x * sin + y * cos);
+        let mut mesh = craft::egui::Mesh::with_texture(texture.id());
+        for (corner, uv) in [((-hw, -hh), (0.0, 0.0)), ((hw, -hh), (1.0, 0.0)), ((hw, hh), (1.0, 1.0)), ((-hw, hh), (0.0, 1.0))] {
+            mesh.vertices.push(craft::egui::epaint::Vertex { pos: turn(corner.0, corner.1), uv: pos2(uv.0, uv.1), color: Color32::WHITE });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.rect_filled(picture, 0.0, ui.visuals().extreme_bg_color);
+        painter.add(craft::egui::Shape::mesh(mesh));
+        if grid {
+            // A fine grid to line a horizon or an edge up against.
+            let ink = Stroke::new(1.0, ui.visuals().strong_text_color().gamma_multiply(0.3));
+            let across = (picture.width() / LEVEL_GRID_STEP).round().max(2.0) as usize;
+            let down = (picture.height() / LEVEL_GRID_STEP).round().max(2.0) as usize;
+            for i in 1..across {
+                let x = picture.min.x + picture.width() * i as f32 / across as f32;
+                painter.line_segment([pos2(x, picture.min.y), pos2(x, picture.max.y)], ink);
+            }
+            for i in 1..down {
+                let y = picture.min.y + picture.height() * i as f32 / down as f32;
+                painter.line_segment([pos2(picture.min.x, y), pos2(picture.max.x, y)], ink);
+            }
+        }
+    }
+
+    /// The proportions the crop frame keeps.
+    pub(crate) fn crop_shape(&self) -> CropShape {
+        self.crop_shape
+    }
+
+    /// Sets the proportions the crop frame keeps.
+    pub(crate) fn set_crop_shape(&mut self, shape: CropShape) {
+        self.crop_shape = shape;
+    }
+
+    /// The original as decoded, `source` (revision `revision` of image `id`), turned as `orientation` says and cut to
+    /// `region`, and its revision, kept until any of them changes. `None` when the region reaches past the picture.
+    pub(crate) fn prepared_source(
+        &mut self,
+        id: ImageId,
+        source: &DisplayImage,
+        revision: u64,
+        (orientation, straighten): (Orientation, Straighten),
+        region: Option<Region>,
+    ) -> Option<(Arc<DisplayImage>, u64)> {
+        let key = (id, revision, orientation, straighten, region);
+        let fresh = self.cropped.as_ref().is_some_and(|c| (c.image, c.source_revision, c.orientation, c.straighten, c.region) == key);
+        if !fresh {
+            let turned = source.oriented(orientation)?.straightened(straighten)?;
+            let pixels = Arc::new(match region {
+                Some(region) => turned.cropped(region)?,
+                None => turned,
+            });
             let next = self.cropped.as_ref().map_or(CROP_REVISIONS, |c| c.revision + 1);
-            self.cropped = Some(CroppedSource { image: id, source_revision: revision, region, pixels, revision: next });
+            self.cropped = Some(CroppedSource { image: id, source_revision: revision, orientation, straighten, region, pixels, revision: next });
         }
         self.cropped.as_ref().map(|c| (c.pixels.clone(), c.revision))
     }
 
     /// The crop frame over the picture just shown (a `Scene::Single` of the original, `picture` in size), with `crop`
     /// the crop now set and `name` the frame's accessible name. Edges and corners resize it (Option about its
-    /// centre), the inside moves it, a drag outside draws a new one; once focused the arrow keys move it a pixel
-    /// (Shift: ten). Returns the crop to set when a drag ends or a key moves it.
-    pub(crate) fn crop_frame(&mut self, ui: &mut Ui, picture: Dimensions, crop: Option<Region>, name: &str) -> Option<Option<Region>> {
-        let room = self.room?;
+    /// centre), the inside moves it, a drag outside draws a new one, each keeping the crop shape's proportions (Shift
+    /// keeps the frame's own when the shape is free); once focused the arrow keys move it a pixel (Shift: ten), Enter
+    /// applies it and Escape cancels. Returns the crop to set when a drag ends or a key moves it, and whether Enter
+    /// (`Some(true)`) or Escape (`Some(false)`) was pressed.
+    pub(crate) fn crop_frame(&mut self, ui: &mut Ui, picture: Dimensions, crop: Option<Region>, name: &str) -> (Option<Option<Region>>, Option<bool>) {
+        let Some(room) = self.room else { return (None, None) };
         let view = self.view;
         if view.rect == Rect::NOTHING {
-            return None;
+            return (None, None);
         }
         let set = crop::frame_of(crop, picture);
         let response = ui.interact(room, Id::unique("repixel-crop-frame"), Sense::click_and_drag());
@@ -217,9 +371,10 @@ impl Viewport {
             let drag = Drag { part: crop::part_at(set, press, reach), press, start: set };
             self.crop_drag = Some((drag, set));
         }
-        if let (true, Some((drag, _)), Some(now)) = (response.dragged(), self.crop_drag, response.interact_pointer_pos().map(doc)) {
-            let centred = ui.input(|i| i.modifiers.alt);
-            self.crop_drag = Some((drag, crop::dragged(&drag, now, picture, centred)));
+        if let (true, Some((drag, last)), Some(now)) = (response.dragged(), self.crop_drag, response.interact_pointer_pos().map(doc)) {
+            let (centred, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+            let hold = self.crop_shape.hold(picture, shift);
+            self.crop_drag = Some((drag, crop::dragged(&drag, now, picture, centred, hold, last)));
         }
         if response.drag_stopped()
             && let Some((drag, frame)) = self.crop_drag.take()
@@ -230,7 +385,17 @@ impl Viewport {
                 change = Some(crop::region_of(frame, picture));
             }
         }
+        let mut finish = None;
         if response.has_focus() && self.crop_drag.is_none() {
+            finish = ui.input(|i| {
+                if i.key_pressed(Key::Enter) {
+                    Some(true)
+                } else if i.key_pressed(Key::Escape) {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
             let (step, x, y) = ui.input(|i| {
                 let step = if i.modifiers.shift { 10.0 } else { 1.0 };
                 let axis = |less: Key, more: Key| f64::from(i.key_pressed(more) as u8) - f64::from(i.key_pressed(less) as u8);
@@ -257,19 +422,23 @@ impl Viewport {
         let size = crop::region_of(frame, picture).map_or(picture, Region::size);
         let label = format!("{name}, {size}");
         response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, label.clone()));
-        self.paint_crop(ui, room, picture, frame, response.has_focus());
-        change
+        self.paint_crop(ui, room, picture, frame, response.has_focus(), hovered);
+        (change, finish)
     }
 
-    /// The crop frame: the picture outside it dimmed, its outline and handles, its size while it is dragged.
-    fn paint_crop(&self, ui: &Ui, room: Rect, picture: Dimensions, frame: craft::behavior::kurbo::Rect, focused: bool) {
+    /// The crop frame: the picture outside it shaded, a hairline outline with thirds inside, a bracket at each corner
+    /// and a grip at the middle of each edge (the one under the pointer or being dragged in the accent colour), and its
+    /// size while it is dragged.
+    fn paint_crop(&self, ui: &Ui, room: Rect, picture: Dimensions, frame: craft::behavior::kurbo::Rect, focused: bool, hovered: Option<BoxPart>) {
         let view = self.view;
         let on_screen =
             |r: craft::behavior::kurbo::Rect| Rect::from_two_pos(view.to_screen(r.origin()), view.to_screen(craft::behavior::kurbo::Point::new(r.x1, r.y1)));
         let (whole, inner) = (on_screen(crop::whole(picture)), on_screen(frame));
         let painter = ui.painter_at(room);
         let visuals = ui.visuals();
-        let shade = visuals.extreme_bg_color.gamma_multiply(0.65);
+        let dragging = self.crop_drag.is_some();
+        // Outside the frame is shaded deeply, a little less while dragging so what is left out can still be seen.
+        let shade = visuals.extreme_bg_color.gamma_multiply(if dragging { 0.6 } else { 0.8 });
         for part in [
             Rect::from_min_max(whole.min, pos2(whole.max.x, inner.min.y)),
             Rect::from_min_max(pos2(whole.min.x, inner.max.y), whole.max),
@@ -280,38 +449,53 @@ impl Viewport {
                 painter.rect_filled(part, 0.0, shade);
             }
         }
-        let ink = if focused { visuals.selection.stroke.color } else { visuals.strong_text_color() };
-        let edge = visuals.extreme_bg_color;
-        if self.crop_drag.is_some() {
-            // Thirds while it is dragged, to place what matters.
-            let faint = Stroke::new(1.0, ink.gamma_multiply(0.5));
-            for k in [1.0 / 3.0, 2.0 / 3.0] {
-                let x = inner.min.x + inner.width() * k;
-                let y = inner.min.y + inner.height() * k;
-                painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], faint);
-                painter.line_segment([pos2(inner.min.x, y), pos2(inner.max.x, y)], faint);
+        let ink = visuals.strong_text_color();
+        let accent = visuals.selection.stroke.color;
+        let shadow = visuals.extreme_bg_color.gamma_multiply(0.7);
+        // Thirds, to place what matters: faint at rest, clearer while dragging.
+        let thirds = Stroke::new(1.0, ink.gamma_multiply(if dragging { 0.55 } else { 0.28 }));
+        for k in [1.0 / 3.0, 2.0 / 3.0] {
+            let x = inner.min.x + inner.width() * k;
+            let y = inner.min.y + inner.height() * k;
+            painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], thirds);
+            painter.line_segment([pos2(inner.min.x, y), pos2(inner.max.x, y)], thirds);
+        }
+        // A hairline outline over a soft shadow, in the accent colour once the frame has focus.
+        painter.rect_stroke(inner, 0.0, Stroke::new(1.0, shadow), StrokeKind::Outside);
+        painter.rect_stroke(inner, 0.0, Stroke::new(1.0, if focused { accent } else { ink.gamma_multiply(0.85) }), StrokeKind::Inside);
+        // Brackets and grips sit just inside the frame, so they show even when it covers the whole picture; on a
+        // small frame they shorten to keep clear of each other.
+        let half = CROP_WEIGHT / 2.0;
+        let arm = CROP_ARM.min(inner.width() / 3.0).min(inner.height() / 3.0).max(CROP_WEIGHT * 2.0);
+        let grip = CROP_GRIP.min(inner.width() / 4.0).min(inner.height() / 4.0).max(CROP_WEIGHT * 2.0);
+        let r = inner.shrink(half);
+        let c = r.center();
+        let corners = [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)];
+        let edges = [
+            (pos2(c.x - grip / 2.0, r.min.y), pos2(c.x + grip / 2.0, r.min.y)),
+            (pos2(r.max.x, c.y - grip / 2.0), pos2(r.max.x, c.y + grip / 2.0)),
+            (pos2(c.x - grip / 2.0, r.max.y), pos2(c.x + grip / 2.0, r.max.y)),
+            (pos2(r.min.x, c.y - grip / 2.0), pos2(r.min.x, c.y + grip / 2.0)),
+        ];
+        let colour = |part: BoxPart| if hovered == Some(part) { accent } else { ink };
+        for pass in [Stroke::new(CROP_WEIGHT + 2.0, shadow), Stroke::new(CROP_WEIGHT, ink)] {
+            let lit = pass.width == CROP_WEIGHT;
+            for (k, (at, sx, sy)) in corners.into_iter().enumerate() {
+                let stroke = if lit { Stroke::new(CROP_WEIGHT, colour(BoxPart::Corner(k as u8))) } else { pass };
+                let arms = [pos2(at.x + sx * arm, at.y), at, pos2(at.x, at.y + sy * arm)];
+                painter.line_segment([arms[0], arms[1]], stroke);
+                painter.line_segment([arms[1], arms[2]], stroke);
+                // Fill the joint, so the two arms meet in a square corner.
+                painter.rect_filled(Rect::from_center_size(at, vec2(stroke.width, stroke.width)), 0.0, stroke.color);
+            }
+            for (k, (a, b)) in edges.into_iter().enumerate() {
+                let stroke = if lit { Stroke::new(CROP_WEIGHT, colour(BoxPart::Edge(k as u8))) } else { pass };
+                painter.line_segment([a, b], stroke);
             }
         }
-        painter.rect_stroke(inner, 0.0, Stroke::new(3.0, edge), StrokeKind::Middle);
-        painter.rect_stroke(inner, 0.0, Stroke::new(1.5, ink), StrokeKind::Middle);
-        let c = inner.center();
-        for at in [
-            inner.left_top(),
-            inner.right_top(),
-            inner.right_bottom(),
-            inner.left_bottom(),
-            pos2(c.x, inner.min.y),
-            pos2(inner.max.x, c.y),
-            pos2(c.x, inner.max.y),
-            pos2(inner.min.x, c.y),
-        ] {
-            let handle = Rect::from_center_size(at, vec2(CROP_HANDLE, CROP_HANDLE));
-            painter.rect_filled(handle, 1.0, ink);
-            painter.rect_stroke(handle, 1.0, Stroke::new(1.0, edge), StrokeKind::Outside);
-        }
-        if self.crop_drag.is_some() {
+        if dragging {
             let size = crop::region_of(frame, picture).map_or(picture, Region::size);
-            tag(&painter, ui, pos2(inner.min.x + TAG_INSET, inner.min.y + TAG_INSET), Align2::LEFT_TOP, &format!("{size} px"));
+            tag(&painter, ui, pos2(inner.center().x, inner.min.y + TAG_INSET + CROP_WEIGHT), Align2::CENTER_TOP, &format!("{size} px"));
         }
     }
 
@@ -500,7 +684,7 @@ impl Viewport {
     pub(crate) fn clear(&mut self) {
         self.shown = None;
         self.room = None;
-        self.set_cropping(false);
+        let _ = self.end_crop();
     }
 }
 

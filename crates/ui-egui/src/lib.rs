@@ -22,6 +22,7 @@ mod loader;
 mod menus;
 mod panels;
 pub mod settings;
+mod shape_cards;
 mod start;
 mod tr;
 mod viewport;

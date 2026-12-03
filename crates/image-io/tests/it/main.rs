@@ -257,3 +257,38 @@ fn a_crop_keeps_the_pixels_under_it_and_refuses_one_past_the_edge() {
     assert_eq!(&part.rgba[part.rgba.len() - 4..], &[6, 4, 0, 255]);
     assert!(image.cropped(Region::new(5, 0, 4, 1).unwrap()).is_none());
 }
+
+#[test]
+fn a_turned_picture_keeps_its_pixels_where_its_crop_says() {
+    // Each pixel holds its own coordinates, so a pixel put in the wrong place shows.
+    let mut rgba = Vec::new();
+    for y in 0..6u8 {
+        for x in 0..8u8 {
+            rgba.extend_from_slice(&[x, y, 0, 255]);
+        }
+    }
+    let picture = Dimensions::new(8, 6).unwrap();
+    let image = DisplayImage::from_rgba(picture, rgba).unwrap();
+    let region = Region::new(1, 2, 5, 3).unwrap();
+    for turns in 0..4 {
+        for mirrored in [false, true] {
+            let o = repixel_core::Orientation::new(turns, mirrored).unwrap();
+            let turned = image.oriented(o).unwrap();
+            assert_eq!(turned.dimensions, o.size(picture));
+            // Cropping then turning gives the pixels that turning then cropping the moved crop gives.
+            let a = image.cropped(region).unwrap().oriented(o).unwrap();
+            let b = turned.cropped(o.region(region, picture).unwrap()).unwrap();
+            assert_eq!(a, b, "{o:?}");
+        }
+    }
+    // Straightened, it keeps its size, and the centre stays where it was.
+    let level = image.straightened(repixel_core::Straighten::new(10.0).unwrap()).unwrap();
+    assert_eq!(level.dimensions, picture);
+    let centre = |i: &DisplayImage| i.rgba[(3 * 8 + 4) * 4..(3 * 8 + 4) * 4 + 2].to_vec();
+    let (before, after) = (centre(&image), centre(&level));
+    assert!(before.iter().zip(&after).all(|(a, b)| a.abs_diff(*b) <= 1), "the centre stays: {before:?} {after:?}");
+    assert_ne!(level.rgba, image.rgba, "a turn moves the rest");
+    // A quarter turn right puts the top-left pixel at the top right.
+    let right = image.oriented(repixel_core::Orientation::RIGHT).unwrap();
+    assert_eq!(&right.rgba[(6 - 1) * 4..6 * 4], &[0, 0, 0, 255]);
+}

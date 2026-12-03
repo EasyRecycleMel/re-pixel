@@ -43,8 +43,12 @@ pub(crate) struct EnhanceTask {
     pub denoise: Option<f32>,
     /// The compression repair's strength (0 to 1) before enlarging; `None` when it is off.
     pub repair: Option<f32>,
-    /// The part of the source that is enhanced; the whole source when `None`.
+    /// The part of the source that is enhanced, in the turned picture's pixels; the whole source when `None`.
     pub crop: Option<repixel_core::Region>,
+    /// How the source is turned and mirrored before it is cropped.
+    pub orientation: repixel_core::Orientation,
+    /// The fine turn that levels it, after `orientation` and before the crop.
+    pub straighten: repixel_core::Straighten,
 }
 
 /// One job for the worker.
@@ -70,6 +74,8 @@ pub(crate) enum Update {
         passes: u32,
         faces: u32,
         crop: Option<repixel_core::Region>,
+        orientation: repixel_core::Orientation,
+        straighten: repixel_core::Straighten,
     },
     /// A model was downloaded and installed: its name, and whether its tool now uses it.
     Downloaded { job: JobId, model: String, bound: bool },
@@ -242,7 +248,16 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         Ok(s) => s,
         Err(e) => return Update::Failed { job, message: e.to_string() },
     };
-    // Only the crop is enhanced: everything after this sees the cropped picture as the source.
+    // The picture is turned first, then only the crop is enhanced: everything after this sees the turned, cropped
+    // picture as the source.
+    let source = match source.oriented(task.orientation) {
+        Some(turned) => turned,
+        None => return Update::Failed { job, message: "the picture could not be turned".to_owned() },
+    };
+    let source = match source.straightened(task.straighten) {
+        Some(level) => level,
+        None => return Update::Failed { job, message: "the picture could not be straightened".to_owned() },
+    };
     let source = match task.crop {
         Some(region) => match source.cropped(region) {
             Some(part) => part,
@@ -294,6 +309,8 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
                 passes: out.passes,
                 faces,
                 crop: task.crop,
+                orientation: task.orientation,
+                straighten: task.straighten,
             },
             None => Update::Failed { job, message: "the result's pixels do not match its size".to_owned() },
         },
@@ -323,6 +340,8 @@ mod tests {
                 denoise: None,
                 repair: None,
                 crop: None,
+                orientation: repixel_core::Orientation::default(),
+                straighten: repixel_core::Straighten::default(),
             })
         };
         Work { job: JobId::new(job), image: Some(ImageId::new(1)), task, cancel: Arc::new(AtomicBool::new(false)) }

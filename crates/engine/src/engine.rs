@@ -6,7 +6,9 @@ use crate::events::Event;
 use crate::jobs::{EnhanceTask, Runners, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
-use repixel_core::{ComparisonMode, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, Region, ScaleRequest, UpscaleModel};
+use repixel_core::{
+    ComparisonMode, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, Orientation, Region, ScaleRequest, Straighten, UpscaleModel,
+};
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -192,6 +194,14 @@ impl Engine {
             Command::ExportRunSelection { spec, folder } => self.export_selection(spec, folder),
             Command::ImageRemove { id } => self.remove(id),
             Command::ImageSetCrop { id, region } => self.set_crop(id, region),
+            Command::ImageOrient { id, by } => self.orient(id, by),
+            Command::ImageStraighten { id, degrees } => self.straighten(id, degrees),
+            Command::ImageFitCrop { id, ratio } => {
+                let image = self.target_image(id)?;
+                let region = Region::with_ratio(image.picture(), ratio, image.crop)?;
+                let id = image.id;
+                self.set_crop(Some(id), Some(region))
+            }
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceSetDetail { detail } => self.set_detail(detail),
             // An image keeps the choice offered ("Photo"); which version runs is decided when it is enhanced.
@@ -293,6 +303,8 @@ impl Engine {
                 result: None,
                 settings: self.state.settings,
                 crop: None,
+                orientation: Orientation::default(),
+                straighten: Straighten::default(),
             };
             opened.push(entry.summary());
             self.state.images.push(entry);
@@ -368,13 +380,42 @@ impl Engine {
     /// Crops `id` (the selected image when left out) to `region`, or uncrops it. A crop of the whole image is no crop.
     fn set_crop(&mut self, id: Option<ImageId>, region: Option<Region>) -> Result<Outcome, EngineError> {
         let image = self.target_image(id)?;
-        let (target, dimensions) = (image.id, image.dimensions);
+        let (target, dimensions) = (image.id, image.picture());
         if let Some(region) = region {
             region.check_within(dimensions)?;
         }
         let crop = region.filter(|r| !r.is_whole(dimensions));
         if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == target).filter(|i| i.crop != crop) {
             entry.crop = crop;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// Turns and mirrors `id` (the selected image when left out) further by `by`. Its crop moves with the picture, so
+    /// the same pixels stay inside it.
+    fn orient(&mut self, id: Option<ImageId>, by: Orientation) -> Result<Outcome, EngineError> {
+        let image = self.target_image(id)?;
+        let target = image.id;
+        let crop = image.crop.map(|c| by.region(c, image.picture())).transpose()?;
+        let orientation = image.orientation.then(by);
+        // A mirror turns the fine turn the other way; quarter turns leave it as it is.
+        let straighten = if by.mirrored() { image.straighten.mirrored() } else { image.straighten };
+        if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == target).filter(|_| !by.is_identity()) {
+            entry.orientation = orientation;
+            entry.straighten = straighten;
+            entry.crop = crop;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
+    /// Levels `id` (the selected image when left out) by a fine turn of `degrees`. The picture keeps its size, so its
+    /// crop stays where it is.
+    fn straighten(&mut self, id: Option<ImageId>, degrees: Straighten) -> Result<Outcome, EngineError> {
+        let target = self.target_image(id)?.id;
+        if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == target).filter(|i| i.straighten != degrees) {
+            entry.straighten = degrees;
             self.events.push(Event::SettingsChanged);
         }
         Ok(Outcome::Done)
@@ -581,7 +622,20 @@ impl Engine {
         let model = settings.model.resolve(self.state.photo_version);
         let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
-        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen, denoise, repair, crop: image.crop });
+        let task = Task::Enhance(EnhanceTask {
+            path,
+            request,
+            detail,
+            model,
+            limits,
+            faces,
+            sharpen,
+            denoise,
+            repair,
+            crop: image.crop,
+            orientation: image.orientation,
+            straighten: image.straighten,
+        });
         let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
@@ -739,11 +793,25 @@ impl Engine {
         let image_of_job = job.image;
         let mut save = None;
         match update {
-            Update::Enhanced { image, result, model, seconds, detail, passes, faces, crop, .. } => {
+            Update::Enhanced { image, result, model, seconds, detail, passes, faces, crop, orientation, straighten, .. } => {
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
-                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, faces, crop, saved_as: None, in_memory: true });
+                    entry.result = Some(ResultInfo {
+                        job: id,
+                        width,
+                        height,
+                        model,
+                        seconds,
+                        detail,
+                        passes,
+                        faces,
+                        crop,
+                        orientation,
+                        straighten,
+                        saved_as: None,
+                        in_memory: true,
+                    });
                     self.results.insert(image, result);
                     self.result_order.retain(|i| *i != image);
                     self.result_order.push(image);
@@ -835,7 +903,7 @@ fn file_name(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::services::{ImageProbe, ProbeError, ProbedImage};
-    use repixel_core::Dimensions;
+    use repixel_core::{CropRatio, Dimensions};
     use std::path::Path;
 
     /// Probes by file name: `w x h.png` opens at that size, anything else fails.
@@ -1093,6 +1161,50 @@ mod tests {
         // A crop of the whole picture is no crop.
         e.execute(Command::ImageSetCrop { id: None, region: Some(Region::new(0, 0, 30, 20).unwrap()) }).unwrap();
         assert_eq!(e.state().image(image).unwrap().crop, None);
+        // A ratio gives the largest crop of its proportions; the picture's own gives no crop.
+        e.execute(Command::ImageFitCrop { id: None, ratio: CropRatio::new(1, 1).unwrap() }).unwrap();
+        let square = e.state().image(image).unwrap().crop.unwrap();
+        assert!(square.size().width() == square.size().height() && square.check_within(Dimensions::new(30, 20).unwrap()).is_ok());
+        e.execute(Command::ImageFitCrop { id: None, ratio: CropRatio::new(3, 2).unwrap() }).unwrap();
+        assert_eq!(e.state().image(image).unwrap().crop, None);
+    }
+
+    #[test]
+    fn a_turned_image_enlarges_turned_and_its_crop_moves_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 30, 20);
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        let image = e.state().selected.unwrap();
+        let crop = Region::new(0, 0, 12, 8).unwrap();
+        e.execute(Command::ImageSetCrop { id: None, region: Some(crop) }).unwrap();
+        e.execute(Command::ImageOrient { id: None, by: Orientation::RIGHT }).unwrap();
+        let entry = e.state().image(image).unwrap();
+        assert_eq!(entry.picture(), Dimensions::new(20, 30).unwrap(), "a quarter turn stands it upright");
+        let moved = entry.crop.unwrap();
+        assert!(moved.size() == crop.size().transposed() && moved.check_within(entry.picture()).is_ok(), "the crop turns with it: {moved:?}");
+        // Turned back by mirroring twice and a quarter left, it is as it was.
+        for by in [Orientation::FLIP_HORIZONTAL, Orientation::FLIP_HORIZONTAL, Orientation::LEFT] {
+            e.execute(Command::ImageOrient { id: None, by }).unwrap();
+        }
+        assert!(e.state().image(image).unwrap().orientation.is_identity() && e.state().image(image).unwrap().crop == Some(crop));
+        // Enhanced after a turn, the result is upright and says how it was turned.
+        e.execute(Command::ImageSetCrop { id: None, region: None }).unwrap();
+        e.execute(Command::ImageOrient { id: None, by: Orientation::LEFT }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        assert_eq!(e.result(image).unwrap().dimensions, Dimensions::new(40, 60).unwrap());
+        assert_eq!(e.state().image(image).unwrap().result.as_ref().unwrap().orientation, Orientation::LEFT);
+        // Straightened, it keeps its size; a mirror turns the fine turn the other way.
+        let tilt = Straighten::new(3.5).unwrap();
+        e.execute(Command::ImageStraighten { id: None, degrees: tilt }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        assert_eq!(e.result(image).unwrap().dimensions, Dimensions::new(40, 60).unwrap());
+        assert_eq!(e.state().image(image).unwrap().result.as_ref().unwrap().straighten, tilt);
+        e.execute(Command::ImageOrient { id: None, by: Orientation::FLIP_HORIZONTAL }).unwrap();
+        assert_eq!(e.state().image(image).unwrap().straighten, tilt.mirrored());
     }
 
     #[test]

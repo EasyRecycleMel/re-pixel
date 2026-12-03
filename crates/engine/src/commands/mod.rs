@@ -4,7 +4,10 @@
 //! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
 //! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, PhotoVersion, Region, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{
+    ComparisonMode, CropRatio, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, Orientation, PhotoVersion, Region, ScaleRequest, SourceDetail, Straighten,
+    UpscaleModel,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -49,6 +52,31 @@ pub enum Command {
         id: Option<ImageId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         region: Option<Region>,
+    },
+    /// Crops an image (the selected one when `id` is left out) to the largest part with `ratio`'s proportions,
+    /// centred on its crop (or on the picture when it has none) as far as the picture's edges allow.
+    #[serde(rename = "image.fit_crop")]
+    ImageFitCrop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+        ratio: CropRatio,
+    },
+    /// Turns and mirrors an image (the selected one when `id` is left out) further by `by`: an optional left-right
+    /// mirror, then quarter turns clockwise. Its crop moves with the picture. Each image keeps its own orientation.
+    #[serde(rename = "image.orient")]
+    ImageOrient {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+        by: Orientation,
+    },
+    /// Levels an image (the selected one when `id` is left out) by a fine turn of `degrees`, clockwise when
+    /// positive, from −45 to 45 to a hundredth; 0 levels it as it is. The picture keeps its size: it is enlarged just
+    /// enough to fill its frame, so its crop stays where it is.
+    #[serde(rename = "image.straighten")]
+    ImageStraighten {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+        degrees: Straighten,
     },
     /// Sets the output size asked for. Every `enhance.set_*` command changes the selected image's settings and the
     /// ones the next image opened starts with (only those when nothing is selected); other images keep their own.
@@ -308,6 +336,27 @@ pub const COMMANDS: &[CommandInfo] = &[
         needs_selection: false,
     },
     CommandInfo {
+        id: "image.fit_crop",
+        summary: "Crop an image (the selected one when id is left out) to the largest part of a ratio, centred on its crop",
+        kind: CommandKind::Change,
+        args: Some(r#"{"id": <image id>, "ratio": {"width": 16, "height": 9}}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "image.orient",
+        summary: "Turn or mirror an image (the selected one when id is left out): a mirror, then quarter turns clockwise; its crop follows",
+        kind: CommandKind::Change,
+        args: Some(r#"{"id": <image id>, "by": {"turns": 1} | {"mirrored": true} | {"turns": 2, "mirrored": true}}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "image.straighten",
+        summary: "Level an image (the selected one when id is left out) by a fine turn, -45 to 45 degrees clockwise; it keeps its size",
+        kind: CommandKind::Change,
+        args: Some(r#"{"id": <image id>, "degrees": -2.5}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
         id: "enhance.set_scale",
         summary: "Set the output size: a factor, a width, a height or an exact size",
         kind: CommandKind::Change,
@@ -470,6 +519,9 @@ impl Command {
             Command::ExportRunSelection { .. } => "export.run_selection",
             Command::ImageRemove { .. } => "image.remove",
             Command::ImageSetCrop { .. } => "image.set_crop",
+            Command::ImageFitCrop { .. } => "image.fit_crop",
+            Command::ImageOrient { .. } => "image.orient",
+            Command::ImageStraighten { .. } => "image.straighten",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceSetDetail { .. } => "enhance.set_detail",
             Command::EnhanceSetModel { .. } => "enhance.set_model",
@@ -615,6 +667,9 @@ mod tests {
             Command::ExportRunSelection { spec: ExportSpec::default(), folder: None },
             Command::ImageRemove { id: ImageId::new(1) },
             Command::ImageSetCrop { id: Some(ImageId::new(1)), region: Some(Region::new(10, 20, 640, 480).unwrap()) },
+            Command::ImageFitCrop { id: None, ratio: CropRatio::new(16, 9).unwrap() },
+            Command::ImageOrient { id: None, by: Orientation::RIGHT },
+            Command::ImageStraighten { id: None, degrees: Straighten::new(-2.5).unwrap() },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },
             Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },

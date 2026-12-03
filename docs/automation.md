@@ -30,7 +30,13 @@ repixel-cli models download art                           # the art model (drawi
 repixel-cli upscale --model art drawing.png               # enlarge with it
 repixel-cli upscale --denoise 40 --repair-compression 70 photo.jpg   # keep more grain; repair JPEG first
 repixel-cli upscale --crop 400,300,1280,720 photo.jpg   # enlarge only the 1280 × 720 part whose top-left is at 400, 300
+repixel-cli upscale --crop-ratio 16:9 photo.jpg         # enlarge only the largest centred 16:9 part
+repixel-cli upscale --rotate 90 --flip horizontal photo.jpg   # mirror, then turn a quarter clockwise, then enlarge
+repixel-cli upscale --straighten -2.5 photo.jpg         # level a tilted horizon: 2.5° anticlockwise, same size
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"image.set_crop","args":{"region":{"x":400,"y":300,"width":1280,"height":720}}}' '{"command":"enhance.output_size"}'
+repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"image.fit_crop","args":{"ratio":{"width":1,"height":1}}}' '{"command":"image.list"}'
+repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"image.orient","args":{"by":{"turns":3}}}' '{"command":"enhance.output_size"}'
+repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"image.straighten","args":{"degrees":1.25}}' '{"command":"image.list"}'
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
 repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
   '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'

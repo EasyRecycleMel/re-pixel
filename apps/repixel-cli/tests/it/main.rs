@@ -85,6 +85,10 @@ fn bad_arguments_exit_with_two() {
     assert_eq!(cli(&["no-such-subcommand"]).0, 2);
     assert_eq!(cli(&["upscale", "--crop", "1,2,3", "x.png"]).0, 2, "a crop needs four numbers");
     assert_eq!(cli(&["upscale", "--crop", "0,0,0,10", "x.png"]).0, 2, "an empty crop is refused");
+    assert_eq!(cli(&["upscale", "--crop-ratio", "16:0", "x.png"]).0, 2, "a ratio needs two sides");
+    assert_eq!(cli(&["upscale", "--crop", "0,0,8,8", "--crop-ratio", "1:1", "x.png"]).0, 2, "a crop and a ratio are not both taken");
+    assert_eq!(cli(&["upscale", "--rotate", "45", "x.png"]).0, 2, "only quarter turns");
+    assert_eq!(cli(&["upscale", "--straighten", "-46", "x.png"]).0, 2, "a fine turn is at most 45 degrees");
 }
 
 #[test]

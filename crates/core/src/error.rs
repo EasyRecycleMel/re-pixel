@@ -42,4 +42,13 @@ pub enum CoreError {
     /// A crop that reaches past the picture's edges.
     #[error("the crop ({crop}) reaches past the picture ({picture})")]
     CropOutside { crop: String, picture: String },
+    /// A crop ratio with a side of zero or above [`crate::MAX_RATIO_SIDE`].
+    #[error("a crop ratio needs two whole numbers from 1 to {max}, as in 16:9 (got {width}:{height})")]
+    InvalidRatio { width: u32, height: u32, max: u32 },
+    /// More than three quarter turns.
+    #[error("an orientation turns 0 to 3 quarters clockwise (got {0})")]
+    InvalidTurns(u8),
+    /// A fine turn that is not a number from −45 to 45 degrees.
+    #[error("a straightening turn must be between -45 and 45 degrees (got {0})")]
+    InvalidStraighten(String),
 }

@@ -8,7 +8,7 @@
 use craft::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::host::{Jobs, Wake};
-use repixel_core::ImageId;
+use repixel_core::{ImageId, Orientation, Straighten};
 use repixel_engine::State;
 use repixel_image_io::{DisplayImage, ImportLimits, load_display, thumbnail};
 use std::collections::{HashMap, HashSet};
@@ -33,11 +33,24 @@ struct Decoded {
     thumb: DisplayImage,
 }
 
-/// The selected image's pixels, with a revision the viewport keys its textures by.
+/// The selected image's pixels, with a revision the viewport keys its textures by: as decoded, and turned as the
+/// image's orientation says.
 pub(crate) struct Shown {
     pub id: ImageId,
+    /// The picture turned as `orientation` says: what the viewport shows.
     pub image: Arc<DisplayImage>,
     pub revision: u64,
+    pub orientation: Orientation,
+    /// The picture as decoded, for a result made at another orientation.
+    pub raw: Arc<DisplayImage>,
+    pub raw_revision: u64,
+}
+
+/// A queue thumbnail: its pixels as decoded, and its texture turned and levelled as `turned` says.
+struct Thumb {
+    pixels: DisplayImage,
+    texture: TextureHandle,
+    turned: (Orientation, Straighten),
 }
 
 /// Decoded pictures for the window.
@@ -45,7 +58,7 @@ pub(crate) struct Loader {
     queue: JobQueue<Key, Result<Decoded, String>>,
     limits: ImportLimits,
     shown: Option<Shown>,
-    thumbs: HashMap<ImageId, TextureHandle>,
+    thumbs: HashMap<ImageId, Thumb>,
     asked: HashSet<Key>,
     errors: HashMap<ImageId, String>,
     next_revision: u64,
@@ -54,7 +67,7 @@ pub(crate) struct Loader {
 impl Loader {
     pub(crate) fn new(jobs: Arc<dyn Jobs>, wake: Wake) -> Self {
         let queue = JobQueue::new(jobs, wake, QueueOptions { lanes: 2, name: "repixel-decode" });
-        Loader { queue, limits: ImportLimits::default(), shown: None, thumbs: HashMap::new(), asked: HashSet::new(), errors: HashMap::new(), next_revision: 1 }
+        Loader { queue, limits: ImportLimits::default(), shown: None, thumbs: HashMap::new(), asked: HashSet::new(), errors: HashMap::new(), next_revision: 0 }
     }
 
     /// Takes finished decodes, drops what the queue no longer holds, and asks for what is missing. Once per pass.
@@ -67,12 +80,17 @@ impl Loader {
             }
             match done.result {
                 Ok(decoded) => {
-                    self.thumbs.entry(id).or_insert_with(|| texture(ctx, id, &decoded.thumb));
+                    self.thumbs.entry(id).or_insert_with(|| Thumb {
+                        texture: texture(ctx, id, &decoded.thumb),
+                        pixels: decoded.thumb,
+                        turned: (Orientation::default(), Straighten::default()),
+                    });
                     if let Some(full) = decoded.full
                         && state.selected == Some(id)
                     {
-                        self.shown = Some(Shown { id, image: full, revision: self.next_revision });
-                        self.next_revision += 1;
+                        let raw_revision = self.revision();
+                        let revision = self.revision();
+                        self.shown = Some(Shown { id, image: full.clone(), revision, orientation: Orientation::default(), raw: full, raw_revision });
                     }
                 }
                 Err(e) => {
@@ -81,7 +99,37 @@ impl Loader {
             }
         }
         self.forget_removed(state);
+        self.turn(ctx, state);
         self.ask(state);
+    }
+
+    /// A fresh revision.
+    fn revision(&mut self) -> u64 {
+        self.next_revision += 1;
+        self.next_revision
+    }
+
+    /// Turns the shown picture whose image's orientation changed, and turns and levels the thumbnails whose image's
+    /// orientation or straightening changed (the viewport draws the shown picture levelled itself).
+    fn turn(&mut self, ctx: &Context, state: &State) {
+        for (id, thumb) in &mut self.thumbs {
+            let Some(wanted) = state.image(*id).map(|i| (i.orientation, i.straighten)).filter(|w| *w != thumb.turned) else { continue };
+            if let Some(turned) = thumb.pixels.oriented(wanted.0).and_then(|t| t.straightened(wanted.1)) {
+                thumb.texture = texture(ctx, *id, &turned);
+                thumb.turned = wanted;
+            }
+        }
+        let wanted = self.shown.as_ref().and_then(|s| state.image(s.id).map(|i| i.orientation).filter(|o| *o != s.orientation));
+        if let Some(orientation) = wanted {
+            let revision = self.revision();
+            if let Some(shown) = self.shown.as_mut()
+                && let Some(turned) = shown.raw.oriented(orientation)
+            {
+                shown.image = Arc::new(turned);
+                shown.orientation = orientation;
+                shown.revision = revision;
+            }
+        }
     }
 
     fn forget_removed(&mut self, state: &State) {
@@ -139,7 +187,7 @@ impl Loader {
 
     /// An image's thumbnail texture, once decoded.
     pub(crate) fn thumb(&self, id: ImageId) -> Option<&TextureHandle> {
-        self.thumbs.get(&id)
+        self.thumbs.get(&id).map(|t| &t.texture)
     }
 
     /// Why an image could not be decoded.

@@ -4,7 +4,7 @@ use crate::color::{self, ColorHandling};
 use crate::error::ImportError;
 use crate::limits::ImportLimits;
 use craft::image_codecs::{self as codecs, DecodeOptions, Format, RasterColorType};
-use repixel_core::{Dimensions, Region};
+use repixel_core::{Dimensions, Orientation, Region, Straighten};
 use std::io::Read;
 use std::path::Path;
 
@@ -110,6 +110,73 @@ impl DisplayImage {
         }
         let has_alpha = any_translucent(&rgba);
         Some(DisplayImage { dimensions: region.size(), rgba, has_alpha, color: self.color.clone(), warnings: self.warnings.clone() })
+    }
+
+    /// The image mirrored and turned as `orientation` says. `None` when its pixels do not fill its size.
+    pub fn oriented(&self, orientation: Orientation) -> Option<Self> {
+        if orientation.is_identity() {
+            return Some(self.clone());
+        }
+        let (w, h) = (usize::try_from(self.dimensions.width()).ok()?, usize::try_from(self.dimensions.height()).ok()?);
+        if self.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+            return None;
+        }
+        let size = orientation.size(self.dimensions);
+        let out_width = usize::try_from(size.width()).ok()?;
+        let mut rgba = vec![0; self.rgba.len()];
+        for y in 0..h {
+            for x in 0..w {
+                // Where pixel (x, y) lands: mirrored first, then each quarter turn clockwise.
+                let (mut px, mut py, mut pw, mut ph) = (x, y, w, h);
+                if orientation.mirrored() {
+                    px = pw - 1 - px;
+                }
+                for _ in 0..orientation.turns() {
+                    (px, py) = (ph - 1 - py, px);
+                    (pw, ph) = (ph, pw);
+                }
+                let (from, to) = ((y * w + x) * 4, (py * out_width + px) * 4);
+                rgba.get_mut(to..to + 4)?.copy_from_slice(self.rgba.get(from..from + 4)?);
+            }
+        }
+        Some(DisplayImage { dimensions: size, rgba, has_alpha: self.has_alpha, color: self.color.clone(), warnings: self.warnings.clone() })
+    }
+
+    /// The image turned by `straighten` about its centre and enlarged just enough to fill its own size again
+    /// ([`Straighten::cover`]), read between pixels (bilinear). The same size; `None` when its pixels do not fill it.
+    pub fn straightened(&self, straighten: Straighten) -> Option<Self> {
+        if straighten.is_level() {
+            return Some(self.clone());
+        }
+        let (w, h) = (usize::try_from(self.dimensions.width()).ok()?, usize::try_from(self.dimensions.height()).ok()?);
+        if self.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+            return None;
+        }
+        let scale = straighten.cover(self.dimensions);
+        let (sin, cos) = straighten.degrees().to_radians().sin_cos();
+        let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+        let (max_x, max_y) = ((w - 1) as f64, (h - 1) as f64);
+        let at = |x: usize, y: usize| (y * w + x) * 4;
+        let mut rgba = vec![0; self.rgba.len()];
+        for y in 0..h {
+            for x in 0..w {
+                // The output pixel's centre, turned back against the picture and shrunk by the enlargement.
+                let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+                let sx = (cx + (cos * dx + sin * dy) / scale - 0.5).clamp(0.0, max_x);
+                let sy = (cy + (-sin * dx + cos * dy) / scale - 0.5).clamp(0.0, max_y);
+                let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+                let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+                let (fx, fy) = (sx - x0 as f64, sy - y0 as f64);
+                let out = at(x, y);
+                for c in 0..4 {
+                    let p = |i: usize| f64::from(self.rgba.get(i + c).copied().unwrap_or(0));
+                    let top = p(at(x0, y0)) * (1.0 - fx) + p(at(x1, y0)) * fx;
+                    let bottom = p(at(x0, y1)) * (1.0 - fx) + p(at(x1, y1)) * fx;
+                    *rgba.get_mut(out + c)? = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        Some(DisplayImage { dimensions: self.dimensions, rgba, has_alpha: self.has_alpha, color: self.color.clone(), warnings: self.warnings.clone() })
     }
 }
 

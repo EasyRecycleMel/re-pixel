@@ -621,25 +621,28 @@ fn a_small_picture_opens_enlarged_to_fill_the_view() {
 }
 
 #[test]
-fn the_crop_frame_is_set_from_its_fields_and_by_dragging_a_corner() {
+fn the_crop_panel_sets_the_frame_by_numbers_drag_and_ratio_and_cancel_puts_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = real_png(dir.path(), 40, 30);
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
     open_section(&mut fixture, "Size");
-    let button = fixture.by_label("Crop").expect("the Size section has a crop button");
-    fixture.click(&button).settle();
+    // The crop tool opens with its shapes showing and Rotate and Crop size closed, which open on a click.
+    let open = |fixture: &mut Fixture| {
+        let button = fixture.by_label("Crop").expect("the Size section has a crop button");
+        fixture.click(&button).settle();
+        assert!(fixture.by_label("Crop width").is_none() && fixture.by_label("Rotate right").is_none(), "Rotate and Crop size start closed");
+        open_section(fixture, "Crop size");
+        open_section(fixture, "Rotate");
+    };
+    open(&mut fixture);
     let crop = |app: &Shared| app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().and_then(|i| i.crop));
-    // By the keyboard: a narrower frame from its width field, and the output follows it.
-    let width = fixture.by_label("Crop width").expect("the frame's numbers show while cropping");
+    // By the keyboard: a narrower frame from its width field.
+    let width = fixture.by_label("Crop width").expect("the crop panel shows the frame's numbers");
     fixture.click(&width).settle();
     fixture.key(craft::egui::Key::A, craft::egui::Modifiers::COMMAND).type_text("20").key(craft::egui::Key::Enter, craft::egui::Modifiers::NONE).settle();
     assert_eq!(crop(&app).map(|c| (c.x(), c.y(), c.size().width(), c.size().height())), Some((0, 0, 20, 30)));
-    let shown = texts(&fixture);
-    let output = app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().map(|i| i.settings.scale.target_for(i.input()).unwrap()));
-    let output = output.unwrap();
-    assert!(shown.iter().any(|t| t.starts_with(&output.to_string())) && output.width() < output.height(), "the output is the crop's: {shown:?}");
     // By the pointer: the frame's bottom-right corner, at the middle of the picture, dragged up and left.
     dispatch(&app, Command::ImageSetCrop { id: None, region: Some(repixel_core::Region::new(0, 0, 20, 15).unwrap()) });
     fixture.settle();
@@ -647,8 +650,58 @@ fn the_crop_frame_is_set_from_its_fields_and_by_dragging_a_corner() {
     fixture.drag_at(frame.rect.center(), craft::egui::vec2(-200.0, -150.0)).settle();
     let after = crop(&app).expect("still cropped");
     assert!(after.x() == 0 && after.y() == 0 && after.size().width() < 20 && after.size().height() < 15, "the corner moved in: {after:?}");
-    // Done hides the frame; the crop stays.
-    let done = fixture.by_label("Done").expect("a Done button while cropping");
-    fixture.click(&done).settle();
+    // Apply closes the panel and keeps the crop, which the output follows.
+    let apply = fixture.by_label("Apply").expect("an Apply button while cropping");
+    fixture.click(&apply).settle();
     assert!(fixture.by_label("Crop width").is_none() && crop(&app) == Some(after));
+    let output = app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().map(|i| i.settings.scale.target_for(i.input()).unwrap())).unwrap();
+    assert!(texts(&fixture).iter().any(|t| t.starts_with(&output.to_string())), "the output is the crop's");
+    // The view shows the picture as it is enhanced: the crop.
+    let shown = format!("{} px x {} px", after.size().width(), after.size().height());
+    assert!(texts(&fixture).contains(&shown), "the view shows the crop, {shown}: {:?}", texts(&fixture));
+    // A shape card makes the largest frame of it, and swapping width and height stands it upright; Cancel puts back the crop
+    // from before.
+    open(&mut fixture);
+    let square = fixture.by_label("Square, 1:1").expect("the crop panel offers shapes as cards");
+    fixture.click(&square).settle();
+    let fitted = crop(&app).expect("a square crop");
+    assert!(fitted.size().width() == fitted.size().height() && fitted.size().width() > after.size().width(), "the largest square: {fitted:?}");
+    let photo = fixture.by_label("Photo, 3:2").expect("a photo-shaped card");
+    fixture.click(&photo).settle();
+    let landscape = crop(&app).expect("a 3:2 crop");
+    assert!(landscape.size().width() > landscape.size().height(), "laid down first: {landscape:?}");
+    // Wide is lit by its own card, not Phone's laid down.
+    let wide = fixture.by_label("Wide, 16:9").expect("a wide card");
+    fixture.click(&wide).settle();
+    let lit =
+        |fixture: &Fixture, name: &str| fixture.by_label(name).is_some_and(|n| fixture.tree().toggled_of(n.node) == Some(craft::behavior::Mixed::Same(true)));
+    assert!(lit(&fixture, "Wide, 16:9") && !lit(&fixture, "Phone, 9:16"), "Wide lit, Phone not, and Phone still 9:16");
+    let photo = fixture.by_label("Photo, 3:2").expect("a photo-shaped card");
+    fixture.click(&photo).settle();
+    let turn = fixture.by_label("Swap width and height").expect("a button that stands the shape upright");
+    fixture.click(&turn).settle();
+    let turned = crop(&app).expect("a 2:3 crop");
+    assert!(turned.size().width() < turned.size().height(), "stood upright: {turned:?}");
+    // Rotating turns the picture and the crop with it.
+    let orientation = |app: &Shared| app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().map(|i| (i.orientation, i.picture())));
+    let right = fixture.by_label("Rotate right").expect("a Rotate right button");
+    fixture.click(&right).settle();
+    let (turned_by, picture) = orientation(&app).unwrap();
+    assert!(turned_by == repixel_core::Orientation::RIGHT && picture.width() < picture.height(), "turned upright: {picture:?}");
+    assert!(crop(&app).is_some_and(|c| c.check_within(picture).is_ok() && c.size().width() > c.size().height()), "the crop turned too");
+    // Straightened by an exact angle, then a tenth of a degree more by the button beside the slider.
+    let level = |app: &Shared| app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().map(|i| i.straighten.degrees())).unwrap();
+    assert!(fixture.by_label("Straighten").is_some(), "a straighten slider");
+    let angle = fixture.by_label("Straighten angle").expect("an exact angle field");
+    fixture.click(&angle).settle();
+    fixture.key(craft::egui::Key::A, craft::egui::Modifiers::COMMAND).type_text("-2.5").key(craft::egui::Key::Enter, craft::egui::Modifiers::NONE).settle();
+    assert_eq!(level(&app), -2.5);
+    let tilt = fixture.by_label("Tilt right a tenth of a degree").expect("a fine tilt button");
+    fixture.click(&tilt).settle();
+    assert!((level(&app) + 2.4).abs() < 1e-9, "a tenth back towards level: {}", level(&app));
+    let cancel = fixture.by_label("Cancel").expect("a Cancel button while cropping");
+    fixture.click(&cancel).settle();
+    assert!(fixture.by_label("Crop width").is_none() && crop(&app) == Some(after), "the crop from before is back");
+    assert!(orientation(&app).unwrap().0.is_identity(), "and the picture is as it was");
+    assert_eq!(level(&app), 0.0, "and level again");
 }

@@ -2,9 +2,43 @@
 //! lands and how an edge or corner resizes come from the framework's crop frame (`CropBox`); this keeps the frame
 //! upright, inside the picture and on whole pixels.
 
-use craft::behavior::geometry::{AspectHold, BoxPart, CropBox};
+use craft::behavior::geometry::{AspectHold, BoxPart, Constraint, CropBox};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
-use repixel_core::{Dimensions, Region};
+use repixel_core::{CropRatio, Dimensions, Region};
+
+/// The proportions the crop frame keeps: none, the picture's own, one of the offered ratios, or one of one's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CropShape {
+    #[default]
+    Free,
+    Original,
+    Ratio(CropRatio),
+    Custom(CropRatio),
+}
+
+impl CropShape {
+    /// The ratio it holds on a picture of `picture`, in whole numbers (`None` when free, or when the picture's own
+    /// proportions are too fine for one).
+    pub(crate) fn ratio(self, picture: Dimensions) -> Option<CropRatio> {
+        match self {
+            CropShape::Free => None,
+            CropShape::Original => CropRatio::of(picture),
+            CropShape::Ratio(r) | CropShape::Custom(r) => Some(r),
+        }
+    }
+
+    /// What a drag holds on a picture of `picture`: the shape's ratio, or with none the frame's own while `shift` is
+    /// held.
+    pub(crate) fn hold(self, picture: Dimensions, shift: bool) -> AspectHold {
+        let own = f64::from(picture.width()) / f64::from(picture.height());
+        match self {
+            CropShape::Free if shift => AspectHold::Diagonal,
+            CropShape::Free => AspectHold::Free,
+            CropShape::Original => AspectHold::Ratio(own),
+            CropShape::Ratio(r) | CropShape::Custom(r) => AspectHold::Ratio(r.value()),
+        }
+    }
+}
 
 /// A drag on the frame: the part pressed, where, and the frame it started from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,20 +70,28 @@ pub(crate) fn part_at(frame: Rect, point: Point, reach: f64) -> BoxPart {
 }
 
 /// The frame while `drag` has reached `now`: an edge or corner resizes it (about its centre with `centred`), the
-/// inside moves it, and a press outside draws a new one from there. Always inside the picture.
-pub(crate) fn dragged(drag: &Drag, now: Point, picture: Dimensions, centred: bool) -> Rect {
+/// inside moves it, and a press outside draws a new one from there, keeping the proportions `hold` asks for. Always
+/// inside the picture: a frame with held proportions that would reach past it stays at `last`, the frame so far.
+pub(crate) fn dragged(drag: &Drag, now: Point, picture: Dimensions, centred: bool, hold: AspectHold, last: Rect) -> Rect {
     let bounds = whole(picture);
     let by = now - drag.press;
-    let frame = CropBox::upright(drag.start);
-    match drag.part {
-        BoxPart::Corner(_) | BoxPart::Edge(_) => {
-            let resized = frame.resized(drag.part, by, AspectHold::Free, centred).rect.abs();
-            resized.intersect(bounds)
+    let next = match drag.part {
+        BoxPart::Corner(_) | BoxPart::Edge(_) => CropBox::upright(drag.start).resized(drag.part, by, hold, centred).rect.abs(),
+        BoxPart::Inside => return moved_inside(drag.start, by, bounds),
+        BoxPart::Outside => {
+            let constraint = match hold {
+                AspectHold::Ratio(k) => Constraint::Ratio(k, 1.0),
+                _ => Constraint::Free,
+            };
+            let (a, b) = constraint.corners(clamp(drag.press, bounds), clamp(now, bounds), hold == AspectHold::Diagonal, centred);
+            Rect::from_points(a, b)
         }
-        BoxPart::Inside => moved_inside(drag.start, by, bounds),
-        BoxPart::Outside => Rect::from_points(clamp(drag.press, bounds), clamp(now, bounds)),
-        _ => drag.start,
+        _ => return drag.start,
+    };
+    if hold == AspectHold::Free {
+        return next.intersect(bounds);
     }
+    CropBox::upright(next).within(bounds, true, true).map_or(last, |b| b.rect)
 }
 
 /// `frame` moved by `by`, kept inside `bounds` without changing its size.
@@ -88,19 +130,38 @@ mod tests {
         let start = Rect::new(100.0, 100.0, 200.0, 200.0);
         // The bottom-right corner dragged far past the bottom-right of the picture.
         let drag = Drag { part: BoxPart::Corner(2), press: Point::new(200.0, 200.0), start };
-        let grown = dragged(&drag, Point::new(900.0, 900.0), picture(), false);
+        let grown = dragged(&drag, Point::new(900.0, 900.0), picture(), false, AspectHold::Free, start);
         assert!(whole(picture()).contains_rect(grown) && grown.width() > start.width());
         // Moved as a whole past the top-left: its size is kept.
         let drag = Drag { part: BoxPart::Inside, press: Point::new(150.0, 150.0), start };
-        let moved = dragged(&drag, Point::new(-500.0, -500.0), picture(), false);
+        let moved = dragged(&drag, Point::new(-500.0, -500.0), picture(), false, AspectHold::Free, start);
         assert!(whole(picture()).contains_rect(moved) && moved.size() == start.size() && moved.x0 < start.x0);
     }
 
     #[test]
     fn a_press_outside_the_frame_draws_a_new_one() {
         let drag = Drag { part: BoxPart::Outside, press: Point::new(300.0, 50.0), start: Rect::new(0.0, 0.0, 10.0, 10.0) };
-        let drawn = dragged(&drag, Point::new(250.0, 120.0), picture(), false);
+        let drawn = dragged(&drag, Point::new(250.0, 120.0), picture(), false, AspectHold::Free, drag.start);
         assert!(drawn.contains(Point::new(275.0, 85.0)) && !drawn.contains(Point::new(5.0, 5.0)));
+    }
+
+    #[test]
+    fn a_held_ratio_survives_a_drag_and_never_leaves_the_picture() {
+        let start = Rect::new(100.0, 100.0, 260.0, 190.0);
+        let hold = CropShape::Ratio(CropRatio::new(16, 9).unwrap()).hold(picture(), false);
+        let ratio = |r: Rect| r.width() / r.height();
+        // A corner dragged a little: bigger, still 16:9.
+        let drag = Drag { part: BoxPart::Corner(2), press: Point::new(260.0, 190.0), start };
+        let grown = dragged(&drag, Point::new(300.0, 195.0), picture(), false, hold, start);
+        assert!(grown.width() > start.width() && (ratio(grown) - 16.0 / 9.0).abs() < 1e-6);
+        // Dragged far past the picture: it stays at the last frame that fitted.
+        let past = dragged(&drag, Point::new(2000.0, 2000.0), picture(), false, hold, grown);
+        assert!(whole(picture()).contains_rect(past) && (ratio(past) - 16.0 / 9.0).abs() < 1e-6);
+        // An edge alone keeps the ratio too, and so does a new frame drawn outside.
+        let drag = Drag { part: BoxPart::Edge(1), press: Point::new(260.0, 145.0), start };
+        assert!((ratio(dragged(&drag, Point::new(230.0, 145.0), picture(), false, hold, start)) - 16.0 / 9.0).abs() < 1e-6);
+        let drag = Drag { part: BoxPart::Outside, press: Point::new(10.0, 10.0), start };
+        assert!((ratio(dragged(&drag, Point::new(90.0, 200.0), picture(), false, hold, start)) - 16.0 / 9.0).abs() < 1e-6);
     }
 
     #[test]

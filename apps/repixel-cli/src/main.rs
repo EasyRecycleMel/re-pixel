@@ -11,7 +11,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use clap::{Parser, Subcommand, ValueEnum};
-use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, PhotoVersion, Region, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{
+    CropRatio, ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, MAX_RATIO_SIDE, Orientation, PhotoVersion, Region, ScaleRequest,
+    SourceDetail, Straighten, UpscaleModel,
+};
 use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
 use repixel_inference::Inference;
 use std::io::Write as _;
@@ -103,10 +106,23 @@ enum Cmd {
         /// `models download compression` fetches).
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
         repair_compression: u8,
-        /// Enlarge only this part of each image: its left and top edges and its width and height, in the upright
-        /// picture's pixels.
+        /// Enlarge only this part of each image: its left and top edges and its width and height, in the picture's
+        /// pixels once it is turned (`--rotate`, `--flip`).
         #[arg(long, value_name = "X,Y,WIDTH,HEIGHT", value_parser = parse_crop)]
         crop: Option<Region>,
+        /// Enlarge only the largest centred part of each image with these proportions, width to height (16:9, 1:1).
+        #[arg(long, value_name = "WIDTH:HEIGHT", value_parser = parse_ratio, conflicts_with = "crop")]
+        crop_ratio: Option<CropRatio>,
+        /// Turn each image clockwise by this many degrees first; `--crop` is then in the turned picture's pixels.
+        #[arg(long, value_name = "DEGREES", value_parser = parse_turn)]
+        rotate: Option<u8>,
+        /// Mirror each image first, before any turn: horizontal swaps left and right, vertical top and bottom.
+        #[arg(long, value_enum)]
+        flip: Option<FlipArg>,
+        /// Level each image by a fine turn after any `--rotate`: degrees clockwise, -45 to 45 (negative turns it
+        /// anticlockwise). It keeps its size, enlarged just enough to fill its frame.
+        #[arg(long, value_name = "DEGREES", allow_hyphen_values = true, value_parser = parse_straighten)]
+        straighten: Option<Straighten>,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -224,6 +240,30 @@ fn parse_crop(text: &str) -> Result<Region, String> {
     }
 }
 
+fn parse_straighten(text: &str) -> Result<Straighten, String> {
+    text.trim().parse::<f64>().ok().and_then(|d| Straighten::new(d).ok()).ok_or_else(|| "use degrees from -45 to 45, as in -2.5".to_owned())
+}
+
+/// Clockwise degrees as quarter turns: 90, 180 or 270.
+fn parse_turn(text: &str) -> Result<u8, String> {
+    match text.trim() {
+        "90" => Ok(1),
+        "180" => Ok(2),
+        "270" => Ok(3),
+        _ => Err("use 90, 180 or 270 (degrees clockwise)".to_owned()),
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FlipArg {
+    Horizontal,
+    Vertical,
+}
+
+fn parse_ratio(text: &str) -> Result<CropRatio, String> {
+    text.parse::<CropRatio>().map_err(|_| format!("use WIDTH:HEIGHT, two whole numbers from 1 to {MAX_RATIO_SIDE}, as in 16:9"))
+}
+
 fn parse_detail(text: &str) -> Result<SourceDetail, String> {
     match text {
         "auto" => Ok(SourceDetail::Auto),
@@ -282,6 +322,10 @@ fn main() -> ExitCode {
             denoise,
             repair_compression,
             crop,
+            crop_ratio,
+            rotate,
+            flip,
+            straighten,
         } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
@@ -309,6 +353,19 @@ fn main() -> ExitCode {
                 Command::EnhanceSetDenoise { amount: denoise },
                 Command::EnhanceSetCompression { amount: repair_compression },
             ];
+            let crop = match (crop, crop_ratio) {
+                (_, Some(ratio)) => Some(Crop::Ratio(ratio)),
+                (Some(region), None) => Some(Crop::Region(region)),
+                (None, None) => None,
+            };
+            // The mirror first, then the turn.
+            let mirror = match flip {
+                Some(FlipArg::Horizontal) => Orientation::FLIP_HORIZONTAL,
+                Some(FlipArg::Vertical) => Orientation::FLIP_VERTICAL,
+                None => Orientation::default(),
+            };
+            let turn = rotate.and_then(|t| Orientation::new(t, false).ok()).unwrap_or_default();
+            let crop = Prepare { orientation: mirror.then(turn), straighten: straighten.unwrap_or_default(), crop };
             return upscale(&mut engine, files, setup, crop, ExportSpec { format, suffix }, out, cli.json);
         }
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
@@ -316,17 +373,23 @@ fn main() -> ExitCode {
     run_all(&mut engine, commands, cli.json)
 }
 
-/// Opens `files`, then enlarges (only `crop` of each, when given) and exports each in turn, stopping at the first
-/// failure.
-fn upscale(
-    engine: &mut Engine,
-    files: Vec<PathBuf>,
-    setup: Vec<Command>,
-    crop: Option<Region>,
-    spec: ExportSpec,
-    out: Option<PathBuf>,
-    json: bool,
-) -> ExitCode {
+/// How `upscale` turns each image and which part of it is enlarged.
+struct Prepare {
+    orientation: Orientation,
+    straighten: Straighten,
+    crop: Option<Crop>,
+}
+
+/// What `upscale --crop` or `--crop-ratio` asked to enlarge of each image.
+#[derive(Clone, Copy)]
+enum Crop {
+    Region(Region),
+    Ratio(CropRatio),
+}
+
+/// Opens `files`, then turns each as `prepare` says, enlarges it (only its crop, when given) and exports it, in
+/// turn, stopping at the first failure.
+fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, prepare: Prepare, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
     // The settings first, with nothing selected: every image opened after starts with them.
     let mut commands: Vec<Result<Command, repixel_engine::EngineError>> = setup.into_iter().map(Ok).collect();
     commands.push(Ok(Command::FileOpen { paths: files }));
@@ -336,8 +399,16 @@ fn upscale(
     }
     let ids: Vec<_> = engine.state().images.iter().map(|i| i.id).collect();
     for id in ids {
-        if crop.is_some() {
-            commands.push(Ok(Command::ImageSetCrop { id: Some(id), region: crop }));
+        if !prepare.orientation.is_identity() {
+            commands.push(Ok(Command::ImageOrient { id: Some(id), by: prepare.orientation }));
+        }
+        if !prepare.straighten.is_level() {
+            commands.push(Ok(Command::ImageStraighten { id: Some(id), degrees: prepare.straighten }));
+        }
+        match prepare.crop {
+            Some(Crop::Region(region)) => commands.push(Ok(Command::ImageSetCrop { id: Some(id), region: Some(region) })),
+            Some(Crop::Ratio(ratio)) => commands.push(Ok(Command::ImageFitCrop { id: Some(id), ratio })),
+            None => {}
         }
         commands.push(Ok(Command::EnhanceRun { id: Some(id), save: None }));
         commands.push(Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() }));

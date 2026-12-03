@@ -96,6 +96,12 @@ impl Dimensions {
         Self::new(width as u32, height as u32)
     }
 
+    /// Width and height swapped: the size of the picture turned a quarter.
+    #[must_use]
+    pub fn transposed(self) -> Self {
+        Dimensions { width: self.height, height: self.width }
+    }
+
     /// Whether neither edge is smaller than `other`'s.
     pub fn covers(self, other: Dimensions) -> bool {
         self.width >= other.width && self.height >= other.height

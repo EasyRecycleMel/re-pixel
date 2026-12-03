@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState, PhotoVersion, Region};
+use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState, Orientation, PhotoVersion, Region, Straighten};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -27,15 +27,24 @@ pub struct ImageEntry {
     pub result: Option<ResultInfo>,
     /// The settings it is enhanced with.
     pub settings: EnhanceSettings,
-    /// The part of it that is enhanced, in its upright pixels; the whole image when `None`. Its own, never shared
-    /// with other images.
+    /// The part of it that is enhanced, in the pixels of the picture as it is turned (`orientation`); the whole
+    /// image when `None`. Its own, never shared with other images.
     pub crop: Option<Region>,
+    /// How the picture is turned and mirrored before it is cropped and enhanced. Its own, never shared.
+    pub orientation: Orientation,
+    /// The fine turn that levels the picture, after `orientation` and before the crop. Its own, never shared.
+    pub straighten: Straighten,
 }
 
 impl ImageEntry {
-    /// The size of the picture that is enhanced: the crop's, or the whole image's.
+    /// The picture's size as it is turned: `dimensions`, with width and height swapped after a quarter turn.
+    pub fn picture(&self) -> Dimensions {
+        self.orientation.size(self.dimensions)
+    }
+
+    /// The size of the picture that is enhanced: the crop's, or the whole turned picture's.
     pub fn input(&self) -> Dimensions {
-        self.crop.map_or(self.dimensions, Region::size)
+        self.crop.map_or(self.picture(), Region::size)
     }
 
     /// The file name, for display and reports.
@@ -58,6 +67,8 @@ impl ImageEntry {
             result: self.result.clone(),
             settings: self.settings,
             crop: self.crop,
+            orientation: self.orientation,
+            straighten: self.straighten,
         }
     }
 }
@@ -91,6 +102,12 @@ pub struct ImageSummary {
     /// The part of it that is enhanced; the whole image when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Region>,
+    /// How it is turned and mirrored before it is cropped; as it is when absent.
+    #[serde(default, skip_serializing_if = "Orientation::is_identity")]
+    pub orientation: Orientation,
+    /// The fine turn that levels it, in degrees clockwise; level when absent.
+    #[serde(default, skip_serializing_if = "Straighten::is_level")]
+    pub straighten: Straighten,
 }
 
 /// An enhanced result, as reports describe it.
@@ -116,6 +133,12 @@ pub struct ResultInfo {
     /// The part of the image it was made from; the whole image when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<Region>,
+    /// How the image was turned and mirrored before it was cropped; as it is when absent.
+    #[serde(default, skip_serializing_if = "Orientation::is_identity")]
+    pub orientation: Orientation,
+    /// The fine turn that levelled it, in degrees clockwise; level when absent.
+    #[serde(default, skip_serializing_if = "Straighten::is_level")]
+    pub straighten: Straighten,
     /// The file it was last saved as (the name, never the folder).
     pub saved_as: Option<String>,
     /// Whether its pixels are still held. A saved result may be released to make room for newer ones.
