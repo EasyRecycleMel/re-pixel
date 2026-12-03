@@ -5,17 +5,22 @@
 //! reduced to the GPU's limit and a detail texture of the part in view when zoomed in, so images larger than
 //! one texture still show their own pixels at 100%. RePixel supplies the pixels through [`ImageSource`].
 
+use crate::crop::{self, Drag};
+use craft::behavior::geometry::BoxPart;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PixelSize};
-use craft::egui::{Align2, Color32, ColorImage, CursorIcon, Id, Key, Painter, Pos2, Rect, Sense, Stroke, TextStyle, Ui, WidgetInfo, pos2, vec2};
+use craft::egui::{
+    Align2, Color32, ColorImage, CursorIcon, Id, Key, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo, pos2, vec2,
+};
 use craft::ui::canvas::{
     Canvas, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ViewCommands, ViewRequest, ViewTarget, tool_pass,
 };
 use craft::ui::contract::{Show as _, ShowContainer as _};
 use craft::ui::primitives::{Checker, Revision};
-use repixel_core::ImageId;
+use repixel_core::{Dimensions, ImageId, Region};
 use repixel_image_io::DisplayImage;
+use std::sync::Arc;
 
 /// A decoded image as the raster display reads it: sRGB, premultiplied on the way out.
 pub(crate) struct ImageSource<'a> {
@@ -105,6 +110,15 @@ const PANE_GAP: f32 = 2.0;
 /// How far the name tags sit from the top corners of their pane, in points (the bottom-right corner holds Enhance).
 const TAG_INSET: f32 = 10.0;
 
+/// How far from the crop frame's edges a press still takes an edge or a corner, in points.
+const CROP_REACH: f32 = 10.0;
+/// The side of the crop frame's handles, in points.
+const CROP_HANDLE: f32 = 8.0;
+/// A new crop frame drawn smaller than this, in points, is taken as a click and changes nothing.
+const CROP_MIN_DRAW: f32 = 4.0;
+/// Cropped originals' revisions start here, far from the loader's and the results'.
+const CROP_REVISIONS: u64 = 1 << 41;
+
 /// The highest device zoom Fit on Screen reaches: a small picture grows to fill the view, as large as it can be shown.
 const FIT_CEILING: f64 = 64.0;
 
@@ -121,6 +135,22 @@ pub(crate) struct Viewport {
     room: Option<Rect>,
     /// Whether the original is shown in place of the comparison while Space is held.
     hold_original: bool,
+    /// Whether the crop frame is shown over the original, to be dragged.
+    cropping: bool,
+    /// The drag on the crop frame under way, and the frame it has made so far (in the picture's pixels).
+    crop_drag: Option<(Drag, craft::behavior::kurbo::Rect)>,
+    /// The original cut to a result's crop, for the comparison views: which image, picture and crop it is of, and
+    /// its revision.
+    cropped: Option<CroppedSource>,
+}
+
+/// The original cut to the crop a result was made from.
+struct CroppedSource {
+    image: ImageId,
+    source_revision: u64,
+    region: Region,
+    pixels: Arc<DisplayImage>,
+    revision: u64,
 }
 
 impl Viewport {
@@ -133,6 +163,155 @@ impl Viewport {
             split: 0.5,
             room: None,
             hold_original: false,
+            cropping: false,
+            crop_drag: None,
+            cropped: None,
+        }
+    }
+
+    /// Whether the crop frame is shown.
+    pub(crate) fn cropping(&self) -> bool {
+        self.cropping
+    }
+
+    /// Shows the crop frame over the original, or hides it (a drag under way is dropped).
+    pub(crate) fn set_cropping(&mut self, on: bool) {
+        self.cropping = on;
+        self.crop_drag = None;
+    }
+
+    /// The original `source` (revision `revision` of image `id`) cut to `region`, and its revision, kept until any of
+    /// them changes. `None` when the region reaches past the picture.
+    pub(crate) fn cropped_source(&mut self, id: ImageId, source: &DisplayImage, revision: u64, region: Region) -> Option<(Arc<DisplayImage>, u64)> {
+        let fresh = self.cropped.as_ref().is_some_and(|c| c.image == id && c.source_revision == revision && c.region == region);
+        if !fresh {
+            let pixels = Arc::new(source.cropped(region)?);
+            let next = self.cropped.as_ref().map_or(CROP_REVISIONS, |c| c.revision + 1);
+            self.cropped = Some(CroppedSource { image: id, source_revision: revision, region, pixels, revision: next });
+        }
+        self.cropped.as_ref().map(|c| (c.pixels.clone(), c.revision))
+    }
+
+    /// The crop frame over the picture just shown (a `Scene::Single` of the original, `picture` in size), with `crop`
+    /// the crop now set and `name` the frame's accessible name. Edges and corners resize it (Option about its
+    /// centre), the inside moves it, a drag outside draws a new one; once focused the arrow keys move it a pixel
+    /// (Shift: ten). Returns the crop to set when a drag ends or a key moves it.
+    pub(crate) fn crop_frame(&mut self, ui: &mut Ui, picture: Dimensions, crop: Option<Region>, name: &str) -> Option<Option<Region>> {
+        let room = self.room?;
+        let view = self.view;
+        if view.rect == Rect::NOTHING {
+            return None;
+        }
+        let set = crop::frame_of(crop, picture);
+        let response = ui.interact(room, Id::unique("repixel-crop-frame"), Sense::click_and_drag());
+        let doc = |p: Pos2| view.to_doc(p);
+        let reach = view.doc_len(CROP_REACH);
+        let mut change = None;
+        if response.clicked() || response.drag_started() {
+            response.request_focus();
+        }
+        // Where the press began, not where the pointer is once it has moved far enough to count as a drag.
+        if response.drag_started()
+            && let Some(press) = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos()).map(doc)
+        {
+            let drag = Drag { part: crop::part_at(set, press, reach), press, start: set };
+            self.crop_drag = Some((drag, set));
+        }
+        if let (true, Some((drag, _)), Some(now)) = (response.dragged(), self.crop_drag, response.interact_pointer_pos().map(doc)) {
+            let centred = ui.input(|i| i.modifiers.alt);
+            self.crop_drag = Some((drag, crop::dragged(&drag, now, picture, centred)));
+        }
+        if response.drag_stopped()
+            && let Some((drag, frame)) = self.crop_drag.take()
+        {
+            let screen = view.extent(frame);
+            let drawn_too_small = drag.part == BoxPart::Outside && (screen.x.abs() < CROP_MIN_DRAW || screen.y.abs() < CROP_MIN_DRAW);
+            if !drawn_too_small {
+                change = Some(crop::region_of(frame, picture));
+            }
+        }
+        if response.has_focus() && self.crop_drag.is_none() {
+            let (step, x, y) = ui.input(|i| {
+                let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                let axis = |less: Key, more: Key| f64::from(i.key_pressed(more) as u8) - f64::from(i.key_pressed(less) as u8);
+                (step, axis(Key::ArrowLeft, Key::ArrowRight), axis(Key::ArrowUp, Key::ArrowDown))
+            });
+            if x != 0.0 || y != 0.0 {
+                let moved = crop::moved_inside(set, craft::behavior::kurbo::Vec2::new(x * step, y * step), crop::whole(picture));
+                change = Some(crop::region_of(moved, picture));
+            }
+        }
+        let frame = self.crop_drag.map_or(set, |(_, frame)| frame);
+        // The cursor says what a press does where the pointer is.
+        let hovered = self.crop_drag.map(|(d, _)| d.part).or_else(|| response.hover_pos().map(|p| crop::part_at(set, doc(p), reach)));
+        if let Some(part) = hovered {
+            ui.ctx().set_cursor_icon(match part {
+                BoxPart::Corner(0 | 2) => CursorIcon::ResizeNwSe,
+                BoxPart::Corner(_) => CursorIcon::ResizeNeSw,
+                BoxPart::Edge(0 | 2) => CursorIcon::ResizeVertical,
+                BoxPart::Edge(_) => CursorIcon::ResizeHorizontal,
+                BoxPart::Inside => CursorIcon::Move,
+                _ => CursorIcon::Crosshair,
+            });
+        }
+        let size = crop::region_of(frame, picture).map_or(picture, Region::size);
+        let label = format!("{name}, {size}");
+        response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, label.clone()));
+        self.paint_crop(ui, room, picture, frame, response.has_focus());
+        change
+    }
+
+    /// The crop frame: the picture outside it dimmed, its outline and handles, its size while it is dragged.
+    fn paint_crop(&self, ui: &Ui, room: Rect, picture: Dimensions, frame: craft::behavior::kurbo::Rect, focused: bool) {
+        let view = self.view;
+        let on_screen =
+            |r: craft::behavior::kurbo::Rect| Rect::from_two_pos(view.to_screen(r.origin()), view.to_screen(craft::behavior::kurbo::Point::new(r.x1, r.y1)));
+        let (whole, inner) = (on_screen(crop::whole(picture)), on_screen(frame));
+        let painter = ui.painter_at(room);
+        let visuals = ui.visuals();
+        let shade = visuals.extreme_bg_color.gamma_multiply(0.65);
+        for part in [
+            Rect::from_min_max(whole.min, pos2(whole.max.x, inner.min.y)),
+            Rect::from_min_max(pos2(whole.min.x, inner.max.y), whole.max),
+            Rect::from_min_max(pos2(whole.min.x, inner.min.y), pos2(inner.min.x, inner.max.y)),
+            Rect::from_min_max(pos2(inner.max.x, inner.min.y), pos2(whole.max.x, inner.max.y)),
+        ] {
+            if part.is_positive() {
+                painter.rect_filled(part, 0.0, shade);
+            }
+        }
+        let ink = if focused { visuals.selection.stroke.color } else { visuals.strong_text_color() };
+        let edge = visuals.extreme_bg_color;
+        if self.crop_drag.is_some() {
+            // Thirds while it is dragged, to place what matters.
+            let faint = Stroke::new(1.0, ink.gamma_multiply(0.5));
+            for k in [1.0 / 3.0, 2.0 / 3.0] {
+                let x = inner.min.x + inner.width() * k;
+                let y = inner.min.y + inner.height() * k;
+                painter.line_segment([pos2(x, inner.min.y), pos2(x, inner.max.y)], faint);
+                painter.line_segment([pos2(inner.min.x, y), pos2(inner.max.x, y)], faint);
+            }
+        }
+        painter.rect_stroke(inner, 0.0, Stroke::new(3.0, edge), StrokeKind::Middle);
+        painter.rect_stroke(inner, 0.0, Stroke::new(1.5, ink), StrokeKind::Middle);
+        let c = inner.center();
+        for at in [
+            inner.left_top(),
+            inner.right_top(),
+            inner.right_bottom(),
+            inner.left_bottom(),
+            pos2(c.x, inner.min.y),
+            pos2(inner.max.x, c.y),
+            pos2(c.x, inner.max.y),
+            pos2(inner.min.x, c.y),
+        ] {
+            let handle = Rect::from_center_size(at, vec2(CROP_HANDLE, CROP_HANDLE));
+            painter.rect_filled(handle, 1.0, ink);
+            painter.rect_stroke(handle, 1.0, Stroke::new(1.0, edge), StrokeKind::Outside);
+        }
+        if self.crop_drag.is_some() {
+            let size = crop::region_of(frame, picture).map_or(picture, Region::size);
+            tag(&painter, ui, pos2(inner.min.x + TAG_INSET, inner.min.y + TAG_INSET), Align2::LEFT_TOP, &format!("{size} px"));
         }
     }
 
@@ -321,6 +500,7 @@ impl Viewport {
     pub(crate) fn clear(&mut self) {
         self.shown = None;
         self.room = None;
+        self.set_cropping(false);
     }
 }
 

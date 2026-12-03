@@ -4,7 +4,7 @@
 //! Only implemented commands are registered. The batch, preset and preview commands of the roadmap are added with
 //! the code that runs them, never before.
 
-use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, PhotoVersion, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, Dimensions, ExportSpec, FaceRestore, ImageId, JobId, PhotoVersion, Region, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -41,6 +41,15 @@ pub enum Command {
     /// Removes an image from the queue (the file is untouched).
     #[serde(rename = "image.remove")]
     ImageRemove { id: ImageId },
+    /// Crops an image (the selected one when `id` is left out) so that only `region` is enhanced, in the upright
+    /// picture's pixels; no `region` enhances the whole image again. Each image keeps its own crop.
+    #[serde(rename = "image.set_crop")]
+    ImageSetCrop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<ImageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<Region>,
+    },
     /// Sets the output size asked for. Every `enhance.set_*` command changes the selected image's settings and the
     /// ones the next image opened starts with (only those when nothing is selected); other images keep their own.
     #[serde(rename = "enhance.set_scale")]
@@ -250,7 +259,7 @@ pub struct CommandInfo {
 }
 
 /// The commands whose arguments are all optional, so their JSON form may leave out `args`.
-const OPTIONAL_ARGS: &[&str] = &["enhance.run", "enhance.run_all", "export.run"];
+const OPTIONAL_ARGS: &[&str] = &["enhance.run", "enhance.run_all", "export.run", "image.set_crop"];
 
 /// Every registered command.
 pub const COMMANDS: &[CommandInfo] = &[
@@ -289,6 +298,13 @@ pub const COMMANDS: &[CommandInfo] = &[
         summary: "Remove an image from the queue; the file is not touched",
         kind: CommandKind::Change,
         args: Some(r#"{"id": <image id>}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "image.set_crop",
+        summary: "Enhance only part of an image (the selected one when id is left out), in its upright pixels; no region enhances it whole",
+        kind: CommandKind::Change,
+        args: Some(r#"{"id": <image id>, "region": {"x": 0, "y": 0, "width": 640, "height": 480}}"#),
         needs_selection: false,
     },
     CommandInfo {
@@ -453,6 +469,7 @@ impl Command {
             Command::EnhanceRunSelection { .. } => "enhance.run_selection",
             Command::ExportRunSelection { .. } => "export.run_selection",
             Command::ImageRemove { .. } => "image.remove",
+            Command::ImageSetCrop { .. } => "image.set_crop",
             Command::EnhanceSetScale { .. } => "enhance.set_scale",
             Command::EnhanceSetDetail { .. } => "enhance.set_detail",
             Command::EnhanceSetModel { .. } => "enhance.set_model",
@@ -597,6 +614,7 @@ mod tests {
             Command::EnhanceRunSelection { save: None },
             Command::ExportRunSelection { spec: ExportSpec::default(), folder: None },
             Command::ImageRemove { id: ImageId::new(1) },
+            Command::ImageSetCrop { id: Some(ImageId::new(1)), region: Some(Region::new(10, 20, 640, 480).unwrap()) },
             Command::EnhanceSetScale { request: ScaleRequest::default() },
             Command::EnhanceSetDetail { detail: SourceDetail::Shrink { factor: 3 } },
             Command::EnhanceSetModel { model: UpscaleModel::WebPhoto },

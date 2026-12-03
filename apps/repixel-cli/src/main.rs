@@ -11,7 +11,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use clap::{Parser, Subcommand, ValueEnum};
-use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, PhotoVersion, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, PhotoVersion, Region, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
 use repixel_inference::Inference;
 use std::io::Write as _;
@@ -103,6 +103,10 @@ enum Cmd {
         /// `models download compression` fetches).
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
         repair_compression: u8,
+        /// Enlarge only this part of each image: its left and top edges and its width and height, in the upright
+        /// picture's pixels.
+        #[arg(long, value_name = "X,Y,WIDTH,HEIGHT", value_parser = parse_crop)]
+        crop: Option<Region>,
     },
     /// Run engine commands, given in their JSON form, in order in one session. A command that starts a background
     /// job (enhance.run, export.run) is waited for before the next one runs.
@@ -211,6 +215,15 @@ impl From<PhotoVersionArg> for PhotoVersion {
     }
 }
 
+fn parse_crop(text: &str) -> Result<Region, String> {
+    let numbers: Vec<u32> =
+        text.split(',').map(|n| n.trim().parse::<u32>()).collect::<Result<_, _>>().map_err(|_| "use X,Y,WIDTH,HEIGHT in pixels".to_owned())?;
+    match numbers[..] {
+        [x, y, width, height] => Region::new(x, y, width, height).map_err(|e| e.to_string()),
+        _ => Err("use X,Y,WIDTH,HEIGHT in pixels".to_owned()),
+    }
+}
+
 fn parse_detail(text: &str) -> Result<SourceDetail, String> {
     match text {
         "auto" => Ok(SourceDetail::Auto),
@@ -268,6 +281,7 @@ fn main() -> ExitCode {
             sharpen,
             denoise,
             repair_compression,
+            crop,
         } => {
             let request = match (scale, width, height) {
                 (_, Some(width), _) => ScaleRequest::Width { width },
@@ -295,15 +309,24 @@ fn main() -> ExitCode {
                 Command::EnhanceSetDenoise { amount: denoise },
                 Command::EnhanceSetCompression { amount: repair_compression },
             ];
-            return upscale(&mut engine, files, setup, ExportSpec { format, suffix }, out, cli.json);
+            return upscale(&mut engine, files, setup, crop, ExportSpec { format, suffix }, out, cli.json);
         }
         Cmd::Run { commands } => commands.iter().map(|c| Command::from_json(c)).collect(),
     };
     run_all(&mut engine, commands, cli.json)
 }
 
-/// Opens `files`, then enlarges and exports each in turn, stopping at the first failure.
-fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, spec: ExportSpec, out: Option<PathBuf>, json: bool) -> ExitCode {
+/// Opens `files`, then enlarges (only `crop` of each, when given) and exports each in turn, stopping at the first
+/// failure.
+fn upscale(
+    engine: &mut Engine,
+    files: Vec<PathBuf>,
+    setup: Vec<Command>,
+    crop: Option<Region>,
+    spec: ExportSpec,
+    out: Option<PathBuf>,
+    json: bool,
+) -> ExitCode {
     // The settings first, with nothing selected: every image opened after starts with them.
     let mut commands: Vec<Result<Command, repixel_engine::EngineError>> = setup.into_iter().map(Ok).collect();
     commands.push(Ok(Command::FileOpen { paths: files }));
@@ -313,6 +336,9 @@ fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, spec: 
     }
     let ids: Vec<_> = engine.state().images.iter().map(|i| i.id).collect();
     for id in ids {
+        if crop.is_some() {
+            commands.push(Ok(Command::ImageSetCrop { id: Some(id), region: crop }));
+        }
         commands.push(Ok(Command::EnhanceRun { id: Some(id), save: None }));
         commands.push(Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() }));
     }
@@ -446,6 +472,9 @@ fn describe(i: &repixel_engine::ImageSummary) -> String {
         parts.push("alpha".to_owned());
     }
     parts.push(format!("{} bytes", i.file_bytes));
+    if let Some(crop) = i.crop {
+        parts.push(format!("cropped to {crop}"));
+    }
     parts.join(" ")
 }
 

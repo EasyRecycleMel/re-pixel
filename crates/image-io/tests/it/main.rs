@@ -4,7 +4,7 @@
 use craft::cms::Builtin;
 use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use proptest::prelude::*;
-use repixel_core::{Dimensions, ExportFormat, ExportSpec, JpegQuality};
+use repixel_core::{Dimensions, ExportFormat, ExportSpec, JpegQuality, Region};
 use repixel_image_io::{ColorHandling, DisplayImage, ExportError, ImportError, ImportLimits, SourceFormat, load_display, probe, write_export};
 use std::path::{Path, PathBuf};
 
@@ -239,4 +239,21 @@ fn exports_into_a_missing_folder_fail_before_encoding() {
     let dir = tempfile::tempdir().unwrap();
     let r = write_export(&display(1, 1, 255), &ExportSpec::default(), &dir.path().join("a.png"), &dir.path().join("nope"));
     assert!(matches!(r, Err(ExportError::NotAFolder)));
+}
+
+#[test]
+fn a_crop_keeps_the_pixels_under_it_and_refuses_one_past_the_edge() {
+    // Each pixel holds its own coordinates, so a crop read from the wrong rows or columns shows.
+    let mut rgba = Vec::new();
+    for y in 0..6u8 {
+        for x in 0..8u8 {
+            rgba.extend_from_slice(&[x, y, 0, 255]);
+        }
+    }
+    let image = DisplayImage::from_rgba(Dimensions::new(8, 6).unwrap(), rgba).unwrap();
+    let part = image.cropped(Region::new(3, 2, 4, 3).unwrap()).unwrap();
+    assert_eq!(part.dimensions, Dimensions::new(4, 3).unwrap());
+    assert_eq!(&part.rgba[..4], &[3, 2, 0, 255]);
+    assert_eq!(&part.rgba[part.rgba.len() - 4..], &[6, 4, 0, 255]);
+    assert!(image.cropped(Region::new(5, 0, 4, 1).unwrap()).is_none());
 }

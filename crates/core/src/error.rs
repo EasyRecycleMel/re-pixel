@@ -39,4 +39,7 @@ pub enum CoreError {
     /// A JPEG quality outside 1 to 100.
     #[error("JPEG quality must be between 1 and 100 (got {0})")]
     InvalidJpegQuality(u8),
+    /// A crop that reaches past the picture's edges.
+    #[error("the crop ({crop}) reaches past the picture ({picture})")]
+    CropOutside { crop: String, picture: String },
 }

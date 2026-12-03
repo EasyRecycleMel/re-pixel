@@ -20,6 +20,7 @@ pub mod faces;
 pub mod ids;
 pub mod job;
 pub mod model;
+pub mod region;
 pub mod scale;
 pub mod settings;
 
@@ -32,5 +33,6 @@ pub use faces::FaceRestore;
 pub use ids::{ImageId, JobId};
 pub use job::JobState;
 pub use model::{PhotoVersion, UpscaleModel};
+pub use region::Region;
 pub use scale::{NativeScale, Resample, ScalePlan, ScaleRequest};
 pub use settings::EnhanceSettings;

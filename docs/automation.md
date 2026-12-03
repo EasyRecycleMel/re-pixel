@@ -29,6 +29,8 @@ repixel-cli upscale --model photo dog.jpg                 # enlarge with it: the
 repixel-cli models download art                           # the art model (drawings, anime, cartoons)
 repixel-cli upscale --model art drawing.png               # enlarge with it
 repixel-cli upscale --denoise 40 --repair-compression 70 photo.jpg   # keep more grain; repair JPEG first
+repixel-cli upscale --crop 400,300,1280,720 photo.jpg   # enlarge only the 1280 × 720 part whose top-left is at 400, 300
+repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"image.set_crop","args":{"region":{"x":400,"y":300,"width":1280,"height":720}}}' '{"command":"enhance.output_size"}'
 repixel-cli --json run '{"command":"file.open","args":{"paths":["photo.jpg"]}}' '{"command":"enhance.run"}' '{"command":"export.run"}'
 repixel-cli --json run '{"command":"file.open_folder","args":{"path":"./photos"}}' \
   '{"command":"enhance.run_all","args":{"save":{"spec":{"format":{"format":"jpeg","quality":90},"suffix":"-4x"},"folder":"./out"}}}'

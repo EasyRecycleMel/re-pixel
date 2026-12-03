@@ -31,7 +31,7 @@ use craft::ui::sections::{DialogRole, FooterButton, Panel, Section};
 use craft::ui::shell::CanvasPanel;
 use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
-use repixel_core::{ComparisonMode, FaceRestore, ImageId, JobState, ScaleRequest, SourceDetail, UpscaleModel};
+use repixel_core::{ComparisonMode, FaceRestore, ImageId, JobState, Region, ScaleRequest, SourceDetail, UpscaleModel};
 use repixel_engine::{Availability, Command, DownloadModel, ImageEntry, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
 use std::borrow::Cow;
@@ -397,8 +397,13 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         empty_state(ui, app);
         return;
     };
-    // Space held shows the original in place of any comparison (the view stays where it is).
-    let mode = if app.viewport.holding_original() { ComparisonMode::Original } else { state.comparison };
+    // Space held shows the original in place of any comparison (the view stays where it is); so does the crop frame,
+    // which is drawn over it.
+    let cropping = app.viewport.cropping();
+    let mode = if app.viewport.holding_original() || cropping { ComparisonMode::Original } else { state.comparison };
+    let (picture, crop) = state.image(id).map_or((None, None), |i| (Some(i.dimensions), i.crop));
+    // A result made from a crop is compared with the same part of the original.
+    let made_from = state.image(id).and_then(|i| i.result.as_ref()).and_then(|r| r.crop);
     let result = app.engine().result(id).zip(state.image(id).and_then(|i| i.result.as_ref()).map(|r| r.job));
     // Modes that show a result say there is none (automation can still set them).
     if mode.needs_result() && result.is_none() {
@@ -436,7 +441,16 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         return;
     };
     let source_image = shown.image.clone();
-    let source = Layer { label: tr.t("Original"), image: &source_image, revision: shown.revision };
+    let source_revision = shown.revision;
+    let source = Layer { label: tr.t("Original"), image: &source_image, revision: source_revision };
+    let compared = match (mode, made_from) {
+        (ComparisonMode::Split | ComparisonMode::SideBySide, Some(region)) => app.viewport.cropped_source(id, &source_image, source_revision, region),
+        _ => None,
+    };
+    let source = match &compared {
+        Some((part, revision)) => Layer { label: source.label, image: part, revision: *revision },
+        None => source,
+    };
     let scene = match (mode, &result) {
         (ComparisonMode::Original, _) | (_, None) => Scene::Single(source),
         (ComparisonMode::Enhanced, Some((image, job))) => Scene::Single(enhanced(&tr, image, *job)),
@@ -444,6 +458,11 @@ pub(crate) fn canvas(ui: &mut Ui, app: &mut RePixelApp) {
         (ComparisonMode::SideBySide, Some((image, job))) => Scene::SideBySide { source, result: enhanced(&tr, image, *job) },
     };
     app.viewport.show(ui, id, scene);
+    if let (true, Some(picture)) = (cropping, picture)
+        && let Some(region) = app.viewport.crop_frame(ui, picture, crop, &tr.t("Crop frame"))
+    {
+        app.dispatch(Command::ImageSetCrop { id: Some(id), region });
+    }
 }
 
 /// The result as a canvas layer. Its revision follows the job that made it, so a new result is read anew.
@@ -852,9 +871,27 @@ pub(crate) struct Drafts {
     denoise_of: Option<u8>,
     compression: Option<f64>,
     compression_of: Option<u8>,
+    /// The crop's left, top, width and height, and the image size and crop they show.
+    crop: [Option<f64>; 4],
+    crop_of: Option<(repixel_core::Dimensions, Option<Region>)>,
 }
 
 impl Drafts {
+    /// Shows `crop` of a `picture` image in the crop fields (the whole image when there is none).
+    fn sync_crop(&mut self, picture: Option<repixel_core::Dimensions>, crop: Option<Region>) {
+        let shows = picture.map(|p| (p, crop));
+        if self.crop_of != shows {
+            self.crop_of = shows;
+            self.crop = match picture {
+                Some(p) => {
+                    let f = crate::crop::frame_of(crop, p);
+                    [Some(f.x0), Some(f.y0), Some(f.width()), Some(f.height())]
+                }
+                None => [None; 4],
+            };
+        }
+    }
+
     fn sync(&mut self, target: Option<repixel_core::Dimensions>, levels: Levels) {
         let Levels { face_strength, sharpen, denoise, compression } = levels;
         if self.compression_of != Some(compression) {
@@ -937,6 +974,10 @@ struct PanelEdits {
     compression: Option<u8>,
     apply_to_all: bool,
     download: Option<DownloadModel>,
+    /// The crop to set (`Some(None)` removes it).
+    crop: Option<Option<Region>>,
+    /// The crop frame shown or hidden.
+    cropping: Option<bool>,
 }
 
 /// The settings column at the end edge: the navigator over the selected image, then a panel whose body scrolls (the
@@ -1017,7 +1058,10 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let request = current.scale;
     let selected = state.selected_image().cloned();
     let several = state.images.len() > 1;
-    let target = selected.as_ref().and_then(|i| request.target_for(i.dimensions).ok());
+    let target = selected.as_ref().and_then(|i| request.target_for(i.input()).ok());
+    let picture = selected.as_ref().map(|i| i.dimensions);
+    let crop = selected.as_ref().and_then(|i| i.crop);
+    let cropping = app.viewport.cropping();
     let scale_key = match request {
         ScaleRequest::Factor { factor } => FACTORS.iter().copied().find(|&f| f64::from(f) == factor).unwrap_or(CUSTOM),
         _ => CUSTOM,
@@ -1051,6 +1095,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut actions: Vec<EnhanceCommands> = Vec::new();
     let mut drafts = std::mem::take(&mut app.drafts);
     drafts.sync(target, Levels { face_strength: faces.strength, sharpen, denoise, compression });
+    drafts.sync_crop(picture, crop);
     let busy = active.is_some();
     // Export counts the selected images it would write: those with a result, or all selected while none has one yet.
     let (selected_count, with_results) = app_selection;
@@ -1123,6 +1168,11 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             Field::new(tr.t("Original")).show(ui, |ui, _| {
                 let _ = Text::new(source.clone()).show(ui);
             });
+            if let Some(crop) = crop {
+                Field::new(tr.t("Crop")).show(ui, |ui, _| {
+                    let _ = Text::new(format!("{} px \u{b7} {} {}, {}", crop.size(), tr.t("from"), crop.x(), crop.y())).show(ui);
+                });
+            }
             Field::new(tr.t("Output")).show(ui, |ui, _| {
                 let _ = Text::new(output.clone()).role(TypeRole::BodyStrong).show(ui);
             });
@@ -1164,8 +1214,48 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 }
             });
 
-            let size_help = tr.t("Scale: how many times larger the result is; Custom sets a width or height in pixels.\nReal detail: a picture that was enlarged before holds less detail than its size. Auto finds its real detail and shrinks it to that first, so the model works on real pixels. As is uses the picture as it is; \u{bd}, \u{2153} and \u{bc} shrink it by that much.");
-            let _ = Section::new(tr.t("Size")).initially_open(false).controls(|ui, _| about(ui, &tr, "Size", &size_help)).show(ui, |ui, _| {
+            let size_help = tr.t("Crop: enhance only part of the picture. Drag the frame's edges or corners on the picture, drag inside it to move it, or drag outside it to draw a new one; Option resizes it about its centre. Once the frame has focus, the arrow keys move it (Shift: ten pixels).\nScale: how many times larger the result is; Custom sets a width or height in pixels.\nReal detail: a picture that was enlarged before holds less detail than its size. Auto finds its real detail and shrinks it to that first, so the model works on real pixels. As is uses the picture as it is; \u{bd}, \u{2153} and \u{bc} shrink it by that much.");
+            // The header's crop button, read after the section: its closure lives beside the body's, which edits too.
+            let crop_clicked = std::cell::Cell::new(false);
+            let size_controls = |ui: &mut Ui| {
+                let toggle = IconButton::new(IconId::new("crop"))
+                    .label(tr.t("Crop"))
+                    .tooltip(tr.t(if cropping { "Hide the crop frame" } else { "Crop: enhance only part of the picture" }))
+                    .selected(cropping)
+                    .enabled(picture.is_some())
+                    .show(ui);
+                if toggle.clicked() {
+                    crop_clicked.set(true);
+                }
+                about(ui, &tr, "Size", &size_help);
+            };
+            let _ = Section::new(tr.t("Size")).initially_open(false).controls(|ui, _| size_controls(ui)).show(ui, |ui, _| {
+                if let (true, Some(p)) = (cropping, picture) {
+                    // The frame's numbers, for the keyboard and for exact values.
+                    let fields = [("Crop left", p.width() - 1), ("Crop top", p.height() - 1), ("Crop width", p.width()), ("Crop height", p.height())];
+                    let mut committed = false;
+                    for (at, (name, max)) in fields.into_iter().enumerate() {
+                        Field::new(tr.t(name)).show(ui, |ui, _| {
+                            let min = if at < 2 { 0.0 } else { 1.0 };
+                            let out = NumberField::new(tr.t(name), Bind::bound(&mut drafts.crop[at])).range(min..=f64::from(max)).unit("px").show(ui);
+                            committed |= out.edit.events.committed().is_some();
+                        });
+                    }
+                    if committed && let [Some(x), Some(y), Some(w), Some(h)] = drafts.crop {
+                        let frame = craft::behavior::kurbo::Rect::new(x, y, x + w, y + h).intersect(crate::crop::whole(p));
+                        edits.crop = Some(crate::crop::region_of(frame, p));
+                    }
+                    let _ = Row::new().show(ui, |ui, _| {
+                        if Button::new(tr.t("Whole picture")).enabled(crop.is_some()).show(ui).clicked() {
+                            edits.crop = Some(None);
+                        }
+                        if Button::new(tr.t("Done")).variant(Variant::PRIMARY).show(ui).clicked() {
+                            edits.cropping = Some(false);
+                        }
+                    });
+                } else if crop.is_some() && Button::new(tr.t("Remove crop")).show(ui).clicked() {
+                    edits.crop = Some(None);
+                }
                 let mut entries: Vec<Entry<u32>> = FACTORS.iter().map(|&f| Entry::new(f, format!("{f}\u{d7}"))).collect();
                 let custom = Entry::new(CUSTOM, tr.t("Custom"));
                 entries.push(if target.is_some() { custom } else { custom.enabled(false).disabled_reason(tr.t("Open an image to set a size in pixels")) });
@@ -1195,6 +1285,10 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     edits.detail = out.events.committed().copied();
                 });
             });
+
+            if crop_clicked.get() {
+                edits.cropping = Some(!cropping);
+            }
 
             let adjustments_help = tr.t("Denoise (General model): 100% removes noise as the model does; lower keeps more of the grain.\nCompression repair: removes JPEG blocks and ringing before enlarging.\nSharpen: lifts fine detail after enlarging; restored faces are not sharpened again.");
             let _ = Section::new(tr.t("Adjustments")).initially_open(false).controls(|ui, _| about(ui, &tr, "Adjustments", &adjustments_help)).show(ui, |ui, _| {
@@ -1341,6 +1435,12 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     }
     if edits.apply_to_all {
         app.dispatch(Command::EnhanceApplyToAll);
+    }
+    if let Some(region) = edits.crop {
+        app.dispatch(Command::ImageSetCrop { id: None, region });
+    }
+    if let Some(on) = edits.cropping {
+        app.viewport.set_cropping(on);
     }
     if let Some(model) = edits.download {
         app.open_download(model);

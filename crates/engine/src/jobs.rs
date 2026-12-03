@@ -43,6 +43,8 @@ pub(crate) struct EnhanceTask {
     pub denoise: Option<f32>,
     /// The compression repair's strength (0 to 1) before enlarging; `None` when it is off.
     pub repair: Option<f32>,
+    /// The part of the source that is enhanced; the whole source when `None`.
+    pub crop: Option<repixel_core::Region>,
 }
 
 /// One job for the worker.
@@ -58,7 +60,17 @@ pub(crate) enum Update {
     /// Started or advanced: `done` of `total` units.
     Progress { job: JobId, done: u32, total: u32 },
     /// An enhancement finished.
-    Enhanced { job: JobId, image: ImageId, result: Arc<DisplayImage>, model: String, seconds: f32, detail: u32, passes: u32, faces: u32 },
+    Enhanced {
+        job: JobId,
+        image: ImageId,
+        result: Arc<DisplayImage>,
+        model: String,
+        seconds: f32,
+        detail: u32,
+        passes: u32,
+        faces: u32,
+        crop: Option<repixel_core::Region>,
+    },
     /// A model was downloaded and installed: its name, and whether its tool now uses it.
     Downloaded { job: JobId, model: String, bound: bool },
     /// An export finished; the file's name (never its folder), size and what the format could not keep.
@@ -230,6 +242,14 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         Ok(s) => s,
         Err(e) => return Update::Failed { job, message: e.to_string() },
     };
+    // Only the crop is enhanced: everything after this sees the cropped picture as the source.
+    let source = match task.crop {
+        Some(region) => match source.cropped(region) {
+            Some(part) => part,
+            None => return Update::Failed { job, message: format!("the crop ({region}) reaches past the picture ({})", source.dimensions) },
+        },
+        None => source,
+    };
     // Compression repaired first, at the source's size, when it is on; its tiles count before the enlarging ones.
     let repaired = match (task.repair, runners.repair.as_deref()) {
         (Some(strength), Some(repairer)) => {
@@ -273,6 +293,7 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
                 detail: out.detail,
                 passes: out.passes,
                 faces,
+                crop: task.crop,
             },
             None => Update::Failed { job, message: "the result's pixels do not match its size".to_owned() },
         },
@@ -301,6 +322,7 @@ mod tests {
                 sharpen: 0.0,
                 denoise: None,
                 repair: None,
+                crop: None,
             })
         };
         Work { job: JobId::new(job), image: Some(ImageId::new(1)), task, cancel: Arc::new(AtomicBool::new(false)) }

@@ -4,7 +4,7 @@ use crate::color::{self, ColorHandling};
 use crate::error::ImportError;
 use crate::limits::ImportLimits;
 use craft::image_codecs::{self as codecs, DecodeOptions, Format, RasterColorType};
-use repixel_core::Dimensions;
+use repixel_core::{Dimensions, Region};
 use std::io::Read;
 use std::path::Path;
 
@@ -94,6 +94,22 @@ impl DisplayImage {
         }
         let has_alpha = any_translucent(&rgba);
         Some(DisplayImage { dimensions, rgba, has_alpha, color: ColorHandling::AssumedSrgb, warnings: Vec::new() })
+    }
+
+    /// The part of this image `region` covers, with its colour handling and warnings; `None` when the region reaches
+    /// past the image.
+    pub fn cropped(&self, region: Region) -> Option<Self> {
+        region.check_within(self.dimensions).ok()?;
+        let stride = usize::try_from(self.dimensions.width()).ok()?.checked_mul(4)?;
+        let (x, y) = (usize::try_from(region.x()).ok()?, usize::try_from(region.y()).ok()?);
+        let (w, h) = (usize::try_from(region.size().width()).ok()?, usize::try_from(region.size().height()).ok()?);
+        let mut rgba = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+        for row in y..y + h {
+            let start = row.checked_mul(stride)?.checked_add(x * 4)?;
+            rgba.extend_from_slice(self.rgba.get(start..start + w * 4)?);
+        }
+        let has_alpha = any_translucent(&rgba);
+        Some(DisplayImage { dimensions: region.size(), rgba, has_alpha, color: self.color.clone(), warnings: self.warnings.clone() })
     }
 }
 

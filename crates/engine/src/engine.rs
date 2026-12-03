@@ -6,7 +6,7 @@ use crate::events::Event;
 use crate::jobs::{EnhanceTask, Runners, Task, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
-use repixel_core::{ComparisonMode, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, ScaleRequest, UpscaleModel};
+use repixel_core::{ComparisonMode, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, Region, ScaleRequest, UpscaleModel};
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,6 +191,7 @@ impl Engine {
             Command::EnhanceRunSelection { save } => self.enhance_selection(save),
             Command::ExportRunSelection { spec, folder } => self.export_selection(spec, folder),
             Command::ImageRemove { id } => self.remove(id),
+            Command::ImageSetCrop { id, region } => self.set_crop(id, region),
             Command::EnhanceSetScale { request } => self.set_scale(request),
             Command::EnhanceSetDetail { detail } => self.set_detail(detail),
             // An image keeps the choice offered ("Photo"); which version runs is decided when it is enhanced.
@@ -291,6 +292,7 @@ impl Engine {
                 has_alpha: info.has_alpha,
                 result: None,
                 settings: self.state.settings,
+                crop: None,
             };
             opened.push(entry.summary());
             self.state.images.push(entry);
@@ -363,6 +365,21 @@ impl Engine {
         Ok(Outcome::Done)
     }
 
+    /// Crops `id` (the selected image when left out) to `region`, or uncrops it. A crop of the whole image is no crop.
+    fn set_crop(&mut self, id: Option<ImageId>, region: Option<Region>) -> Result<Outcome, EngineError> {
+        let image = self.target_image(id)?;
+        let (target, dimensions) = (image.id, image.dimensions);
+        if let Some(region) = region {
+            region.check_within(dimensions)?;
+        }
+        let crop = region.filter(|r| !r.is_whole(dimensions));
+        if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == target).filter(|i| i.crop != crop) {
+            entry.crop = crop;
+            self.events.push(Event::SettingsChanged);
+        }
+        Ok(Outcome::Done)
+    }
+
     /// Changes every selected image's settings and the ones the next image opened starts with (only those when
     /// nothing is selected). Other images keep their own.
     fn change(&mut self, edit: impl Fn(&mut EnhanceSettings)) -> Outcome {
@@ -429,8 +446,8 @@ impl Engine {
 
     fn output_size(&self) -> Result<Outcome, EngineError> {
         let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
-        let target = image.settings.scale.target_for(image.dimensions)?;
-        Ok(Outcome::OutputSize { source: image.dimensions, target })
+        let target = image.settings.scale.target_for(image.input())?;
+        Ok(Outcome::OutputSize { source: image.input(), target })
     }
 
     fn models_status(&self) -> Outcome {
@@ -547,7 +564,7 @@ impl Engine {
     fn enhance(&mut self, id: Option<ImageId>, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         let image = self.target_image(id)?.clone();
         // Refused now, not after a decode: a malformed request or a model that cannot run.
-        let _ = image.settings.scale.target_for(image.dimensions)?;
+        let _ = image.settings.scale.target_for(image.input())?;
         if let Some(Err(reason)) = self.runner(image.settings.model).map(|u| u.ready()) {
             return Err(EngineError::NotReady(reason));
         }
@@ -564,7 +581,7 @@ impl Engine {
         let model = settings.model.resolve(self.state.photo_version);
         let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
-        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen, denoise, repair });
+        let task = Task::Enhance(EnhanceTask { path, request, detail, model, limits, faces, sharpen, denoise, repair, crop: image.crop });
         let outcome = self.queue(JobKind::Enhance, Some(image.id), image.file_name(), task)?;
         if let (Outcome::Started { job }, Some(save)) = (&outcome, save) {
             self.saves.insert(job.id, save);
@@ -590,7 +607,7 @@ impl Engine {
             .images
             .iter()
             .filter(|i| (again || i.result.is_none()) && self.state.active_job(i.id, JobKind::Enhance).is_none())
-            .filter(|i| i.settings.scale.target_for(i.dimensions).is_ok())
+            .filter(|i| i.settings.scale.target_for(i.input()).is_ok())
             .cloned()
             .collect();
         self.enhance_these(todo, save)
@@ -599,7 +616,7 @@ impl Engine {
     /// Queues `todo`, each with its own settings; refused, with nothing started, when one of them cannot run.
     fn enhance_these(&mut self, todo: Vec<ImageEntry>, save: Option<SaveTo>) -> Result<Outcome, EngineError> {
         for image in &todo {
-            image.settings.scale.target_for(image.dimensions).map_err(|e| EngineError::NotReady(format!("{}: {e}", image.file_name())))?;
+            image.settings.scale.target_for(image.input()).map_err(|e| EngineError::NotReady(format!("{}: {e}", image.file_name())))?;
         }
         let mut planned = Vec::with_capacity(todo.len());
         for image in todo {
@@ -722,11 +739,11 @@ impl Engine {
         let image_of_job = job.image;
         let mut save = None;
         match update {
-            Update::Enhanced { image, result, model, seconds, detail, passes, faces, .. } => {
+            Update::Enhanced { image, result, model, seconds, detail, passes, faces, crop, .. } => {
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
-                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, faces, saved_as: None, in_memory: true });
+                    entry.result = Some(ResultInfo { job: id, width, height, model, seconds, detail, passes, faces, crop, saved_as: None, in_memory: true });
                     self.results.insert(image, result);
                     self.result_order.retain(|i| *i != image);
                     self.result_order.push(image);
@@ -1053,6 +1070,30 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_cropped_image_enlarges_only_its_crop_and_the_result_says_which() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![real_png(dir.path(), "x", 30, 20), real_png(dir.path(), "y", 30, 20)];
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        let past = Region::new(20, 0, 11, 20).unwrap();
+        assert!(e.execute(Command::ImageSetCrop { id: None, region: Some(past) }).is_err(), "a crop past the edge is refused");
+        let crop = Region::new(10, 5, 12, 8).unwrap();
+        e.execute(Command::ImageSetCrop { id: None, region: Some(crop) }).unwrap();
+        let Ok(Outcome::OutputSize { target, .. }) = e.execute(Command::EnhanceOutputSize) else { panic!() };
+        assert_eq!(target, Dimensions::new(24, 16).unwrap(), "the size follows the crop");
+        let image = e.state().selected.unwrap();
+        assert!(e.state().images.iter().filter(|i| i.id != image).all(|i| i.crop.is_none()), "other images keep their own");
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        assert_eq!(e.result(image).unwrap().dimensions, target);
+        assert_eq!(e.state().image(image).unwrap().result.as_ref().unwrap().crop, Some(crop));
+        // A crop of the whole picture is no crop.
+        e.execute(Command::ImageSetCrop { id: None, region: Some(Region::new(0, 0, 30, 20).unwrap()) }).unwrap();
+        assert_eq!(e.state().image(image).unwrap().crop, None);
+    }
 
     #[test]
     fn an_enhancement_runs_in_the_background_and_its_result_exports_without_overwriting() {

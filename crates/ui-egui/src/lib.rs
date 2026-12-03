@@ -17,6 +17,7 @@
 
 mod app;
 pub mod commands;
+mod crop;
 mod loader;
 mod menus;
 mod panels;

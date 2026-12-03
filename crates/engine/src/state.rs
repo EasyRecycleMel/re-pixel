@@ -1,6 +1,6 @@
 //! The session state the engine owns.
 
-use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState, PhotoVersion};
+use repixel_core::{ComparisonMode, Dimensions, EnhanceSettings, ImageId, JobId, JobState, PhotoVersion, Region};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -27,9 +27,17 @@ pub struct ImageEntry {
     pub result: Option<ResultInfo>,
     /// The settings it is enhanced with.
     pub settings: EnhanceSettings,
+    /// The part of it that is enhanced, in its upright pixels; the whole image when `None`. Its own, never shared
+    /// with other images.
+    pub crop: Option<Region>,
 }
 
 impl ImageEntry {
+    /// The size of the picture that is enhanced: the crop's, or the whole image's.
+    pub fn input(&self) -> Dimensions {
+        self.crop.map_or(self.dimensions, Region::size)
+    }
+
     /// The file name, for display and reports.
     pub fn file_name(&self) -> String {
         self.path.file_name().map_or_else(|| self.id.to_string(), |n| n.to_string_lossy().into_owned())
@@ -49,6 +57,7 @@ impl ImageEntry {
             has_alpha: self.has_alpha,
             result: self.result.clone(),
             settings: self.settings,
+            crop: self.crop,
         }
     }
 }
@@ -79,6 +88,9 @@ pub struct ImageSummary {
     /// The settings it is enhanced with.
     #[serde(default)]
     pub settings: EnhanceSettings,
+    /// The part of it that is enhanced; the whole image when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Region>,
 }
 
 /// An enhanced result, as reports describe it.
@@ -101,6 +113,9 @@ pub struct ResultInfo {
     /// How many faces were restored (0 when face restoration was off).
     #[serde(default)]
     pub faces: u32,
+    /// The part of the image it was made from; the whole image when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Region>,
     /// The file it was last saved as (the name, never the folder).
     pub saved_as: Option<String>,
     /// Whether its pixels are still held. A saved result may be released to make room for newer ones.

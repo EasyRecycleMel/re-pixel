@@ -619,3 +619,36 @@ fn a_small_picture_opens_enlarged_to_fill_the_view() {
     let zoom = shown.iter().filter_map(|t| t.strip_suffix('%')).filter_map(|z| z.trim().parse::<f64>().ok()).next();
     assert!(zoom.is_some_and(|z| z > 100.0), "the picture is shown larger than its pixels: {shown:?}");
 }
+
+#[test]
+fn the_crop_frame_is_set_from_its_fields_and_by_dragging_a_corner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    open_section(&mut fixture, "Size");
+    let button = fixture.by_label("Crop").expect("the Size section has a crop button");
+    fixture.click(&button).settle();
+    let crop = |app: &Shared| app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().and_then(|i| i.crop));
+    // By the keyboard: a narrower frame from its width field, and the output follows it.
+    let width = fixture.by_label("Crop width").expect("the frame's numbers show while cropping");
+    fixture.click(&width).settle();
+    fixture.key(craft::egui::Key::A, craft::egui::Modifiers::COMMAND).type_text("20").key(craft::egui::Key::Enter, craft::egui::Modifiers::NONE).settle();
+    assert_eq!(crop(&app).map(|c| (c.x(), c.y(), c.size().width(), c.size().height())), Some((0, 0, 20, 30)));
+    let shown = texts(&fixture);
+    let output = app.borrow().as_ref().and_then(|a| a.engine().state().selected_image().map(|i| i.settings.scale.target_for(i.input()).unwrap()));
+    let output = output.unwrap();
+    assert!(shown.iter().any(|t| t.starts_with(&output.to_string())) && output.width() < output.height(), "the output is the crop's: {shown:?}");
+    // By the pointer: the frame's bottom-right corner, at the middle of the picture, dragged up and left.
+    dispatch(&app, Command::ImageSetCrop { id: None, region: Some(repixel_core::Region::new(0, 0, 20, 15).unwrap()) });
+    fixture.settle();
+    let frame = fixture.by_label("Crop frame, 20 \u{d7} 15").expect("the frame is in the accessibility tree");
+    fixture.drag_at(frame.rect.center(), craft::egui::vec2(-200.0, -150.0)).settle();
+    let after = crop(&app).expect("still cropped");
+    assert!(after.x() == 0 && after.y() == 0 && after.size().width() < 20 && after.size().height() < 15, "the corner moved in: {after:?}");
+    // Done hides the frame; the crop stays.
+    let done = fixture.by_label("Done").expect("a Done button while cropping");
+    fixture.click(&done).settle();
+    assert!(fixture.by_label("Crop width").is_none() && crop(&app) == Some(after));
+}

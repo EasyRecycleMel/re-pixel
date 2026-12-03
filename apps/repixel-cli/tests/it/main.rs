@@ -83,6 +83,8 @@ fn models_status_reports_upscaling_unavailable_with_a_reason() {
 #[test]
 fn bad_arguments_exit_with_two() {
     assert_eq!(cli(&["no-such-subcommand"]).0, 2);
+    assert_eq!(cli(&["upscale", "--crop", "1,2,3", "x.png"]).0, 2, "a crop needs four numbers");
+    assert_eq!(cli(&["upscale", "--crop", "0,0,0,10", "x.png"]).0, 2, "an empty crop is refused");
 }
 
 #[test]
