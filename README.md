@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/images/repixel-icon.png" alt="RePixel's icon: a jumping spider on a blue tile" width="96" height="96"></p>
-
-# RePixel
-
-*Beyond resolution.*
+<div align="center">
+  <img src="docs/images/repixel-icon.png" alt="RePixel logo" width="112" height="112">
+  <h1>RePixel</h1>
+  <p><strong>Beyond resolution.</strong></p>
+</div>
 
 RePixel is an open-source desktop application for AI image upscaling, enhancement and restoration, written in
 Rust. It runs locally: no account, no subscription, no cloud requirement, and no Python or JavaScript at run time.

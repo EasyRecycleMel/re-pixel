@@ -16,7 +16,7 @@ scaled down to cover the shape and everything outside the shape made transparent
 carries none of the generator's metadata. The outline approximates the macOS app-icon shape; no Apple artwork was
 used.
 
-**README pictures.** `docs/images/repixel-icon.png` is the app icon at 192 px. `docs/images/repixel-window.png` is a
+**README pictures.** `docs/images/repixel-icon.png` is the app icon's tile, cut from the 1024 px icon without its margin, at 256 px. `docs/images/repixel-window.png` is a
 capture of RePixel's own window; `docs/images/owl-resampled.png` and `docs/images/owl-repixel.png` are the same
 160 × 120 px crop of the owl's face enlarged 4×, by macOS `sips` resampling and by RePixel's Photo model
 (4xBHI_dat2_real, Philip Hofmann, CC-BY-4.0). The photo is "American Barn Owl Tyto furcata" by Peter Pearsall, U.S.
