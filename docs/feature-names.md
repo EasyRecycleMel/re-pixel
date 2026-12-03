@@ -5,7 +5,6 @@ Craft's naming standard requires a trademark check (USPTO, EUIPO/TMview, WIPO) b
 | Name | Use | Check | Result |
 |---|---|---|---|
 | RePixel | Product name | **not done** | Must be checked before any public release or distribution. |
-| Beyond resolution. | Tagline | **not done** | Same. |
 | Standard / Natural / Fast / Illustration | Preset names | generic words | — |
 | Split, Side by Side, Original, Enhanced | View modes | generic words | — |
 | General, Photo, Web photo, Art, Text | Model names in the panel | generic words | — |

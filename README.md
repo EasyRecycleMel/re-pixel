@@ -1,7 +1,6 @@
 <div align="center">
   <img src="docs/images/repixel-icon.png" alt="RePixel logo" width="168" height="168">
   <h1>RePixel</h1>
-  <p><strong>Beyond resolution.</strong></p>
 </div>
 
 RePixel is an open-source desktop application for AI image upscaling, enhancement and restoration, written in
