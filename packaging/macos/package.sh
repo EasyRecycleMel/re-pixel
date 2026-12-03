@@ -29,7 +29,7 @@ app="$dist/$name.app"
 dmg="$dist/$name-$version-$arch.dmg"
 stage="$dist/dmg"
 
-echo "Building $name $version for $arch…"
+echo "Building $name $version for ${arch}…"
 cargo build --release --locked -p repixel
 
 rm -rf "$app" "$dmg" "$stage"
