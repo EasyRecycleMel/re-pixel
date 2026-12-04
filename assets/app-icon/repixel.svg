@@ -3,7 +3,7 @@
        `cargo xtask icon` fits a 1024 px rendering of it into the macOS app-icon shape. -->
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EEF2F8"/>
+      <stop offset="0" stop-color="#262B38"/><stop offset="1" stop-color="#0F121A"/>
     </linearGradient>
     <linearGradient id="top" x1="154" y1="-392" x2="-156" y2="-2" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#05C8FB"/><stop offset="1" stop-color="#ABEAFA"/>

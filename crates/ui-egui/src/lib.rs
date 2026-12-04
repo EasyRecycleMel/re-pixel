@@ -24,6 +24,7 @@ mod panels;
 pub mod settings;
 mod shape_cards;
 mod start;
+mod title_bar;
 mod tr;
 mod viewport;
 

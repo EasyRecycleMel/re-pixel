@@ -30,6 +30,8 @@ use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::window::Prefix;
+use craft::window::policy;
 use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use repixel_core::{ComparisonMode, ScaleRequest, UpscaleModel};
@@ -753,6 +755,7 @@ impl RePixelApp {
         AppShell::new(WindowKey::main())
             .window_title("RePixel")
             .body_label(body_label)
+            .title_bar(|ui, _, _: &mut RePixelApp| crate::title_bar::show(ui))
             .top(Slot::new("menu").size(SlotSize::Content).visible(in_window_menu), |ui, _, app: &mut RePixelApp| {
                 if let Some(menus) = app.menus.as_mut() {
                     menus.show_bar(ui);
@@ -950,7 +953,9 @@ pub fn run(services: Services, open: Vec<PathBuf>) -> Result<(), String> {
         Some(dir) => Store::at(&dir.join("windows.toml")),
         None => Store::in_memory(),
     };
-    let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN)).placement(Arc::new(Mutex::new(placement)));
+    // The app draws its own title bar (the cube and the name); `REPIXEL_TITLEBAR=system` gives the system's back.
+    let frame = policy::decide_for(Prefix::new("REPIXEL"), policy::Backend::from_env(), policy::TitleBarPref::Integrated);
+    let spec = AppSpec::new(APP_ID, "RePixel", Defaults::new(WINDOW, WINDOW_MIN)).placement(Arc::new(Mutex::new(placement))).frame(frame);
     crate::start::run(spec, move |ctx: &Context| {
         let mut app = RePixelApp::new(Engine::new(services), tr).with_settings(settings).with_host(ctx).with_system_menus(ctx);
         if !open.is_empty() {
