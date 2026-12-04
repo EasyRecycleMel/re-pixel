@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- RePixel's app icon: an isometric cube with three pixels climbing its right face. Drawn from these shapes;
+       `cargo xtask icon` fits a 1024 px rendering of it into the macOS app-icon shape. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EEF2F8"/>
+    </linearGradient>
+    <linearGradient id="top" x1="154" y1="-392" x2="-156" y2="-2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#05C8FB"/><stop offset="1" stop-color="#ABEAFA"/>
+    </linearGradient>
+    <linearGradient id="left" x1="-356" y1="-162" x2="-16" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#02A2FD"/><stop offset="0.45" stop-color="#0045E2"/><stop offset="1" stop-color="#00009E"/>
+    </linearGradient>
+    <linearGradient id="right" x1="54" y1="-22" x2="254" y2="258" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00A8F9"/><stop offset="0.75" stop-color="#0021F9"/><stop offset="1" stop-color="#0000FA"/>
+    </linearGradient>
+    <clipPath id="cube"><path d="M-57.8,-400.1 Q0.0,-436.0 57.8,-400.1 L322.2,-235.9 Q380.0,-200.0 380.0,-132.0 L380.0,132.0 Q380.0,200.0 322.2,235.9 L57.8,400.1 Q0.0,436.0 -57.8,400.1 L-322.2,235.9 Q-380.0,200.0 -380.0,132.0 L-380.0,-132.0 Q-380.0,-200.0 -322.2,-235.9 Z"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#tile)"/>
+  <g transform="translate(512 512) scale(0.82)">
+    <g clip-path="url(#cube)">
+      <polygon points="0.0,-436.0 380.0,-200.0 0.0,36.0 -380.0,-200.0" fill="url(#top)"/>
+      <polygon points="-380.0,-200.0 0.0,36.0 0.0,436.0 -381.0,280.0 -381.0,-200.0" fill="url(#left)"/>
+      <polygon points="0.0,36.0 380.0,-200.0 381.0,-200.0 381.0,280.0 0.0,436.0" fill="url(#right)"/>
+    </g>
+    <path d="M62.0,232.0 Q46.0,232.0 46.0,216.0 L46.0,148.0 Q46.0,132.0 62.0,132.0 L123.0,132.0 Q138.0,132.0 138.0,117.0 L138.0,50.0 Q138.0,34.0 154.0,34.0 L215.0,34.0 Q230.0,34.0 230.0,19.0 L230.0,-48.0 Q230.0,-64.0 246.0,-64.0 L308.0,-64.0 Q324.0,-64.0 324.0,-48.0 L324.0,20.0 Q324.0,36.0 308.0,36.0 L247.0,36.0 Q232.0,36.0 232.0,51.0 L232.0,118.0 Q232.0,134.0 216.0,134.0 L155.0,134.0 Q140.0,134.0 140.0,149.0 L140.0,216.0 Q140.0,232.0 124.0,232.0 Z" fill="#FDFDFD"/>
+  </g>
+</svg>
