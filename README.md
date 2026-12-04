@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/images/repixel-icon.png" alt="RePixel logo" width="168" height="168">
+  <img src="docs/images/repixel-logo.svg" alt="RePixel logo" width="150" height="165">
   <h1>RePixel</h1>
 </div>
 

@@ -16,7 +16,7 @@ shape by `cargo xtask icon` (`xtask/src/icon.rs`): scaled to cover the shape and
 transparent. The outline approximates the macOS app-icon shape; no Apple artwork was used. It replaces the
 jumping-spider icon of 2026-12-02.
 
-**README pictures.** `docs/images/repixel-icon.png` is the app icon's tile, cut from the 1024 px icon without its margin, at 256 px. `docs/images/repixel-window.png` is a
+**README pictures.** `docs/images/repixel-logo.svg` is the app icon's cube without its tile, the same shapes as `assets/app-icon/repixel.svg`. `docs/images/repixel-window.png` is a
 capture of RePixel's own window; `docs/images/owl-resampled.png` and `docs/images/owl-repixel.png` are the same
 160 × 120 px crop of the owl's face enlarged 4×, by macOS `sips` resampling and by RePixel's Photo model
 (4xBHI_dat2_real, Philip Hofmann, CC-BY-4.0). The photo is "American Barn Owl Tyto furcata" by Peter Pearsall, U.S.
