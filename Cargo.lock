@@ -9810,6 +9810,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "repixel-upscale-diffusion"
+version = "0.1.4"
+dependencies = [
+ "burn",
+ "candle-core",
+ "candle-nn",
+ "craft",
+ "craft-ai-core",
+ "craft-ai-engine",
+ "craft-ai-features",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

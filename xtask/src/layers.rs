@@ -11,6 +11,7 @@ pub const TABLE: &[(&str, Layer)] = &[
     ("repixel-tiling", Layer::L(1)),
     ("repixel-upscale-candle", Layer::L(1)),
     ("repixel-upscale-burn", Layer::L(1)),
+    ("repixel-upscale-diffusion", Layer::L(1)),
     ("repixel-faces", Layer::L(1)),
     ("repixel-inference", Layer::L(2)),
     ("repixel-enhancement", Layer::L(3)),

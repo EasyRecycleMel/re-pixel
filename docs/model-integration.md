@@ -33,6 +33,12 @@ repository **to the shared contract**, in crates meant to move upstream unchange
   `craft_ai_engine::ModelRunner` (engine `candle`, model `realesr-general-x4v3`, capability `image.upscale`, one
   `Source` image in as an inline PNG, one PNG out). It passes the shared runner conformance suite. It also holds the
   `.pth` → safetensors converter ([model-licensing.md](model-licensing.md)).
+- `repixel-upscale-diffusion` (L1, 2026-12-06): Kandinsky ImageSR 2.0 as a runner on the same contract (engine
+  `candle-burn`, model `kandinsky-imagesr-2.0`, capability `image.upscale`): one square tile in (256, 512 or 1024 px
+  for 4×, 2× or 1×) with an optional `creativity` from 0 to 8, the 1024-px tile out. The transformer runs on Candle
+  with 8-bit weights, the VAE on Burn; both are guarded. It passes the shared runner conformance suite and matches
+  the publisher's own pipeline within 46–50 dB. Not registered with the client yet
+  ([design/kandinsky-imagesr.md](design/kandinsky-imagesr.md), steps 3–6).
 - `repixel-tiling` (L1): overlapped tile plans and exact reassembly, model-independent.
 - `repixel-inference` (L2) registers both runners with the shared client's engine registry
   (`ProviderFactory::register_engines`), describes the tool as a catalogue `Feature` with two `NativeRoute`s (Burn on

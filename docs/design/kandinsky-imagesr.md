@@ -1,6 +1,6 @@
 # A generative high-detail model (plan)
 
-Status: proposed, 2026-12-06; step 1 (measurements) done the same day. Nothing is built in RePixel yet; the decisions
+Status: proposed, 2026-12-06; steps 1 (measurements) and 2 (the runner crate) done the same day. Nothing is built in RePixel yet; the decisions
 at the end are the repository owner's.
 
 RePixel's models are small networks that sharpen what a picture holds. Kandinsky ImageSR 2.0 is a different kind: a
@@ -144,18 +144,62 @@ transformer, both kept loaded.
 - **The VAE:** Burn, with the encoder in f32 and the decoder in f16.
 - **The transformer:** Candle, with Q8_0 weights through Candle's quantized product.
   - The unpacking variant is the fallback if memory must drop by 0.8 GB; it costs 2 s per tile.
-- **Speed:** about 40 s per tile, sustained, at any scale. The first tile after each start of the app takes about 2
-  minutes more, unless step 2 removes that.
+- **Speed:** about 40 s per tile, sustained, at any scale. The first tile after each start of the app takes about a
+  minute more (2 minutes before step 2's strips).
 - **Memory:** 9.0 GB at peak, not the 7 GB hoped for. That is still under the 16 GB floor.
 
 What that means for whole pictures:
 
 | Picture | Tiles | First picture after starting the app | Later |
 |---|---|---|---|
-| ×4 from 256 px | 1 | about 3 min | about 40 s |
-| ×4 from 512 px | 9 | about 8 min | about 6 min |
-| ×4 from 1024 px | 25 | about 19 min | about 17 min |
-| ×1 on a 2048 × 1536 photo | 6 | about 6 min | about 4 min |
+| ×4 from 256 px | 1 | about 2 min | about 40 s |
+| ×4 from 512 px | 9 | about 7 min | about 6 min |
+| ×4 from 1024 px | 25 | about 18 min | about 17 min |
+| ×1 on a 2048 × 1536 photo | 6 | about 5 min | about 4 min |
+
+## Step 2: the runner crate
+
+Built on 2026-12-06 as `repixel-upscale-diffusion` (L1). It is not offered in the app yet (steps 3–6).
+
+- **The contract.** Engine `candle-burn`, model `kandinsky-imagesr-2.0`, capability `image.upscale`.
+  - A request is one square tile, 256, 512 or 1024 px for 4×, 2× or 1×, and an optional `creativity` from 0 to 8
+    (default 4).
+  - The answer is the 1024-px tile. The publisher's baked model takes only 1024-px output tiles, so the tile's size
+    says the scale.
+- **The files.** The store names the transformer's file. The VAE (`kandinsky-imagesr-2.0-vae.safetensors`) and the
+  transformer's configuration (`kandinsky-imagesr-2.0-transformer.json`) sit beside it, as the General model's
+  weak-denoise file does. For now the BF16 file is quantized to 8 bits as it is read; a stored 8-bit file is step 4's
+  (decision 5).
+- **The first tile.** Convolutions run in strips of 4096 output pixels, so autotune times small shapes.
+  - At the default autotune level, the first VAE round trip after start-up took 51 s instead of about 7 minutes.
+  - A warm tile is no slower, and the output is identical.
+  - Calling Burn's implicit-GEMM convolution directly is not needed.
+- **Checked against the publisher's pipeline.** Its own code (commit `908daa1`, MIT) ran once in a throwaway Python
+  environment, on the tests' own scene.
+  - In one process on the graphics card it passed 14 GB, so its per-tile path ran in three: the pipeline's own
+    encode, the transformer called as the pipeline calls it, and the pipeline's own decode.
+  - Against its BF16 transformer with an f32 VAE, RePixel's tiles differ by:
+
+    | Tile | Difference |
+    |---|---|
+    | ×4, strength 4 | 52.7 dB (0.29 levels on average) |
+    | ×2, strength 4 | 47.2 dB (0.66) |
+    | ×1, strength 4 | 49.0 dB (0.55) |
+    | ×4, strength 0 | 53.3 dB (0.27) |
+    | ×4, strength 8 | 50.6 dB (0.36) |
+
+  - The publisher's own two precisions differ by more. Its default (all BF16) is 40.7–46.1 dB from its f32-VAE
+    result, and RePixel's tiles are 40.6–45.8 dB from that default.
+  - Strengths 0 and 8 are 25.4 dB apart, so the strength table matters, and it matches.
+  - The largest single differences (up to 61 levels at strength 8) are isolated pixels in drawn texture.
+- **Tests:**
+  - the shared conformance suite and the request rules, on a small synthetic model of the same architecture;
+  - damaged and hostile weight files;
+  - the bicubic enlargement against PyTorch's, within 1e-5;
+  - when the model's files are in `models/cache/`, four 256-px crops against the publisher's: at least 42 dB, 46–50
+    measured.
+- **Speed and memory, for context.** The publisher's transformer took about 25 s a tile on PyTorch's MPS; Candle's
+  8-bit one takes about 22 s. RePixel's runner peaked at 8.5 GB over four tiles.
 
 ## How it fits RePixel
 
@@ -176,20 +220,19 @@ What that means for whole pictures:
 - **The transformer runs on Candle.** Its work is matrix products, which Candle's Metal kernels do well (2 TFLOPS
   above). Its weights are 8-bit (Q8_0) and go through Candle's quantized product: 22.3 s per tile against 20.3 s in
   BF16, and 42 dB from BF16.
-- **The VAE runs on Burn,** about three times faster than Candle, with no strips needed. The encoder runs in f32 and
-  the decoder in f16 (step 1). Between the two engines only the 1 MB latent crosses.
+- **The VAE runs on Burn,** about three times faster than Candle. The encoder runs in f32 and the decoder in f16
+  (step 1). Its convolutions run in strips so autotune's first measurements are cheap (step 2). Between the two
+  engines only the 1 MB latent crosses.
 - **Weights are read tensor by tensor** onto the device, as the spike did: no memory map, no `unsafe`.
 - **Memory.** Candle's queue is drained between blocks, and Burn's pool is cleaned after each tile. Step 1 measured a
   peak of 9.0 GB with both models kept loaded between tiles. If that must come down, the levers are the unpacking
   variant (0.8 GB less) and unloading the transformer while a picture's last tile decodes.
-- **The first tile after each start of the app** costs about 2 more minutes of autotune (step 1). Step 2 tries to
-  avoid it: Burn's extension interface (`try_into_primitive`) can call its implicit-GEMM convolution directly, so
-  autotune never times the direct convolution. With fusion on, that needs a custom fusion operation. If it does not
-  work, the estimate shows the setup time.
+- **The first tile after each start of the app** costs about a minute of autotune with the strips (2 minutes
+  before). The estimate shows that setup time.
 - Cancellation is checked between the 50 blocks and the VAE stages, so a cancelled tile stops within about half a
   second.
-- It follows the `craft-ai-engine` `ModelRunner` contract (one 1024-px tile in, one out), is registered as its own tool
-  and route with the shared client, and passes the shared conformance suite. Like the other runners, it stays in
+- It follows the `craft-ai-engine` `ModelRunner` contract (one square tile in, the 1024-px tile out) and passes the
+  shared conformance suite. Steps 4 and 5 register it as its own tool and route with the shared client. Like the other runners, it stays in
   RePixel until the maintainers choose where it lives (a departure from shared rule 9, recorded in
   [model-integration.md](../model-integration.md)).
 
@@ -229,9 +272,8 @@ Each step is one pull request.
 
 1. **Measure the unknowns.** Done on 2026-12-06 (see Step 1 above): the VAE on Burn, the transformer in 8 bits, and
    twelve tiles in a row for heat.
-2. **Runner crate**, validated against the publisher's pipeline. The pipeline runs once in a throwaway Python
-   environment, never shipped, on fixed tiles at ×1, ×2 and ×4; the largest difference is recorded (checklist item 5).
-   This step also tries to avoid the first tile's autotune cost (Design, Runner).
+2. **Runner crate**, validated against the publisher's pipeline. Done on 2026-12-06 (see Step 2 above): 47–53 dB
+   from it at ×1, ×2 and ×4 (checklist item 5), and the first tile's autotune cut to about a minute.
 3. **Tiles**: the Hann blend and the 1024-px plan. A picture that fits one tile gives the same result tiled and whole.
 4. **Install**:
    - download from the pinned revision, resumable and checked by size and SHA-256;
@@ -246,7 +288,7 @@ Each step is one pull request.
 ## Risks
 
 - **Speed.** On a base M4 Air a tile takes about 40 s, sustained over twelve tiles. The first tile after each start of
-  the app takes about 2 minutes more, unless step 2 removes that.
+  the app takes about a minute more.
 - **Memory.** 16 GB is the floor; step 1 peaked at 9.0 GB. Swapping makes it many times slower, so RePixel refuses
   below that rather than crawl.
 - **Disk.** The 7.9 GB download plus 4.2 GB converted need about 12 GB free during installation.

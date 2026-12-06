@@ -1,0 +1,251 @@
+//! The runner on the Craft AI engine contract: `ModelRunner` describes and loads, `LoadedModel` runs one tile.
+
+use crate::config::{self, Config, DEFAULT_CREATIVITY, MAX_CREATIVITY};
+use crate::resize::bicubic;
+use crate::transformer::Transformer;
+use crate::vae::Vae;
+use crate::weights::{Weights, WeightsError};
+use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
+use burn::prelude::Device as BurnDevice;
+use burn::tensor::{FloatDType, Tensor as BurnTensor, TensorData};
+use craft::image_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, Image, PngCompression};
+use craft_ai_core::{AiError, CapabilityId, CapabilitySpec, ErrorKind, InputRole, ModelId, ModelInfo, Output, Payload, Request};
+use craft_ai_engine::{LoadedModel, ModelRunner, RunContext};
+use craft_ai_features::GpuVendor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+
+/// The largest transformer file the runner opens (the published one is 7.9 GB).
+const MAX_TRANSFORMER_BYTES: u64 = 12 << 30;
+/// The largest VAE file (the published one is 168 MB).
+const MAX_VAE_BYTES: u64 = 1 << 30;
+/// Working memory per output pixel of a tile, beyond the weights: the decoder's widest layers at full size, a few
+/// alive at once (about 4 GB for a 1024-px tile, which with the 8-bit weights gives the 9 GB measured on an M4).
+const WORKING_BYTES_PER_PIXEL: u64 = 4096;
+
+/// Runs `work`, turning a panic inside Burn, Candle or the GPU layer into `None`. `AssertUnwindSafe` holds because a
+/// caller that gets `None` drops everything the closure touched and reports an error.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
+/// Said when the GPU layer fails mid-way.
+fn card_failed(what: &str) -> AiError {
+    AiError::new(ErrorKind::Provider, format!("The graphics card stopped while {what}. Try again."))
+}
+
+impl From<Fault> for AiError {
+    fn from(fault: Fault) -> AiError {
+        match fault {
+            Fault::Cancelled => AiError::cancelled(),
+            Fault::Failed(why) => AiError::new(ErrorKind::Provider, format!("The graphics card could not finish the tile: {why}")),
+        }
+    }
+}
+
+/// Whether Burn's graphics card answers one small calculation now. A computer without a usable card panics on the
+/// first operation rather than at start-up, so one is tried, guarded.
+pub fn graphics_card_answers() -> bool {
+    guarded(|| {
+        let device = BurnDevice::default();
+        let probe = BurnTensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
+        probe.sum().into_data().try_into_vec::<f32>().ok().and_then(|v| v.first().copied()) == Some(3.0)
+    })
+    .unwrap_or(false)
+}
+
+/// What loading `transformer` (with its siblings) will hold: the 8-bit transformer, the VAE in two precisions and a
+/// tile's working memory.
+fn memory_for(transformer: &Path) -> Option<u64> {
+    let t = std::fs::metadata(transformer).ok()?.len();
+    let v = std::fs::metadata(transformer.with_file_name(VAE_FILE)).ok()?.len();
+    let tile = Config::read(&transformer.with_file_name(CONFIG_FILE)).ok()?.tile() as u64;
+    // Q8_0 keeps 34 bytes per 32 values, against 64 in BF16; the VAE's BF16 file becomes an f32 encoder and an f16
+    // decoder.
+    Some(t / 64 * 34 + v * 3 + tile * tile * WORKING_BYTES_PER_PIXEL)
+}
+
+/// Kandinsky ImageSR 2.0 on the graphics card.
+pub struct DiffusionRunner {
+    info: ModelInfo,
+}
+
+impl DiffusionRunner {
+    /// The runner: capability `image.upscale`, one `Source` tile in.
+    pub fn new() -> Result<Self, AiError> {
+        let id = ModelId::new(MODEL_ID).map_err(|e| AiError::invalid(e.to_string()))?;
+        let capability = CapabilityId::parse("image.upscale").map_err(|e| AiError::invalid(e.to_string()))?;
+        let spec = CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source);
+        Ok(DiffusionRunner { info: ModelInfo::new(id, MODEL_LABEL).with(spec) })
+    }
+}
+
+impl ModelRunner for DiffusionRunner {
+    fn engine(&self) -> &str {
+        ENGINE
+    }
+
+    fn model(&self) -> ModelInfo {
+        self.info.clone()
+    }
+
+    fn accelerators(&self) -> &[GpuVendor] {
+        // Measured on Apple silicon only; the transformer needs Candle's Metal kernels.
+        if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
+    }
+
+    fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
+        Ok(Box::new(LoadedDiffusion::load(weights)?))
+    }
+
+    fn memory_needed(&self, weights: &Path) -> Option<u64> {
+        memory_for(weights)
+    }
+}
+
+/// The model in memory: the transformer on Candle's Metal device, the VAE on Burn's.
+pub struct LoadedDiffusion {
+    config: Config,
+    transformer: Transformer,
+    vae: Vae,
+    held: u64,
+}
+
+/// A weights problem, in words a person can act on.
+fn not_this_model(e: &WeightsError) -> AiError {
+    AiError::unsupported(format!("This is not Kandinsky ImageSR 2.0: {e}."))
+}
+
+impl From<LoadError> for AiError {
+    fn from(e: LoadError) -> AiError {
+        match e {
+            LoadError::Weights(w) => not_this_model(&w),
+            LoadError::Card(why) => AiError::unsupported(format!("The graphics card could not take the model: {why}")),
+        }
+    }
+}
+
+impl LoadedDiffusion {
+    /// Loads the transformer file at `transformer` with its siblings: the VAE ([`VAE_FILE`]) and the transformer's
+    /// configuration ([`CONFIG_FILE`]) in the same folder. The blocks' linear layers are quantized to 8 bits.
+    pub fn load(transformer: &Path) -> Result<Self, AiError> {
+        Self::load_with(transformer, true)
+    }
+
+    /// As [`LoadedDiffusion::load`]; `quantize` false keeps the blocks in BF16 (for checking the 8-bit form).
+    pub fn load_with(transformer: &Path, quantize: bool) -> Result<Self, AiError> {
+        let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).map_err(|e| not_this_model(&e))?;
+        let vae_path = transformer.with_file_name(VAE_FILE);
+        let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(|_| AiError::unsupported(format!("{} is missing beside the model.", file_name(p))));
+        if size(transformer)? > MAX_TRANSFORMER_BYTES || size(&vae_path)? > MAX_VAE_BYTES {
+            return Err(AiError::unsupported("The model files are far larger than this model's."));
+        }
+        // Every header is checked before anything reaches a graphics card.
+        let mut transformer_weights = Weights::open(transformer).map_err(|e| not_this_model(&e))?;
+        let mut vae_weights = Weights::open(&vae_path).map_err(|e| not_this_model(&e))?;
+        if !cfg!(target_os = "macos") {
+            return Err(AiError::unsupported("This model runs only on a Mac's graphics card for now."));
+        }
+        let candle = candle_core::Device::new_metal(0).map_err(|_| AiError::unsupported("No graphics card answered, so this model cannot run here."))?;
+        if !graphics_card_answers() {
+            return Err(AiError::unsupported("No graphics card answered, so this model cannot run here."));
+        }
+        let network = guarded(|| Transformer::load(&mut transformer_weights, &config, &candle, quantize)).ok_or_else(|| card_failed("loading the model"))??;
+        let burn = BurnDevice::default();
+        let half = burn.supports_dtype(FloatDType::F16);
+        let vae = guarded(|| Vae::load(&mut vae_weights, &burn, half)).ok_or_else(|| card_failed("loading the model"))?.map_err(|e| not_this_model(&e))?;
+        let held = memory_for(transformer).unwrap_or(0);
+        Ok(LoadedDiffusion { config, transformer: network, vae, held })
+    }
+
+    /// The output tile's side in pixels (1024 for the published model). A request's tile is this side divided by the
+    /// scale.
+    pub fn tile(&self) -> u32 {
+        self.config.tile() as u32
+    }
+
+    /// Enlarges one square RGB8 tile (`side × side × 3` bytes) to the model's tile at strength `creativity` (0 to 8).
+    /// The scale is the model's tile divided by `side`: 1, 2 or 4.
+    pub fn upscale_rgb(&self, rgb: &[u8], side: u32, creativity: u32) -> Result<Vec<u8>, AiError> {
+        self.upscale(rgb, side, creativity, &|| false, &|_| {})
+    }
+
+    fn upscale(&self, rgb: &[u8], side: u32, creativity: u32, stop: &dyn Fn() -> bool, progress: &dyn Fn(u8)) -> Result<Vec<u8>, AiError> {
+        let tile = self.config.tile();
+        let s = side as usize;
+        if s == 0 || rgb.len() != s * s * 3 {
+            return Err(AiError::invalid("The tile's size and its pixels do not match."));
+        }
+        let scale = tile.is_multiple_of(s).then(|| (tile / s) as u32).filter(|f| config::SCALES.contains(f)).ok_or_else(|| wrong_tile(tile))?;
+        if creativity > MAX_CREATIVITY {
+            return Err(strength_refused());
+        }
+        let t = config::timestep(scale, creativity).ok_or_else(strength_refused)?;
+        let row = self.config.row(t).ok_or_else(|| AiError::unsupported("This model file has no step for that strength."))?;
+
+        let planes: Vec<Vec<f32>> = (0..3).map(|c| rgb.iter().skip(c).step_by(3).map(|v| f32::from(*v) / 255.0).collect()).collect();
+        let enlarged: Vec<f32> = planes.iter().flat_map(|p| if scale == 1 { p.clone() } else { bicubic(p, s, s, tile, tile) }).collect();
+        progress(2);
+        let latent = guarded(|| self.vae.encode(enlarged, tile, stop)).ok_or_else(|| card_failed("encoding the tile"))??;
+        let lq: Vec<f32> = latent.iter().map(|v| v * SCALING).collect();
+        progress(15);
+        let velocity = guarded(|| self.transformer.velocity(&lq, row, stop, &|i, n| progress(15 + (60 * i / n.max(1)) as u8)))
+            .ok_or_else(|| card_failed("running the model"))??;
+        let t = t as f32;
+        let corrected: Vec<f32> = lq.iter().zip(&velocity).map(|(z, v)| (z - t * v) / SCALING).collect();
+        let decoded = guarded(|| self.vae.decode(corrected, self.config.baked_latent_size, stop)).ok_or_else(|| card_failed("decoding the tile"))??;
+        // To 8 bits as the publisher's pipeline does: scaled, clamped and truncated.
+        let area = tile * tile;
+        let mut out = vec![0u8; area * 3];
+        for (c, plane) in decoded.chunks_exact(area).enumerate().take(3) {
+            for (i, v) in plane.iter().enumerate() {
+                out[i * 3 + c] = (v * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn wrong_tile(tile: usize) -> AiError {
+    AiError::invalid(format!("This model takes a square tile of {} pixels (4×), {} (2×) or {tile} (1×).", tile / 4, tile / 2))
+}
+
+fn strength_refused() -> AiError {
+    AiError::invalid(format!("The strength must be a whole number from 0 to {MAX_CREATIVITY}."))
+}
+
+impl LoadedModel for LoadedDiffusion {
+    fn run(&mut self, request: &Request, ctx: &RunContext) -> Result<Vec<Output>, AiError> {
+        ctx.check_cancelled()?;
+        let bytes = match request.inputs.iter().find(|i| i.role == InputRole::Source).map(|i| &i.payload) {
+            Some(Payload::Inline { data, .. }) => data,
+            _ => return Err(AiError::invalid("The tile must be sent inline.")),
+        };
+        let image = codecs::decode(bytes).map_err(|e| AiError::invalid(format!("The tile could not be read: {e}")))?;
+        let (w, h) = image.dimensions();
+        if w != h {
+            return Err(wrong_tile(self.config.tile()));
+        }
+        let creativity = match request.params.get(CREATIVITY_PARAM) {
+            None => DEFAULT_CREATIVITY,
+            Some(v) => v.as_u64().filter(|c| *c <= u64::from(MAX_CREATIVITY)).map(|c| c as u32).ok_or_else(strength_refused)?,
+        };
+        let rgb = image.convert(ChannelLayout::Rgb, codecs::SampleType::U8).into_data();
+        let out = self.upscale(&rgb, w, creativity, &|| ctx.is_cancelled(), &|p| ctx.progress(p))?;
+        ctx.check_cancelled()?;
+        let tile = self.tile();
+        let result = Image::from_u8(tile, tile, ChannelLayout::Rgb, out).map_err(|e| AiError::invalid(e.to_string()))?;
+        let options = EncodeOptions { png_compression: PngCompression::Fast, ..EncodeOptions::default() };
+        let png = codecs::encode(&result, Format::Png, &options).map_err(|e| AiError::invalid(e.to_string()))?;
+        ctx.progress(100);
+        Ok(vec![Output { payload: Payload::inline("image/png", png)?, label: None }])
+    }
+
+    fn memory_bytes(&self) -> Option<u64> {
+        Some(self.held)
+    }
+}
