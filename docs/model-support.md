@@ -30,6 +30,7 @@ A model is supported only when every item below is true and recorded here:
 | Text | `2x_Text2HD_v.1-RealPLKSR` (RealPLKSR) | 2× | **runs, downloadable in one click**, graphics card only; made for blurry, low-quality text: on clean screenshots it adds a slight texture the General model does not |
 | Compression repair | `1xDeJPG_realplksr_otf` (RealPLKSR) | 1× | **runs, downloadable in one click**, graphics card only; a pass before enlarging, blended with the original by its strength |
 | Faces | `GFPGANv1.4` (GFPGAN, a StyleGAN2 prior) | 1× (512 × 512 faces) | **runs, downloaded by the person** after accepting its terms; graphics card only. Items 2, 4, 5 and 7 hold (below); item 1 cannot hold (no licence for the weights); items 3 and 6 are partial |
+| High detail, generative (name to be decided) | Kandinsky ImageSR 2.0 (one-step diffusion transformer, 3.96 B parameters, FLUX.1-schnell's VAE) | 1×, 2×, 4× | **planned** ([design/kandinsky-imagesr.md](design/kandinsky-imagesr.md)): a spike ran it in Rust at about 40 s per 1024-px tile, sustained, on an Apple M4 (transformer in 8 bits on Candle, VAE on Burn), 9.0 GB at peak, and about 2 minutes more for the first tile after the app starts; graphics card only, 16 GB of memory at least; it draws detail the picture never had |
 
 Preset names are RePixel's own descriptive words; checkpoints differ in architecture and are added one at a time.
 
