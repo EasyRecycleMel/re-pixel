@@ -10,14 +10,15 @@ use crate::commands::{EnhanceCommands, FileCommands, PanelCommands};
 use crate::crop::CropShape;
 use crate::shape_cards;
 use crate::viewport::{CropBefore, Layer, Scene};
+use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::Size;
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, PixelSize, Selection};
+use craft::behavior::{CanvasView, ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Mixed, PixelSize, Selection, ZoomLadder};
 use craft::egui::{Align, CursorIcon, Id, Key, Layout, Rangef, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use craft::theme::TypeRole;
 use craft::theme::variant::Variant;
 use craft::ui::bars::{Bar, BarKind, StatusProgress, StatusReadout, StatusValues};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::canvas::{AppPaint, Navigator, NavigatorPreview, NavigatorZoomRow, ProxyColor, ViewCommands};
+use craft::ui::canvas::{AppPaint, Navigator, NavigatorPreview, ProxyColor, ViewCommands};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Switch};
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnKind, ColumnSpec, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, SelectMode, Show as _, ShowCollection as _,
@@ -30,11 +31,12 @@ use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{ListRow, ThumbAspect, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::popover::DropVeil;
+use craft::ui::runtime::env::Env;
 use craft::ui::sections::{DialogRole, FooterButton, Panel, Section};
 use craft::ui::shell::CanvasPanel;
 use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
-use craft::ui::value_drag::Slider;
+use craft::ui::value_drag::{Slider, SliderScale};
 use repixel_core::{
     ComparisonMode, CropRatio, FaceRestore, ImageId, JobState, MAX_CREATIVITY, MAX_STRAIGHTEN, Orientation, Region, ScaleRequest, SourceDetail, Straighten,
     UpscaleModel,
@@ -402,7 +404,7 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
                 fit = true;
             }
             if let Some(document) = document {
-                let _ = NavigatorZoomRow::new(Bind::bound(&mut view), document).show(ui);
+                zoom_row(ui, &tr.t("Zoom"), &mut view, document);
             }
         })
         .show(ui, |ui, _| {
@@ -436,6 +438,29 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     if toggle_list {
         app.run_command(&PanelCommands::Queue.into());
     }
+}
+
+/// Zoom Out, a zoom slider over the document's whole zoom range and Zoom In, for the view bar. The slider is
+/// logarithmic, so equal distances are equal ratios; every zoom keeps the view's centre.
+///
+/// The framework's `NavigatorZoomRow` also has a typed zoom field, but that field keeps Tab, Shift+Tab and Escape (its
+/// Tab rewrites the typed number and stays), so keyboard focus could never pass it to the settings column. Typed
+/// zooms go to the status bar's zoom field, which lets Tab move on.
+fn zoom_row(ui: &mut Ui, label: &str, view: &mut CanvasView, document: Size) {
+    let env = Env::of(ui);
+    let pixels_per_point = env.scale.0;
+    let shown = zoom::device(view, pixels_per_point);
+    let percent = env.units().zoom_percent(shown * 100.0);
+    let _ = Row::new().show(ui, |ui, _| {
+        IconButton::command(IconId::new("minus"), ViewCommands::ZoomOut).show(ui);
+        let mut device = shown;
+        let range = ZoomLadder::min(document).min(shown)..=ZoomLadder::MAX.max(shown);
+        let _ = Slider::new(Bind::bound(&mut device), range).scale(SliderScale::Log).label(label.to_owned()).value_text(percent.clone()).show(ui);
+        if device != shown {
+            *view = zoom::with_device(view, device, document, pixels_per_point);
+        }
+        IconButton::command(IconId::new("plus"), ViewCommands::ZoomIn).show(ui);
+    });
 }
 
 /// The canvas group: the selected image in the comparison mode, or the empty state.

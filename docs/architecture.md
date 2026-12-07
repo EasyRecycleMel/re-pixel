@@ -109,7 +109,9 @@ builds an `AppShell` on the framework's Graphite theme (dark by default): a stat
 zoom and document readout, the queue position, AI availability) and, under a drop target, a body of fixed regions
 (`crates/ui-egui/src/panels.rs`). The main column holds the canvas and, under a divider that sets the image list's
 height, a view bar (`Bar`: the arrow that hides or shows the image list, Open Images and Open
-Folder with the image count; the comparison as icon segments, Fit on Screen and the framework's `NavigatorZoomRow`)
+Folder with the image count; the comparison as icon segments, Fit on Screen, Zoom Out, a zoom slider and Zoom In;
+not the framework's `NavigatorZoomRow`, whose typed zoom field keeps Tab, see
+[dependency-compatibility.md](dependency-compatibility.md#the-zoom-field-keeps-tab))
 and the image list at its foot (a framework `Table`: a check box, thumbnail and name, original size, scale, output
 size, model, faces, status and a remove button per row). Enhance sits in the viewport's bottom-right corner. The
 settings column at the end edge holds the framework `Navigator` over the selected image and a `Panel` whose body

@@ -101,10 +101,14 @@ fn an_opened_image_is_decoded_in_the_background_and_shown_with_its_zoom() {
     fixture.settle();
     dispatch(&app, Command::FileOpen { paths: vec![path] });
     // The status bar's readout (zoom and document size) appears only once the canvas has the decoded pixels, so it
-    // proves the background decode reached the canvas. The "100%" button also ends in '%', so the zoom alone would not.
+    // proves the background decode reached the canvas.
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s == "64 px x 48 px"));
     assert!(shown.iter().any(|t| t == "64 px x 48 px"), "the canvas shows the image and its readout: {shown:?}");
-    assert!(shown.iter().filter(|t| t.ends_with('%')).count() >= 2, "a zoom readout beside the 100% button: {shown:?}");
+    assert!(shown.iter().any(|t| t.ends_with('%')), "the status bar shows the zoom: {shown:?}");
+    let tree = fixture.tree();
+    let zoom_slider =
+        tree.keys().into_iter().find(|&k| craft::ui::testing::access::name(tree, k) == Some("Zoom") && tree.value_of(k).is_some_and(|v| v.ends_with('%')));
+    assert!(zoom_slider.is_some(), "the view bar's zoom slider reads the zoom as a percent");
     assert!(shown.iter().any(|t| t == "photo-t.png \u{b7} 1 / 1"), "the status bar names the image: {shown:?}");
     let info = fixture.by_label("Image Info").expect("the settings column has the image's facts, folded");
     fixture.click(&info).settle();
@@ -522,8 +526,7 @@ fn fine_detail_sets_its_new_detail_by_keyboard_shows_its_time_first_and_says_its
     // The strength is a named slider that the arrow keys move a level a press.
     let level = |app: &Shared| app.borrow().as_ref().map(|a| a.engine().state().current().creativity).unwrap();
     let before = level(&app);
-    // Focused as a screen reader focuses it (Tab does not reach the settings column: the view bar's zoom field keeps
-    // it), then the arrow key.
+    // Focused directly, as a screen reader focuses it, then the arrow key.
     let slider = fixture.by_label("New detail").expect("the strength is a slider named New detail");
     fixture.access(craft::ui::testing::focus::AccessActionKind::Focus, &slider).settle();
     fixture.key(craft::egui::Key::ArrowRight, craft::egui::Modifiers::NONE).settle();
@@ -757,4 +760,34 @@ fn the_crop_panel_sets_the_frame_by_numbers_drag_and_ratio_and_cancel_puts_it_ba
     assert!(fixture.by_label("Crop width").is_none() && crop(&app) == Some(after), "the crop from before is back");
     assert!(orientation(&app).unwrap().0.is_identity(), "and the picture is as it was");
     assert_eq!(level(&app), 0.0, "and level again");
+}
+
+#[test]
+fn tab_passes_the_view_bar_and_reaches_the_settings_column_and_shift_tab_comes_back() {
+    use craft::egui::{Key, Modifiers};
+    use craft::ui::testing::access::{focused_key, name};
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    let focused = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        name(tree, focused_key(tree)).map(str::to_owned)
+    };
+    // The view bar's zoom comes before the settings column in the Tab order; nothing on the way may keep the focus.
+    let mut passed_zoom = false;
+    let mut reached = false;
+    for _ in 0..40 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let now = focused(&fixture);
+        passed_zoom |= now.as_deref() == Some("Zoom");
+        if passed_zoom && now.as_deref() == Some("AI Model") {
+            reached = true;
+            break;
+        }
+    }
+    assert!(passed_zoom && reached, "Tab goes on from the view bar's zoom to the settings column, now on {:?}", focused(&fixture));
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert!(focused(&fixture).as_deref() != Some("AI Model"), "Shift+Tab leaves it again");
 }

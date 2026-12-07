@@ -313,10 +313,10 @@ window before the download):
     notice.
   - The real app, on the scratch store from step 5, shows Fine detail in the list with its line. Choosing it in the
     real window was not checked: a click sent from outside could not reach the app's window.
-- **Found, not fixed.** In the headless window, Tab stops moving at the zoom field of the view bar under the picture,
-  so Tab alone cannot reach the settings column, this slider included. Nothing in this change touches that field.
-  The slider takes the arrows once it has focus (the accessibility Focus action, as a screen reader gives it); a
-  click on it moves its value but does not focus it.
+- **Found, fixed separately.** In the headless window, Tab stopped moving at the zoom field of the view bar under the
+  picture, so Tab alone could not reach the settings column, this slider included. Fixed in its own change
+  ([progress note](../progress/2026-12-06-view-bar-tab.md)): Tab now reaches the slider. The slider takes the arrows
+  once it has focus; a click on it moves its value but does not focus it.
 
 ## How it fits RePixel
 

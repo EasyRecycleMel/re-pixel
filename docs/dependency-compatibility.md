@@ -97,6 +97,18 @@ opens no PR for it.
 
 What this means for RePixel's roadmap is in [model-integration.md](model-integration.md).
 
+### The zoom field keeps Tab
+
+At the pinned craft-libs revision the framework's zoom field (`ZoomField`, in `NavigatorZoomRow`) is documented to
+keep the focus on Tab: Tab and Shift+Tab rewrite the typed number and stay, and Escape restores the zoom and stays.
+In RePixel's view bar it was the one place Tab could not leave, so keyboard focus never reached the settings column.
+The status bar's zoom field (`StatusReadout`) lets Tab move on in RePixel's window.
+
+RePixel's view bar therefore shows Zoom Out, the zoom slider and Zoom In without the typed field
+(`zoom_row` in `crates/ui-egui/src/panels.rs`); typed zooms go to the status bar. The test
+`tab_passes_the_view_bar_and_reaches_the_settings_column_and_shift_tab_comes_back` guards it. If craft-libs makes
+Tab leave the zoom field, the view bar can go back to `NavigatorZoomRow`. RePixel has opened no issue upstream.
+
 ## How to re-check
 
 ```bash
