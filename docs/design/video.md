@@ -1,18 +1,18 @@
 # Video upscaling (plan)
 
-Status: proposed, 2026-12-06; the layout (decision 2) is decided. No step is done. Step 1 (measurements) can start
-at once; the later steps wait for the other decisions at the end.
+Status: accepted, 2026-12-06: decisions 1 and 2 are taken and video is phase 9 of the [roadmap](../../ROADMAP.md).
+No step is done. The video side's interface is built first, with upscaling marked as coming soon; the models and
+writing videos follow (see Steps).
 
 RePixel enlarges pictures. This plan adds videos to the same app: a person opens one or more clips, or a folder of
 them, previews a few seconds, and RePixel writes an enlarged copy of each with the sound kept. Videos reuse what
 pictures already have (the engine, the models and their downloads, tiling, the job queue, the command line), so they
-belong in RePixel rather than in a second app. The [roadmap](../../ROADMAP.md) lists video as out of scope for the
-first release; decision 1 is whether to change that.
+belong in RePixel rather than in a second app.
 
 ## What the shared libraries give
 
 Everything below is clean-room, pure Rust in storytold/craft-libs at the pinned revision, so RePixel adds no C code
-and no `unsafe`. None of it has been measured on real clips yet; step 1 does that.
+and no `unsafe`. None of it has been measured on real clips yet; step 2 does that.
 
 - **Video codecs** (`craft-video`, one feature per codec):
   - H.264: decoder for Baseline, Main and High, progressive 8-bit 4:2:0 only; encoder for Constrained Baseline, Main
@@ -60,7 +60,7 @@ Fine detail is out: about 40 s per 1024-pixel square makes a single second of 10
 ### Flicker
 
 Each model enlarges one picture at a time. Run on frames one by one, the detail it adds differs slightly from frame
-to frame, and textures shimmer. Three ways to handle it, to be measured in step 3:
+to frame, and textures shimmer. Three ways to handle it, to be measured in step 6:
 
 1. **Per frame only**, the flicker disclosed. Quickest to ship; worst on grain, foliage and faces.
 2. **A cheap steadying step**: where a region of the source hardly changed between two frames, keep more of the
@@ -68,7 +68,7 @@ to frame, and textures shimmer. Three ways to handle it, to be measured in step 
 3. **A model that looks at neighbouring frames.** The best results, but a new runner, more memory, and each
    candidate's licence checked under [model-licensing.md](../model-licensing.md) before anything is downloaded.
 
-The Art model was published for animated video and may flicker least on drawn content; step 1 measures it.
+The Art model was published for animated video and may flicker least on drawn content; step 6 measures it.
 
 ### Colour
 
@@ -136,7 +136,7 @@ budget bounds what they hold.
 
 - Each frame goes through the picture pipeline (`repixel-enhancement`: tiles, the model runners, resampling to the
   size asked for), so every model and runner works for video without a copy.
-- The steadying step or the neighbouring-frame model (step 3's choice) sits between the frames and the encoder, in
+- The steadying step or the neighbouring-frame model (step 6's choice) sits between the frames and the encoder, in
   `repixel-enhancement` or a crate of its own.
 
 ### Engine, command line and automation
@@ -162,34 +162,38 @@ budget bounds what they hold.
 
 ## Steps
 
-Each step is one pull request.
+Each step is one pull request. The owner's order (2026-12-06): the whole video side as designed first, working for
+real but without upscaling, which it marks as coming soon; then the models and writing videos.
 
-1. **Measure.** On a set of clips of our own (recorded by the owner or made for the purpose, with their provenance
-   recorded; nobody else's footage in the repository):
-   - decode speed and correctness of the shared decoders, frame by frame, against the Mac's own decoder (a small
-     script over AVFoundation, as the cursor images were drawn), for H.264 1080p, HEVC 10-bit HDR from a phone, a
-     480p clip, a screen recording and drawn animation;
-   - the General and Art models' time per frame at 480p, 720p and 1080p;
-   - flicker on a still shot and a panning shot: how much the result changes between frames against how much the
-     source does;
-   - encode speed and size for H.264, HEVC, AV1 and ProRes at a comparable quality, and sound copied into the
-     output.
-2. **`repixel-video-io`**: open, read with colour conversion, seek, write with the sound copied; tests on small clips
-   of our own.
-3. **Flicker**: measure the three ways above on step 1's clips and choose (decision 4).
-4. **Engine, command line and automation**: the video state (a list of videos), the commands, runs in stretches
-   with resume, one video after another, the estimate and the preview.
-5. **Interface**: the start screen, the switch and the video workspace with its list; one Open button per kind
-   once craft-libs can pick files or a folder in one window.
-6. **Documents**: the roadmap phase, which models are offered for video, the hardware numbers, the parity
-   checklist, release notes.
+1. **Roadmap and order**: video is phase 9; this order.
+2. **`repixel-video-io`**: open a clip (MP4 and MOV, Matroska and WebM) through `craft-media`; its facts (length, size,
+   frame rate, codec, colour tags, sound); frames decoded through `craft-video` and converted to RGB with the clip's
+   own matrix, range and transfer; seeking. Tests on small clips of our own (made for the purpose, their
+   provenance recorded), and the decoded frames compared with the Mac's own decoder (a small script over
+   AVFoundation) for H.264, HEVC and a phone's HDR clip.
+3. **Engine and command line**: the video state (a list of videos, each with its range; the selected one; which side
+   shows), and the commands that work without a model: `video.open`, `video.open_folder`, `video.select`,
+   `video.remove`, `video.set_range`, and switching sides; `repixel-cli video info`.
+4. **Interface**: the Images | Video switch, the empty window's two choices, and the video workspace: the frame
+   viewer (Original; the other views once results exist), the timeline (scrubbing, frame steps, in and out points
+   by keyboard too), the video list, and the side panel with the video's facts and size. The model section and
+   the Upscale button say that video upscaling is coming soon (shared rule 15: nothing pretends to work).
+5. **One Open window for files or a folder**: added to craft-libs first, then one Open button per kind, on the
+   picture side too.
+6. **Models on video**: the General and Art models' time per frame at 480p, 720p and 1080p; flicker on a still and
+   a panning shot, and the three ways above compared (decision 4); the Kandinsky video model the owner asked for,
+   once its licence is checked.
+7. **Writing videos and running**: frames back to YCbCr with the source's tags, encoded and muxed, the sound copied
+   (decisions 3 and 6); runs in stretches with resume, one video after another; the estimate and the preview;
+   Upscale turned on.
+8. **Documents**: which models are offered for video, the hardware numbers, the parity checklist, release notes.
 
 ## Risks
 
 - **Speed.** Hours for a few minutes of 1080p, and a batch adds them up. The preview, trimming, the estimate (per
   video and in total) and resume are what make it usable.
 - **The shared codecs on real files.** Phone, camera and screen-recorder files exercise corners the libraries may not
-  have met. Step 1 finds out before anything is built on them; problems are fixed upstream in craft-libs (shared
+  have met. Step 2 finds out before anything else is built on them; problems are fixed upstream in craft-libs (shared
   rule 9), not patched in RePixel.
 - **Flicker.** If no way is good enough, the first version ships per-frame results with the flicker disclosed.
 - **Colour.** A wrong matrix or range shifts every colour slightly; HDR handled as SDR looks washed out. Each frame's
@@ -200,8 +204,8 @@ Each step is one pull request.
 
 ## Decisions for the repository owner
 
-1. **Video in RePixel, and the roadmap.** One app: decided on 2026-12-06 with decision 2. Still open: a new roadmap
-   phase for video after the current picture work, replacing "out of scope for the first release" (recommended).
+1. **Video in RePixel, and the roadmap.** Decided on 2026-12-06: **one app**, and **video is roadmap phase 9**,
+   no longer out of scope. Built in the order under Steps: the interface first, upscaling marked as coming soon.
 2. **How the app opens and the video workspace.** Decided on 2026-12-06, from a mock-up the owner approved: **the
    file decides, the empty window offers both with one Open button each, and an Images | Video switch at the
    top**, not a window that asks at every start. The video workspace is as described under "How it fits
@@ -210,9 +214,10 @@ Each step is one pull request.
 3. **Output codecs.** Recommended: H.264 in MP4 by default (plays everywhere), HEVC for smaller files, ProRes for
    editing, AV1 later. To be weighed against the encoder licensing above before release.
 4. **Flicker for the first version.** Per frame with the flicker disclosed, the steadying step, or wait for a
-   neighbouring-frame model. Decided after step 3's measurements.
+   neighbouring-frame model. Decided after step 6's measurements.
 5. **Models offered for video.** Recommended: General and Art (the fastest), the Photo models with their time shown,
-   never Fine detail.
+   never Fine detail. The owner also wants a video model from the Kandinsky family, the publishers of Fine detail's
+   model; which one, and its licence under [model-licensing.md](../model-licensing.md), is checked in step 6.
 6. **HDR clips.** Keep HDR (10-bit out, tags kept), convert to SDR, or refuse with a clear message in the first
-   version. Recommended: keep HDR, since phones record it by default; decided after step 1 shows the 10-bit path.
+   version. Recommended: keep HDR, since phones record it by default; decided after step 2 shows the 10-bit path.
 7. **Default output size.** Recommended: 2×, capped at 4K (3840 × 2160), with 4× and other sizes on request.

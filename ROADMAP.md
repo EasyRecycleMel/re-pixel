@@ -13,9 +13,7 @@ Each phase delivers working functionality with tests and documentation. Nothing 
 | 6 | CLI parity, MCP with filesystem roots, agent permissions, gateway compatibility | ⬜ |
 | 7 | Release: cross-platform builds, installers, benchmarks, accessibility and security review, audits | ⬜ |
 | 8 | Generative restoration, more backends, HDR, RAW, very large images, launcher | ⬜ |
+| 9 | Video ([plan](docs/design/video.md)): the Images \| Video switch, opening, viewing and trimming videos, a video list, with upscaling marked as coming soon; then video models, writing videos with their sound, runs that pick up where they left off | ⬜ |
 
-Out of scope for the first release: video, frame interpolation, layers and general editing, text-to-image,
-cloud-only processing, accounts and subscriptions.
-
-Video is proposed for a later phase in [docs/design/video.md](docs/design/video.md); it stays out of scope until the
-repository owner takes that plan's decision 1.
+Out of scope for the first release: frame interpolation, layers and general editing, text-to-image, cloud-only
+processing, accounts and subscriptions.
