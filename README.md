@@ -41,6 +41,10 @@ Early development. What works today:
   Enhanced, Split and Side by Side views; Enhance All over the queue with a status per image; export as PNG or JPEG
   beside each original or into a chosen folder, never over a file, by hand or as each result is made
   (`repixel-cli upscale` and `run` do the same without a window).
+- **Fine detail**, a generative model (Kandinsky ImageSR 2.0; 1×, 2× or 4×) that draws detail the picture never had,
+  with its strength, New detail, from Faithful to Inventive. It is slow and large: an 8.1 GB download (about 13 GB
+  free while it installs, 4.2 GB kept), 16 GB of memory at least, and about 40 seconds per 1024-pixel square of the
+  result on an Apple M4. Keep New detail low for text, faces and documents.
 
 RePixel ships no model. The General and Web photo models download from their publishers in one click (the panel's
 Download button, or `repixel-cli models download general|web-photo`), and the face model after its terms are
