@@ -1,7 +1,8 @@
 //! The image viewport on the framework's canvas.
 //!
 //! The framework's `Canvas` owns zoom, pan (wheel, trackpad, middle button, and a primary drag through the hand
-//! tool), Fit on Screen and 100% with their standard keys. `RasterDisplay` owns the textures: a base texture
+//! tool, shown with the system's open and closed hands: [`SystemHand`]), Fit on Screen and 100% with their standard
+//! keys. `RasterDisplay` owns the textures: a base texture
 //! reduced to the GPU's limit and a detail texture of the part in view when zoomed in, so images larger than
 //! one texture still show their own pixels at 100%. RePixel supplies the pixels through [`ImageSource`].
 
@@ -9,14 +10,16 @@ use crate::crop::{self, CropShape, Drag};
 use craft::behavior::geometry::BoxPart;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Size};
-use craft::behavior::{CanvasView, PixelSize};
+use craft::behavior::{CancelReason, CanvasView, Cursor, CursorIcon as BehaviorCursorIcon, PixelSize};
 use craft::egui::{
     Align2, Color32, ColorImage, CursorIcon, Id, Key, Painter, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
 use craft::ui::canvas::{
-    Canvas, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ViewCommands, ViewRequest, ViewTarget, tool_pass,
+    Canvas, CanvasTool, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost,
+    ToolKey, ToolPath, ToolPointer, ToolRegion, ViewCommands, ViewRequest, ViewTarget, tool_pass,
 };
 use craft::ui::contract::{Show as _, ShowContainer as _};
+use craft::ui::primitives::Draw;
 use craft::ui::primitives::{Checker, Revision};
 use repixel_core::{Dimensions, ImageId, Orientation, Region, Straighten};
 use repixel_image_io::DisplayImage;
@@ -133,7 +136,7 @@ const FIT_CEILING: f64 = 64.0;
 /// The viewport's presentation state: where the view is, the hand tool, the split, and requests from buttons.
 pub(crate) struct Viewport {
     view: CanvasView,
-    hand: HandTool,
+    hand: SystemHand,
     requests: Vec<ViewRequest>,
     /// The image shown and the document size it was shown at.
     shown: Option<(ImageId, Size)>,
@@ -163,6 +166,95 @@ pub(crate) struct Viewport {
     cropped: Option<CroppedSource>,
 }
 
+/// The framework's hand tool under the system's own hands: the open hand over the picture and the closed hand while
+/// a drag pans it, in place of the hand the framework draws. Everything else is the framework tool's; the buttons it
+/// takes are the trait's default, the primary button, as the framework's hand takes when it is the app's own tool.
+pub(crate) struct SystemHand {
+    tool: HandTool,
+    /// Whether a press is panning the picture.
+    gripping: bool,
+}
+
+impl SystemHand {
+    fn new() -> Self {
+        SystemHand { tool: HandTool::new(NavigationOptions::default()), gripping: false }
+    }
+}
+
+impl CanvasTool for SystemHand {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.tool.each_pass(cx);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let action = self.tool.press(pointer, cx);
+        self.gripping = matches!(action, ToolAction::Claimed);
+        action
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.tool.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.gripping = false;
+        self.tool.release(pointer, cx);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.tool.hover(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.gripping = false;
+        self.tool.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.tool.claims()
+    }
+
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.tool.regions()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.tool.key(key, cx)
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.tool.paint(draw, cx);
+    }
+
+    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
+        Cursor::System(if self.gripping { BehaviorCursorIcon::Grabbing } else { BehaviorCursorIcon::Grab })
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.tool.autoscrolls()
+    }
+
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.tool.autoscrolls_on_hover()
+    }
+
+    fn view_only(&self) -> bool {
+        self.tool.view_only()
+    }
+
+    fn takes_every_move(&self) -> bool {
+        self.tool.takes_every_move()
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.tool.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.tool.command_form()
+    }
+}
+
 /// What an image had when the crop panel opened over it, which Cancel puts back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CropBefore {
@@ -187,7 +279,7 @@ impl Viewport {
     pub(crate) fn new() -> Self {
         Viewport {
             view: fresh_view(),
-            hand: HandTool::new(NavigationOptions::default()),
+            hand: SystemHand::new(),
             requests: Vec::new(),
             shown: None,
             split: 0.5,

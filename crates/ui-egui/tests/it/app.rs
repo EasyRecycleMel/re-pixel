@@ -791,3 +791,23 @@ fn tab_passes_the_view_bar_and_reaches_the_settings_column_and_shift_tab_comes_b
     fixture.key(Key::Tab, Modifiers::SHIFT).settle();
     assert!(focused(&fixture).as_deref() != Some("AI Model"), "Shift+Tab leaves it again");
 }
+
+#[test]
+fn the_picture_shows_the_systems_open_hand_and_its_closed_hand_while_dragged() {
+    use craft::behavior::{Cursor, CursorIcon};
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    let cursor = |fixture: &Fixture| craft::ui::runtime::cursor::current(fixture.ctx());
+    // A point well inside the viewport, away from Enhance in its corner.
+    let at = craft::egui::pos2(500.0, 600.0);
+    fixture.frame(vec![craft::egui::Event::PointerMoved(at)]).settle();
+    assert!(matches!(cursor(&fixture), Some(Cursor::System(CursorIcon::Grab))), "over the picture, the system's open hand: {:?}", cursor(&fixture));
+    let by = craft::egui::vec2(60.0, 40.0);
+    fixture.drag_hold_at(at, by);
+    assert!(matches!(cursor(&fixture), Some(Cursor::System(CursorIcon::Grabbing))), "while dragged, its closed hand: {:?}", cursor(&fixture));
+    fixture.release_at(at + by).settle();
+    assert!(matches!(cursor(&fixture), Some(Cursor::System(CursorIcon::Grab))), "let go, the open hand again: {:?}", cursor(&fixture));
+}
