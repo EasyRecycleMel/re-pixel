@@ -23,7 +23,17 @@ pub enum UpscaleModel {
     /// Real-ESRGAN x4plus (RRDBNet): the photo model's faster version, softer than [`UpscaleModel::Photo`]'s; about
     /// twice as fast. Not offered on its own: "Photo" runs it when [`PhotoVersion::Faster`] is chosen.
     PhotoFast,
+    /// Kandinsky ImageSR 2.0: a one-step diffusion model that draws plausible new detail at 1×, 2× or 4×, at a
+    /// strength from 0 to [`MAX_CREATIVITY`]. The most detail and by far the slowest (about 40 s a 1024-px tile on an
+    /// M4); a Mac's graphics card and 16 GB of memory. It can add features the picture never had. Chosen through
+    /// commands and the command line; the panel offers it once its interface is built.
+    FineDetail,
 }
+
+/// The strongest level of [`UpscaleModel::FineDetail`]'s strength.
+pub const MAX_CREATIVITY: u8 = 8;
+/// Its level when none is chosen: the publisher's default.
+pub const DEFAULT_CREATIVITY: u8 = 4;
 
 /// Which model "Photo" runs: a choice in Preferences, for the whole app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -49,12 +59,20 @@ impl UpscaleModel {
             UpscaleModel::Art => "Art",
             UpscaleModel::Text => "Text",
             UpscaleModel::PhotoFast => "Photo (faster)",
+            UpscaleModel::FineDetail => "Fine detail",
         }
     }
 
     /// Every model RePixel can run: the ones offered and the versions behind them.
-    pub const EVERY: [UpscaleModel; 6] =
-        [UpscaleModel::General, UpscaleModel::Photo, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text, UpscaleModel::PhotoFast];
+    pub const EVERY: [UpscaleModel; 7] = [
+        UpscaleModel::General,
+        UpscaleModel::Photo,
+        UpscaleModel::WebPhoto,
+        UpscaleModel::Art,
+        UpscaleModel::Text,
+        UpscaleModel::PhotoFast,
+        UpscaleModel::FineDetail,
+    ];
 
     /// The model that runs for this choice under `photo`: "Photo" is the faster version when that is chosen.
     pub fn resolve(self, photo: PhotoVersion) -> UpscaleModel {

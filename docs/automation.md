@@ -28,6 +28,8 @@ repixel-cli upscale --model photo --photo-version faster dog.jpg   # run Photo w
 repixel-cli upscale --model photo dog.jpg                 # enlarge with it: the most detail, slower
 repixel-cli models download art                           # the art model (drawings, anime, cartoons)
 repixel-cli upscale --model art drawing.png               # enlarge with it
+repixel-cli models download fine-detail                   # the fine-detail model (8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB)
+repixel-cli upscale --model fine-detail --creativity 2 photo.jpg   # draw new detail, gently; prints what it will take first
 repixel-cli upscale --denoise 40 --repair-compression 70 photo.jpg   # keep more grain; repair JPEG first
 repixel-cli upscale --crop 400,300,1280,720 photo.jpg   # enlarge only the 1280 × 720 part whose top-left is at 400, 300
 repixel-cli upscale --crop-ratio 16:9 photo.jpg         # enlarge only the largest centred 16:9 part
@@ -58,7 +60,18 @@ the folder and lists the others as `skipped`. The `batch`, `devices` and `benchm
 added with the code that runs them.
 
 Engine commands for enhancement settings:
-- `enhance.set_model` (`{"model":"general"}` or `{"model":"web_photo"}`): which model enhancements use;
+- `enhance.set_model` (`{"model":"general"}`, `photo`, `web_photo`, `art`, `text` or `fine_detail`): which model
+  enhancements use. `fine_detail` is a generative model that draws new detail at 1×, 2× or 4× (the smallest that
+  reaches the size asked for, chained beyond 4×); the slowest by far, about 40 s a 1024-px tile on an M4, on a Mac
+  with 16 GB. Results report the native `scale` it ran at and, for it, the `creativity`. The panel offers it once its
+  interface is built;
+- `enhance.set_creativity` (`{"level":4}`, 0 to 8): how much new detail `fine_detail` draws, 0 closest to the picture
+  (for text and faces), 4 by default; other models ignore it;
+- `enhance.estimate`: what enlarging the selected image would take: the model, its native `scale`, `passes` and
+  `tiles`, and, where a tile's time is known, `seconds_per_tile` (`measured` in this session, or else a typical
+  figure: the fine-detail model's on an M4), `setup_seconds` for preparing the model the first time it runs after
+  the app starts, and the whole run's `seconds`. A picture whose real detail is measured (`auto`) is counted as taken
+  whole: the most work it can be;
 - `enhance.set_detail` (`{"detail":{"mode":"auto"}}`, `{"mode":"full"}`, or `{"mode":"shrink","factor":2}` with a
   factor of 2 to 4): whether the picture is shrunk to its real detail before the model runs. Auto measures it;
   results report `detail` (the shrink used, 1 for none) and `passes` (model passes run);
@@ -84,8 +97,9 @@ Engine commands for enhancement settings:
   reason) until the face model can run; results report `faces` (how many were restored);
 - `enhance.set_scale`.
 
-`repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text`, `--detail auto|full|2|3|4` (Auto by default),
-`--faces` and `--face-strength 0-100` (80 by default).
+`repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text|fine-detail`, `--creativity 0-8` (4 by
+default), `--detail auto|full|2|3|4` (Auto by default), `--faces` and `--face-strength 0-100` (80 by default). Before
+each picture `fine-detail` enlarges, it prints the estimate.
 
 Engine commands for enhancement:
 - `enhance.run` (`id` optional, the selected image otherwise; `save` optional, `{"spec": …, "folder": …}`, writes

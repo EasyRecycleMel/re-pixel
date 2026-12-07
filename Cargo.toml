@@ -38,6 +38,7 @@ repixel-tiling = { path = "crates/tiling" }
 repixel-faces = { path = "crates/faces" }
 repixel-upscale-candle = { path = "crates/upscale-candle" }
 repixel-upscale-burn = { path = "crates/upscale-burn" }
+repixel-upscale-diffusion = { path = "crates/upscale-diffusion" }
 repixel-enhancement = { path = "crates/enhancement" }
 repixel-engine = { path = "crates/engine" }
 repixel-inference = { path = "crates/inference" }

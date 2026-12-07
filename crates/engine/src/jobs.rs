@@ -41,6 +41,8 @@ pub(crate) struct EnhanceTask {
     pub sharpen: f32,
     /// The General model's denoise strength (0 to 1), sent with each tile; `None` for other models.
     pub denoise: Option<f32>,
+    /// The fine-detail model's strength (0 to 8), or `None` for another model.
+    pub creativity: Option<u32>,
     /// The compression repair's strength (0 to 1) before enlarging; `None` when it is off.
     pub repair: Option<f32>,
     /// The part of the source that is enhanced, in the turned picture's pixels; the whole source when `None`.
@@ -68,7 +70,15 @@ pub(crate) enum Update {
         job: JobId,
         image: ImageId,
         result: Arc<DisplayImage>,
+        /// The model that ran, and its name.
+        which: UpscaleModel,
         model: String,
+        /// The native scale it ran at, and its strength when it takes one.
+        scale: u32,
+        creativity: Option<u32>,
+        /// The first tile's seconds (with any preparing), and the mean of the others, when there were.
+        first_tile_seconds: Option<f32>,
+        tile_seconds: Option<f32>,
         seconds: f32,
         detail: u32,
         passes: u32,
@@ -235,8 +245,8 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
     let Some(model) = runners.upscalers.get(&task.model).map(|r| r.as_ref()) else {
         return Update::Failed { job, message: "this build has no upscaler installed".to_owned() };
     };
-    // Every tile of this job carries its options (the General model's denoise strength).
-    let tuned = repixel_enhancement::WithOptions::new(model, repixel_enhancement::TileOptions { denoise: task.denoise });
+    // Every tile of this job carries its options (the General model's denoise strength, the fine-detail strength).
+    let tuned = repixel_enhancement::WithOptions::new(model, repixel_enhancement::TileOptions { denoise: task.denoise, creativity: task.creativity });
     let runner: &dyn TileRunner = &tuned;
     let faces = match (task.faces, runners.faces.as_deref()) {
         (Some(strength), Some(restorer)) => Some((strength, restorer)),
@@ -280,8 +290,15 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
     };
     let picture = Picture { dimensions: source.dimensions, rgba: repaired.as_deref().unwrap_or(&source.rgba) };
     let mut tiles = 0;
+    // Each tile's seconds, for the estimate of the next run.
+    let mut timed: Vec<f32> = Vec::new();
+    let mut last = Instant::now();
     let mut progress = |done: u32, total: u32| {
         tiles = total;
+        if done as usize > timed.len() {
+            timed.push(last.elapsed().as_secs_f32());
+        }
+        last = Instant::now();
         send(Update::Progress { job, done, total })
     };
     let result = repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress).and_then(|mut out| {
@@ -291,7 +308,10 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
             // Faces count after the tiles, one unit each.
             Some((strength, restorer)) => {
                 let mut progress = |done: u32, total: u32| send(Update::Progress { job, done: tiles + done, total: tiles + total });
-                repixel_enhancement::restore_faces(restorer, Some(runner), picture, &mut out, strength, cancel, &mut progress)?
+                // The fine-detail model would take minutes per face and could redraw it; restored faces are resampled
+                // instead.
+                let enlarger = (task.model != UpscaleModel::FineDetail).then_some(runner);
+                repixel_enhancement::restore_faces(restorer, enlarger, picture, &mut out, strength, cancel, &mut progress)?
             }
             None => 0,
         };
@@ -303,6 +323,11 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
                 job,
                 image,
                 result: Arc::new(result),
+                which: task.model,
+                scale: out.plan.native.get(),
+                creativity: task.creativity,
+                first_tile_seconds: timed.first().copied(),
+                tile_seconds: (timed.len() > 1).then(|| timed.iter().skip(1).sum::<f32>() / (timed.len() - 1) as f32),
                 model: out.model,
                 seconds: started.elapsed().as_secs_f32(),
                 detail: out.detail,
@@ -338,6 +363,7 @@ mod tests {
                 faces: None,
                 sharpen: 0.0,
                 denoise: None,
+                creativity: None,
                 repair: None,
                 crop: None,
                 orientation: repixel_core::Orientation::default(),

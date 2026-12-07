@@ -89,6 +89,15 @@ fn bad_arguments_exit_with_two() {
     assert_eq!(cli(&["upscale", "--crop", "0,0,8,8", "--crop-ratio", "1:1", "x.png"]).0, 2, "a crop and a ratio are not both taken");
     assert_eq!(cli(&["upscale", "--rotate", "45", "x.png"]).0, 2, "only quarter turns");
     assert_eq!(cli(&["upscale", "--straighten", "-46", "x.png"]).0, 2, "a fine turn is at most 45 degrees");
+    assert_eq!(cli(&["upscale", "--model", "fine-detail", "--creativity", "9", "x.png"]).0, 2, "the strength goes up to 8");
+}
+
+#[test]
+fn the_fine_detail_download_names_its_three_files_and_their_terms() {
+    let (code, out, err) = cli(&["models", "terms", "fine-detail"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.matches(", huggingface.co)").count(), 3, "the transformer, its configuration and the VAE: {out}");
+    assert!(out.contains("MIT") && out.contains("Apache-2.0"), "{out}");
 }
 
 #[test]

@@ -363,6 +363,9 @@ impl RePixelApp {
                                 Some(DownloadModel::Text) => {
                                     let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::Text });
                                 }
+                                Some(DownloadModel::FineDetail) => {
+                                    let _ = self.engine.execute(Command::EnhanceSetModel { model: UpscaleModel::FineDetail });
+                                }
                                 Some(DownloadModel::Compression) => {
                                     // Downloaded to be used: the selected image's repair starts at half strength.
                                     let _ = self.engine.execute(Command::EnhanceSetCompression { amount: 50 });

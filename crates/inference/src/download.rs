@@ -5,7 +5,8 @@
 //! is the shared client's downloader. RePixel ships no model.
 
 use crate::feature::{
-    FACE_FILE, art_feature, face_feature, photo_fast_feature, photo_feature, repair_feature, text_feature, upscale_feature, web_photo_feature,
+    FACE_FILE, FINE_DETAIL_Q8_BYTES, art_feature, face_feature, fine_detail_feature, fine_detail_q8_file, photo_fast_feature, photo_feature, repair_feature,
+    text_feature, upscale_feature, web_photo_feature,
 };
 use crate::{Inference, InferenceError};
 use craft_ai_client::{ModelDownloadConfig, ModelDownloader, SetupPhase};
@@ -85,6 +86,8 @@ pub(crate) fn files(what: Downloadable) -> Result<Vec<ModelFile>, InferenceError
         Downloadable::Upscaler(UpscaleModel::WebPhoto) => web_photo_feature(),
         Downloadable::Upscaler(UpscaleModel::Art) => art_feature(),
         Downloadable::Upscaler(UpscaleModel::Text) => text_feature(),
+        // Its transformer, configuration and VAE; the transformer is then converted to RePixel's 8-bit file.
+        Downloadable::Upscaler(UpscaleModel::FineDetail) => fine_detail_feature(),
         Downloadable::Faces => face_feature(),
         Downloadable::Repair => repair_feature(),
     }
@@ -173,7 +176,17 @@ impl Inference {
         if files.iter().any(|f| f.licence.accept_required) && !accepted {
             return Err(InferenceError::Install("accept the model's terms before downloading it".to_owned()));
         }
-        let total: u64 = files.iter().map(|f| f.size_bytes).sum();
+        // Fine detail: once RePixel's 8-bit file is in place the 7.9 GB original is not needed (nor kept) again.
+        let converted = what == Downloadable::Upscaler(UpscaleModel::FineDetail)
+            && check(&self.models.join(&fine_detail_q8_file().folder).join(&fine_detail_q8_file().filename), &fine_detail_q8_file()).is_ok();
+        let skip = |file: &ModelFile| converted && file.filename == repixel_upscale_diffusion::TRANSFORMER_FILE;
+        if what == Downloadable::Upscaler(UpscaleModel::FineDetail) {
+            let missing =
+                |f: &&ModelFile| !skip(f) && std::fs::metadata(self.models.join(&f.folder).join(&f.filename)).map_or(true, |m| m.len() != f.size_bytes);
+            let writes = files.iter().filter(missing).map(|f| f.size_bytes).sum::<u64>() + if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
+            crate::room::fine_detail_fits(crate::room::total_memory(), crate::room::free_disk(&self.models), writes).map_err(InferenceError::Install)?;
+        }
+        let total: u64 = files.iter().filter(|f| !skip(f)).map(|f| f.size_bytes).sum();
         let downloader = ModelDownloader::new(ModelDownloadConfig::default());
         let mut before = 0u64;
         let mut first = None;
@@ -181,7 +194,7 @@ impl Inference {
             let folder = self.models.join(&file.folder);
             std::fs::create_dir_all(&folder).map_err(|e| InferenceError::Install(format!("the models folder could not be made: {}", e.kind())))?;
             let path = folder.join(&file.filename);
-            if check(&path, file).is_err() {
+            if !skip(file) && check(&path, file).is_err() {
                 // A wrong file of the right size would be taken as it is; it goes first.
                 if path.is_file() {
                     std::fs::remove_file(&path).map_err(|e| InferenceError::Install(format!("{} could not be replaced: {}", file.filename, e.kind())))?;
@@ -194,7 +207,9 @@ impl Inference {
                 downloader.fetch(file, &folder, None, cancel, &mut report).map_err(|e| InferenceError::Install(format!("{}: {e}", file.filename)))?;
                 check(&path, file)?;
             }
-            before += file.size_bytes;
+            if !skip(file) {
+                before += file.size_bytes;
+            }
             progress(before, total);
             first.get_or_insert(path);
         }
@@ -204,6 +219,8 @@ impl Inference {
                 let face = first.with_file_name(FACE_FILE);
                 self.install_faces_from(&face).map(|i| Downloaded { model: i.model, bound: i.bound })
             }
+            // Refused before anything is fetched on a computer with too little memory or disk (above).
+            Downloadable::Upscaler(UpscaleModel::FineDetail) => self.install_fine_detail_from(&first, true),
             Downloadable::Upscaler(_) => self.install_upscaler(&first).map(|i| Downloaded { model: i.model, bound: i.bound }),
             Downloadable::Repair => self.install_repair(&first),
         }

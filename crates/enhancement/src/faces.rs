@@ -5,7 +5,7 @@
 //! Faces are cut from the source, not from its enlargement: restorers learn from degraded faces, and the source holds
 //! everything the enlargement knows about a face.
 
-use crate::{Counter, EnhanceError, Enhanced, Pass, Picture, RunningTile, TileRunner, finish, run_pass, tile_window};
+use crate::{Counter, EnhanceError, Enhanced, Pass, Picture, RunningTile, TileRunner, finish, plan_pass, run_pass};
 use repixel_faces::{Face, FaceFinder, Placement, cut, paste};
 use repixel_inference::{FACE_SIDE, Inference, UpscaleStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,10 +128,9 @@ pub fn restore_faces(
 
 /// One pass of the upscaler over a restored face; returns it and its new side.
 fn enlarge(upscaler: &dyn TileRunner, face: &[u8], cancel: &AtomicBool) -> Result<(Vec<u8>, u32), EnhanceError> {
-    let window = tile_window(upscaler)?;
-    let tiles = repixel_tiling::plan_uniform(FACE_SIDE, FACE_SIDE, window, upscaler.context())?;
+    let plan = plan_pass(upscaler, (FACE_SIDE, FACE_SIDE))?;
     let mut ignore = |_: u32, _: u32| {};
-    let mut counter = Counter { done: 0, total: u32::try_from(tiles.len()).unwrap_or(u32::MAX), report: &mut ignore };
-    let out = run_pass(upscaler, Pass { rgb: face, size: (FACE_SIDE, FACE_SIDE), tiles: &tiles }, &mut counter, cancel)?;
+    let mut counter = Counter { done: 0, total: u32::try_from(plan.tiles.len()).unwrap_or(u32::MAX), report: &mut ignore };
+    let out = run_pass(upscaler, Pass { rgb: face, size: (FACE_SIDE, FACE_SIDE), plan: &plan }, &mut counter, cancel)?;
     Ok((out, FACE_SIDE * upscaler.scale()))
 }

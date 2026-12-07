@@ -102,6 +102,12 @@ pub enum Command {
     /// Sets how strongly JPEG artefacts are repaired before enlarging, 0 to 100 percent (0: off; needs the repair model).
     #[serde(rename = "enhance.set_compression")]
     EnhanceSetCompression { amount: u8 },
+    /// Sets how much new detail the fine-detail model draws, 0 to 8 (other models ignore it).
+    #[serde(rename = "enhance.set_creativity")]
+    EnhanceSetCreativity { level: u8 },
+    /// Reports what enlarging the selected image would take: tiles, and time where it is known.
+    #[serde(rename = "enhance.estimate")]
+    EnhanceEstimate,
     /// Gives every open image the selected image's settings (each image otherwise keeps its own).
     #[serde(rename = "enhance.apply_to_all")]
     EnhanceApplyToAll,
@@ -208,6 +214,8 @@ pub enum DownloadModel {
     Compression,
     /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
     Faces,
+    /// The fine-detail model (Kandinsky ImageSR 2.0, MIT; about 8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB).
+    FineDetail,
 }
 
 impl DownloadModel {
@@ -220,6 +228,7 @@ impl DownloadModel {
             UpscaleModel::WebPhoto => DownloadModel::WebPhoto,
             UpscaleModel::Art => DownloadModel::Art,
             UpscaleModel::Text => DownloadModel::Text,
+            UpscaleModel::FineDetail => DownloadModel::FineDetail,
         }
     }
 
@@ -234,6 +243,7 @@ impl DownloadModel {
             DownloadModel::Text => "2x Text2HD RealPLKSR",
             DownloadModel::Compression => "1xDeJPG RealPLKSR",
             DownloadModel::Faces => "GFPGAN v1.4",
+            DownloadModel::FineDetail => "Kandinsky ImageSR 2.0",
         }
     }
 
@@ -248,6 +258,7 @@ impl DownloadModel {
             DownloadModel::Text => repixel_inference::Downloadable::Upscaler(UpscaleModel::Text),
             DownloadModel::Compression => repixel_inference::Downloadable::Repair,
             DownloadModel::Faces => repixel_inference::Downloadable::Faces,
+            DownloadModel::FineDetail => repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail),
         }
     }
 }
@@ -374,10 +385,24 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.set_model",
-        summary: "Choose the model: general (small, fast, for slightly soft photos) or web_photo (recompressed web photos)",
+        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB)",
         kind: CommandKind::Change,
-        args: Some(r#"{"model": "general" | "web_photo"}"#),
+        args: Some(r#"{"model": "general" | "photo" | "web_photo" | "art" | "text" | "fine_detail"}"#),
         needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.set_creativity",
+        summary: "Set how much new detail the fine-detail model draws, 0 (closest to the picture; for text and faces) to 8 (default 4)",
+        kind: CommandKind::Change,
+        args: Some(r#"{"level": 4}"#),
+        needs_selection: false,
+    },
+    CommandInfo {
+        id: "enhance.estimate",
+        summary: "Report what enlarging the selected image would take: its native scale, passes and tiles, and the time where it is known",
+        kind: CommandKind::Query,
+        args: None,
+        needs_selection: true,
     },
     CommandInfo {
         id: "enhance.set_denoise",
@@ -543,6 +568,8 @@ impl Command {
             Command::ModelsTerms { .. } => "models.terms",
             Command::ModelsSetPhotoVersion { .. } => "models.set_photo_version",
             Command::ViewSetComparison { .. } => "view.set_comparison",
+            Command::EnhanceSetCreativity { .. } => "enhance.set_creativity",
+            Command::EnhanceEstimate => "enhance.estimate",
         }
     }
 
@@ -582,6 +609,28 @@ pub enum Outcome {
     Images { images: Vec<ImageSummary>, selected: Option<ImageId>, selection: Vec<ImageId> },
     /// The output size for the selected image.
     OutputSize { source: Dimensions, target: Dimensions },
+    /// What enlarging the selected image would take.
+    Estimate {
+        /// The model that would run.
+        model: UpscaleModel,
+        /// The native scale it would run at.
+        scale: u32,
+        /// Model passes and tiles over all of them. A picture whose real detail is measured (`auto`) is counted as
+        /// taken whole: the most it can be.
+        passes: u32,
+        tiles: u32,
+        /// Seconds a tile takes: measured on this computer in this session, or else a typical figure (`measured`
+        /// false); `None` where neither is known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seconds_per_tile: Option<f32>,
+        measured: bool,
+        /// Seconds the first tile adds while the model is prepared (loaded and its graphics-card work measured), when
+        /// it has not run in this session.
+        setup_seconds: f32,
+        /// The whole run, when the tile time is known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seconds: Option<f32>,
+    },
     /// Whether each model can run: `upscale` is the General model, `web_photo` the web-photo model, `faces` the face
     /// restorer.
     ModelsStatus {
@@ -678,6 +727,8 @@ mod tests {
             Command::EnhanceApplyToAll,
             Command::EnhanceSetDenoise { amount: 50 },
             Command::EnhanceSetCompression { amount: 60 },
+            Command::EnhanceSetCreativity { level: 2 },
+            Command::EnhanceEstimate,
             Command::EnhanceOutputSize,
             Command::EnhanceRun { id: None, save: None },
             Command::EnhanceRunAll { save: Some(SaveTo::default()), again: true },

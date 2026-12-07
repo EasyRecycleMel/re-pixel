@@ -4,7 +4,7 @@ use crate::config::{self, Config, DEFAULT_CREATIVITY, MAX_CREATIVITY};
 use crate::resize::bicubic;
 use crate::transformer::Transformer;
 use crate::vae::Vae;
-use crate::weights::{Weights, WeightsError};
+use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
 use burn::prelude::Device as BurnDevice;
 use burn::tensor::{FloatDType, Tensor as BurnTensor, TensorData};
@@ -60,9 +60,10 @@ fn memory_for(transformer: &Path) -> Option<u64> {
     let t = std::fs::metadata(transformer).ok()?.len();
     let v = std::fs::metadata(transformer.with_file_name(VAE_FILE)).ok()?.len();
     let tile = Config::read(&transformer.with_file_name(CONFIG_FILE)).ok()?.tile() as u64;
-    // Q8_0 keeps 34 bytes per 32 values, against 64 in BF16; the VAE's BF16 file becomes an f32 encoder and an f16
-    // decoder.
-    Some(t / 64 * 34 + v * 3 + tile * tile * WORKING_BYTES_PER_PIXEL)
+    // Q8_0 keeps 34 bytes per 32 values, against 64 in BF16 (RePixel's file is 8-bit already); the VAE's BF16 file
+    // becomes an f32 encoder and an f16 decoder.
+    let held = if Weights::open(transformer).ok()?.holds(Dtype::U8) { t } else { t / 64 * 34 };
+    Some(held + v * 3 + tile * tile * WORKING_BYTES_PER_PIXEL)
 }
 
 /// Kandinsky ImageSR 2.0 on the graphics card.
@@ -126,13 +127,15 @@ impl From<LoadError> for AiError {
 }
 
 impl LoadedDiffusion {
-    /// Loads the transformer file at `transformer` with its siblings: the VAE ([`VAE_FILE`]) and the transformer's
-    /// configuration ([`CONFIG_FILE`]) in the same folder. The blocks' linear layers are quantized to 8 bits.
+    /// Loads the transformer file at `transformer` (RePixel's 8-bit file or the publisher's) with its siblings: the VAE
+    /// ([`VAE_FILE`]) and the transformer's configuration ([`CONFIG_FILE`]) in the same folder. The blocks' linear
+    /// layers are 8-bit either way.
     pub fn load(transformer: &Path) -> Result<Self, AiError> {
         Self::load_with(transformer, true)
     }
 
-    /// As [`LoadedDiffusion::load`]; `quantize` false keeps the blocks in BF16 (for checking the 8-bit form).
+    /// As [`LoadedDiffusion::load`]; `quantize` false keeps the publisher's blocks in BF16 (for checking the 8-bit
+    /// form; RePixel's file stays 8-bit).
     pub fn load_with(transformer: &Path, quantize: bool) -> Result<Self, AiError> {
         let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).map_err(|e| not_this_model(&e))?;
         let vae_path = transformer.with_file_name(VAE_FILE);

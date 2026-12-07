@@ -2,7 +2,7 @@
 //! failures and an unready model are reported, never papered over.
 
 use repixel_core::{Dimensions, ScaleRequest, SourceDetail};
-use repixel_enhancement::{EnhanceError, Picture, RunningTile, TilePoll, TileRunner, detail_scale, upscale};
+use repixel_enhancement::{EnhanceError, Picture, RunningTile, TilePoll, TileRunner, Windows, detail_scale, upscale, workload};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -40,6 +40,11 @@ struct Fake {
     sizes: Mutex<Vec<(u32, u32)>>,
     /// Whether the pipeline should blend this model's tiles.
     blend: bool,
+    /// Fixed windows, for a model that takes one tile size.
+    windows: Option<Windows>,
+    /// For a model with scales 1, 2 and 4 and one output tile side: that side (its windows are the side over the
+    /// scale, and a tile's size says its scale).
+    several: Option<u32>,
 }
 
 impl Fake {
@@ -54,6 +59,8 @@ impl Fake {
             polls: 0,
             sizes: Mutex::new(Vec::new()),
             blend: false,
+            windows: None,
+            several: None,
         }
     }
 }
@@ -103,11 +110,24 @@ impl TileRunner for Fake {
         self.blend
     }
 
+    fn windows(&self) -> Option<Windows> {
+        self.windows
+    }
+
+    fn scales(&self) -> Vec<u32> {
+        if self.several.is_some() { vec![1, 2, 4] } else { vec![self.scale] }
+    }
+
+    fn windows_at(&self, scale: u32) -> Option<Windows> {
+        self.several.map(|side| Windows::quarter_overlap(side / scale)).or(self.windows)
+    }
+
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
         let n = self.started.fetch_add(1, Ordering::SeqCst);
         self.sizes.lock().unwrap().push((w, h));
-        let out = box_model(&rgb, w, h, i64::from(self.radius), self.scale);
-        Ok(Box::new(FakeTile { out: Some((out, w * self.scale, h * self.scale)), polls: self.polls, failed: self.fail_at == Some(n) }))
+        let scale = self.several.map_or(self.scale, |side| side / w.max(1));
+        let out = box_model(&rgb, w, h, i64::from(self.radius), scale);
+        Ok(Box::new(FakeTile { out: Some((out, w * scale, h * scale)), polls: self.polls, failed: self.fail_at == Some(n) }))
     }
 }
 
@@ -243,4 +263,56 @@ fn a_blended_model_runs_a_picture_that_fits_whole() {
     let out = run(&fake, 40, 30, &px, ScaleRequest::Factor { factor: 4.0 }).unwrap();
     assert_eq!(out.tiles, 1, "one tile, so no seams");
     assert_eq!(rgb_of(&out.rgba), box_model(&rgb_of(&px), 40, 30, 1, 4));
+}
+
+#[test]
+fn a_windowed_model_gets_whole_windows_and_its_blend_is_seamless() {
+    // A model that sees each pixel alone (radius 0) agrees with itself in every window, so the blend is exact.
+    let fake = Fake { windows: Some(Windows::quarter_overlap(24)), ..Fake::new(0, 2, 24) };
+    let px = rgba(70, 50, |_, _| 255);
+    let out = run(&fake, 70, 50, &px, ScaleRequest::Factor { factor: 2.0 }).unwrap();
+    assert!(out.tiles > 4, "several overlapping windows: {}", out.tiles);
+    assert!(fake.sizes.lock().unwrap().iter().all(|&s| s == (24, 24)), "every tile is a whole window");
+    assert_eq!(rgb_of(&out.rgba), box_model(&rgb_of(&px), 70, 50, 0, 2));
+}
+
+#[test]
+fn a_picture_smaller_than_a_window_is_padded_runs_once_and_comes_back_at_its_size() {
+    // A model with context (radius 2): one window is the whole padded picture, so the result is that run, cropped.
+    let fake = Fake { windows: Some(Windows::quarter_overlap(24)), ..Fake::new(2, 2, 24) };
+    let px = rgba(20, 9, |_, _| 255);
+    let out = run(&fake, 20, 9, &px, ScaleRequest::Factor { factor: 2.0 }).unwrap();
+    assert_eq!(out.tiles, 1);
+    assert_eq!(*fake.sizes.lock().unwrap(), vec![(24, 24)]);
+    assert_eq!((out.dimensions.width(), out.dimensions.height()), (40, 18));
+    let rgb = rgb_of(&px);
+    let mut padded = Vec::new();
+    for y in 0..24usize {
+        let row = &rgb[y.min(8) * 60..y.min(8) * 60 + 60];
+        padded.extend_from_slice(row);
+        for _ in 20..24 {
+            padded.extend_from_slice(&row[57..60]);
+        }
+    }
+    let whole = box_model(&padded, 24, 24, 2, 2);
+    let cropped: Vec<u8> = (0..18).flat_map(|y| whole[y * 48 * 3..(y * 48 + 40) * 3].to_vec()).collect();
+    assert_eq!(rgb_of(&out.rgba), cropped);
+}
+
+#[test]
+fn a_model_with_several_scales_runs_the_smallest_that_reaches_the_size() {
+    let px = rgba(30, 20, |_, _| 255);
+    for (factor, scale) in [(1.0, 1), (2.0, 2), (3.0, 4)] {
+        let fake = Fake { several: Some(24), ..Fake::new(0, 4, 24) };
+        let request = ScaleRequest::Factor { factor };
+        let planned = workload(&fake, Dimensions::new(30, 20).unwrap(), request, 1).unwrap();
+        let out = run(&fake, 30, 20, &px, request).unwrap();
+        assert_eq!(planned.scale, scale, "{factor}×");
+        assert_eq!(planned.tiles, out.tiles, "{factor}×: the estimate counts the tiles the run makes");
+        assert!(fake.sizes.lock().unwrap().iter().all(|&s| s == (24 / scale, 24 / scale)), "{factor}×: whole windows at that scale");
+        assert_eq!((out.dimensions.width(), out.dimensions.height()), ((30.0 * factor) as u32, (20.0 * factor) as u32));
+        if factor == 2.0 {
+            assert_eq!(rgb_of(&out.rgba), box_model(&rgb_of(&px), 30, 20, 0, 2), "one pass at its own scale, nothing resampled");
+        }
+    }
 }

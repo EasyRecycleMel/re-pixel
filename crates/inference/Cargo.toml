@@ -19,6 +19,9 @@ craft-ai-native = { workspace = true }
 repixel-core = { workspace = true }
 repixel-upscale-burn = { workspace = true }
 repixel-upscale-candle = { workspace = true }
+repixel-upscale-diffusion = { workspace = true }
+# Free disk space before a large install: the version the shared client's downloader already brings.
+fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
 # The JSON value a request's options carry (the denoise strength); the shared client's own type.
 serde_json = { workspace = true }
 sha2 = { workspace = true }

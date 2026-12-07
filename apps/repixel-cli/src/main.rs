@@ -77,10 +77,15 @@ enum Cmd {
         suffix: String,
         /// The model: general (small and fast, for slightly soft photos), photo (fur, foliage and landscapes, also
         /// noisy or compressed; needs a graphics card), web-photo (downscaled, recompressed web photos; needs a
-        /// graphics card), art (drawings, anime, cartoons) or text (screenshots and scans, 2× per pass; needs a
-        /// graphics card).
+        /// graphics card), art (drawings, anime, cartoons), text (screenshots and scans, 2× per pass; needs a
+        /// graphics card) or fine-detail (a generative model that draws new detail at 1×, 2× or 4×; the slowest by
+        /// far, about 40 s a 1024-px tile; a Mac with 16 GB of memory: `models download fine-detail`).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
+        /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Other models
+        /// ignore it.
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(0..=8))]
+        creativity: u8,
         /// Which model photo runs: detailed (a transformer, the most detail; recommended) or faster (Real-ESRGAN
         /// x4plus, about twice as fast, softer; `models download photo-faster` fetches it).
         #[arg(long, value_enum, default_value_t = PhotoVersionArg::Detailed)]
@@ -178,6 +183,9 @@ enum DownloadArg {
     Compression,
     /// The face restorer (GFPGAN v1.4) and its face finder (YuNet).
     Faces,
+    /// The fine-detail model (Kandinsky ImageSR 2.0 by Kandinsky Lab, MIT; its VAE Apache-2.0): about 8.1 GB fetched,
+    /// converted to 4.2 GB kept; a Mac with Apple silicon and 16 GB of memory.
+    FineDetail,
 }
 
 impl From<DownloadArg> for DownloadModel {
@@ -191,6 +199,7 @@ impl From<DownloadArg> for DownloadModel {
             DownloadArg::Text => DownloadModel::Text,
             DownloadArg::Compression => DownloadModel::Compression,
             DownloadArg::Faces => DownloadModel::Faces,
+            DownloadArg::FineDetail => DownloadModel::FineDetail,
         }
     }
 }
@@ -202,6 +211,7 @@ enum ModelArg {
     WebPhoto,
     Art,
     Text,
+    FineDetail,
 }
 
 impl From<ModelArg> for UpscaleModel {
@@ -212,6 +222,7 @@ impl From<ModelArg> for UpscaleModel {
             ModelArg::WebPhoto => UpscaleModel::WebPhoto,
             ModelArg::Art => UpscaleModel::Art,
             ModelArg::Text => UpscaleModel::Text,
+            ModelArg::FineDetail => UpscaleModel::FineDetail,
         }
     }
 }
@@ -314,6 +325,7 @@ fn main() -> ExitCode {
             quality,
             suffix,
             model,
+            creativity,
             photo_version,
             detail,
             faces,
@@ -352,6 +364,7 @@ fn main() -> ExitCode {
                 Command::EnhanceSetSharpen { amount: sharpen },
                 Command::EnhanceSetDenoise { amount: denoise },
                 Command::EnhanceSetCompression { amount: repair_compression },
+                Command::EnhanceSetCreativity { level: creativity },
             ];
             let crop = match (crop, crop_ratio) {
                 (_, Some(ratio)) => Some(Crop::Ratio(ratio)),
@@ -399,6 +412,7 @@ fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, prepar
     }
     let ids: Vec<_> = engine.state().images.iter().map(|i| i.id).collect();
     for id in ids {
+        let mut commands = Vec::new();
         if !prepare.orientation.is_identity() {
             commands.push(Ok(Command::ImageOrient { id: Some(id), by: prepare.orientation }));
         }
@@ -410,10 +424,33 @@ fn upscale(engine: &mut Engine, files: Vec<PathBuf>, setup: Vec<Command>, prepar
             Some(Crop::Ratio(ratio)) => commands.push(Ok(Command::ImageFitCrop { id: Some(id), ratio })),
             None => {}
         }
-        commands.push(Ok(Command::EnhanceRun { id: Some(id), save: None }));
-        commands.push(Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() }));
+        let status = run_all(engine, commands, json);
+        if status != ExitCode::SUCCESS {
+            return status;
+        }
+        // Before a slow model's run, what it will take, once the image is turned and cropped.
+        if engine.state().images.iter().any(|i| i.id == id && i.settings.model == UpscaleModel::FineDetail)
+            && engine.execute(Command::ImageSelect { id }).is_ok()
+            && let Ok(estimate) = engine.execute(Command::EnhanceEstimate)
+        {
+            print(&estimate, json);
+        }
+        let run = vec![Ok(Command::EnhanceRun { id: Some(id), save: None }), Ok(Command::ExportRun { id: Some(id), spec: spec.clone(), folder: out.clone() })];
+        let status = run_all(engine, run, json);
+        if status != ExitCode::SUCCESS {
+            return status;
+        }
     }
-    run_all(engine, commands, json)
+    ExitCode::SUCCESS
+}
+
+/// Prints `outcome` as text, or as one line of JSON with `--json`.
+fn print(outcome: &Outcome, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string(outcome).unwrap_or_else(|e| format!(r#"{{"result":"error","message":"{e}"}}"#)));
+    } else {
+        println!("{}", text(outcome));
+    }
 }
 
 /// The services this build has: the shared codecs and the shared AI client, as the desktop app has them.
@@ -451,13 +488,7 @@ fn run_all(engine: &mut Engine, commands: Vec<Result<Command, repixel_engine::En
             other => other,
         };
         match result {
-            Ok(outcome) => {
-                if json {
-                    println!("{}", serde_json::to_string(&outcome).unwrap_or_else(|e| format!(r#"{{"result":"error","message":"{e}"}}"#)));
-                } else {
-                    println!("{}", text(&outcome));
-                }
-            }
+            Ok(outcome) => print(&outcome, json),
             Err(e) => {
                 if json {
                     println!("{}", serde_json::json!({ "result": "error", "message": e.to_string() }));
@@ -549,6 +580,16 @@ fn describe(i: &repixel_engine::ImageSummary) -> String {
     parts.join(" ")
 }
 
+/// Seconds as a person reads them: "40 s", "about 6 min", "1 h 10 min".
+fn duration(seconds: f32) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    match s {
+        0..90 => format!("{s} s"),
+        90..5400 => format!("{} min", (s + 30) / 60),
+        _ => format!("{} h {} min", s / 3600, (s % 3600 + 30) / 60),
+    }
+}
+
 fn text(outcome: &repixel_engine::Outcome) -> String {
     use repixel_engine::Outcome;
     match outcome {
@@ -568,6 +609,19 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                 .join("\n")
         }
         Outcome::OutputSize { source, target } => format!("{source} -> {target}"),
+        Outcome::Estimate { model, scale, passes, tiles, seconds_per_tile, measured, setup_seconds, seconds } => {
+            let plural = |n: u32, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+            let mut line = format!("{}: {} at {scale}x in {}", model.label().to_lowercase(), plural(*tiles, "tile"), plural(*passes, "pass"));
+            if let (Some(total), Some(tile)) = (seconds, seconds_per_tile) {
+                let how = if *measured { "measured on this computer" } else { "typical on an Apple M4; measured after the first run" };
+                line.push_str(&format!("; about {} ({} a tile, {how}", duration(*total), duration(*tile)));
+                if *setup_seconds > 0.0 {
+                    line.push_str(&format!(", and about {} to prepare the model first", duration(*setup_seconds)));
+                }
+                line.push(')');
+            }
+            line
+        }
         Outcome::ModelsStatus { models, faces, denoise, compression } => {
             let mut lines: Vec<String> = models.iter().map(|(model, a)| format!("{}: {}", model.label().to_lowercase(), availability(a))).collect();
             lines.push(format!("faces: {}", availability(faces)));

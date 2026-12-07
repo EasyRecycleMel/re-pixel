@@ -393,6 +393,114 @@ pub fn repair_feature() -> Result<Feature, String> {
     )
 }
 
+/// Kandinsky ImageSR 2.0, the fine-detail model, at the revision RePixel pins on Hugging Face.
+pub const FINE_DETAIL_REVISION: &str = "44f95143faaac940723baba66e82ad01e8f0cba7";
+/// The publisher's transformer (BF16): its size in bytes and SHA-256 (Hugging Face's own fingerprint of the file).
+pub const FINE_DETAIL_TRANSFORMER_BYTES: u64 = 7_929_931_224;
+pub const FINE_DETAIL_TRANSFORMER_SHA256: &str = "ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af";
+/// The transformer's configuration.
+pub const FINE_DETAIL_CONFIG_BYTES: u64 = 737;
+pub const FINE_DETAIL_CONFIG_SHA256: &str = "6ea93df1a9e2279ca858862bbe1b03b1c3fa4568c1c26961022005b0b550bf9f";
+/// The VAE (FLUX.1-schnell's, as the publisher bundles it).
+pub const FINE_DETAIL_VAE_BYTES: u64 = 167_666_902;
+pub const FINE_DETAIL_VAE_SHA256: &str = "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3";
+/// RePixel's 8-bit transformer file as an install writes it from the pinned transformer. Converting is deterministic,
+/// so the file it makes is known in advance and checked like a download.
+pub const FINE_DETAIL_Q8_BYTES: u64 = 4_243_530_488;
+pub const FINE_DETAIL_Q8_SHA256: &str = "563df6aec8b7e305f469a7bc57197b2e29cf0b5afa514cdab69ce0463a90e708";
+/// The model's name for people (the credit line).
+pub const FINE_DETAIL_LABEL: &str = repixel_upscale_diffusion::MODEL_LABEL;
+
+/// RePixel's 8-bit transformer file, as an install checks it (it is made, not downloaded).
+pub(crate) fn fine_detail_q8_file() -> ModelFile {
+    ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: repixel_upscale_diffusion::QUANTIZED_FILE.to_owned(),
+        size_bytes: FINE_DETAIL_Q8_BYTES,
+        sha256: FINE_DETAIL_Q8_SHA256.to_owned(),
+        source: Source::Url { url: String::new() },
+        licence: Licence { name: "MIT".to_owned(), url: None, accept_required: false, note: None },
+    }
+}
+
+/// One of the fine-detail model's files at the pinned revision.
+fn hugging_face_file(filename: &str, path: &str, size_bytes: u64, sha256: &str, licence: Licence) -> ModelFile {
+    ModelFile {
+        folder: WEIGHTS_FOLDER.to_owned(),
+        filename: filename.to_owned(),
+        size_bytes,
+        sha256: sha256.to_owned(),
+        source: Source::Url { url: format!("https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/{FINE_DETAIL_REVISION}/{path}") },
+        licence,
+    }
+}
+
+/// The fine-detail tool: capability `image.upscale`, one source tile in, run on a Mac's graphics card by Candle and
+/// Burn. Its three files come from the publisher when the person asks; the transformer is converted to RePixel's
+/// 8-bit file when it is installed, then deleted.
+pub fn fine_detail_feature() -> Result<Feature, String> {
+    let mit = |note: &str| Licence {
+        name: "MIT".to_owned(),
+        url: Some("https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0".to_owned()),
+        accept_required: false,
+        note: Some(note.to_owned()),
+    };
+    let transformer = hugging_face_file(
+        repixel_upscale_diffusion::TRANSFORMER_FILE,
+        "transformer/diffusion_pytorch_model.safetensors",
+        FINE_DETAIL_TRANSFORMER_BYTES,
+        FINE_DETAIL_TRANSFORMER_SHA256,
+        mit("By Kandinsky Lab; its training data is not described. Converted to 8 bits when it is installed (4.2 GB kept), then deleted."),
+    );
+    let config = hugging_face_file(
+        repixel_upscale_diffusion::CONFIG_FILE,
+        "transformer/config.json",
+        FINE_DETAIL_CONFIG_BYTES,
+        FINE_DETAIL_CONFIG_SHA256,
+        mit("The transformer's configuration."),
+    );
+    let vae = hugging_face_file(
+        repixel_upscale_diffusion::VAE_FILE,
+        "vae/diffusion_pytorch_model.safetensors",
+        FINE_DETAIL_VAE_BYTES,
+        FINE_DETAIL_VAE_SHA256,
+        Licence {
+            name: "Apache-2.0".to_owned(),
+            url: Some("https://huggingface.co/black-forest-labs/FLUX.1-schnell".to_owned()),
+            accept_required: false,
+            note: Some("FLUX.1-schnell's VAE, by Black Forest Labs, as Kandinsky Lab bundles it.".to_owned()),
+        },
+    );
+    Ok(Feature {
+        id: crate::FINE_DETAIL_ROLE.to_owned(),
+        title: "Upscale with fine detail".to_owned(),
+        summary: "Enlarges 1×, 2× or 4× with a generative model that draws plausible new detail: the most detail and the slowest. It can add \
+                  features the picture never had."
+            .to_owned(),
+        capability: CapabilityId::parse(UPSCALE_CAPABILITY).map_err(|e| e.to_string())?,
+        inputs: vec![InputRole::Source],
+        uses: vec![AppUse { app: crate::APP_ID.to_owned(), tool: crate::FINE_DETAIL_ROLE.to_owned(), status: AppStatus::Shipped }],
+        locals: vec![LocalRecipe {
+            label: FINE_DETAIL_LABEL.to_owned(),
+            usable: true,
+            workflow: "kandinsky-imagesr".to_owned(),
+            comfyui: false,
+            models: vec![transformer, config, vae],
+            packs: Vec::new(),
+            min_vram_mb: None,
+            native: vec![route(
+                repixel_upscale_diffusion::ENGINE,
+                repixel_upscale_diffusion::MODEL_ID,
+                FINE_DETAIL_LABEL,
+                false,
+                "Needs a Mac with Apple silicon and at least 16 GB of memory. The transformer is converted to 8 bits when it is installed.",
+            )],
+            components: Vec::new(),
+        }],
+        cloud: Vec::new(),
+    })
+}
+
 /// GFPGAN v1.4 as TencentARC publishes it (GitHub release v1.3.4): PyTorch's older checkpoint layout.
 pub const FACE_FILE: &str = "GFPGANv1.4.pth";
 /// Its size in bytes.

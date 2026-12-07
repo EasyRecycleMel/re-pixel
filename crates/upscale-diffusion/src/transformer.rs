@@ -16,9 +16,10 @@
 //! about half the memory, within 1.1 levels of BF16 on average (docs/design/kandinsky-imagesr.md).
 
 use crate::config::{Config, LATENT_CHANNELS};
+use crate::quantize::Q8_BLOCK_BYTES;
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{Fault, LoadError};
-use candle_core::quantized::{GgmlDType, QMatMul, QTensor};
+use candle_core::quantized::{GgmlDType, QMatMul, QTensor, ggml_file};
 use candle_core::{DType, Device, Module, Tensor};
 
 /// The epsilon of the modulated layer norms.
@@ -90,6 +91,7 @@ fn host(dtype: Dtype, bytes: &[u8], shape: &[usize]) -> candle_core::Result<Tens
     let dtype = match dtype {
         Dtype::Bf16 => DType::BF16,
         Dtype::F32 => DType::F32,
+        Dtype::U8 => DType::U8,
     };
     Tensor::from_raw_buffer(bytes, dtype, shape, &Device::Cpu)
 }
@@ -123,7 +125,11 @@ impl Reader<'_> {
 
     /// The linear layer `prefix` from `input` to `output` features, kept as `kind` says.
     fn linear(&mut self, prefix: &str, input: usize, output: usize, bias: bool, kind: Kind) -> Result<Linear, LoadError> {
-        let (dtype, bytes) = self.weights.bytes(&format!("{prefix}.weight"), &[output, input])?;
+        let name = format!("{prefix}.weight");
+        if self.weights.entry(&name)?.dtype == Dtype::U8 {
+            return self.packed(&name, prefix, input, output, bias, kind);
+        }
+        let (dtype, bytes) = self.weights.bytes(&name, &[output, input])?;
         let weight = host(dtype, &bytes, &[output, input])?;
         drop(bytes);
         let bias = if bias { Some(self.tensor(&format!("{prefix}.bias"), &[output])?) } else { None };
@@ -136,6 +142,21 @@ impl Reader<'_> {
         let dtype = if kind == Kind::F32 { DType::F32 } else { DType::BF16 };
         let bias = bias.map(|b| b.to_dtype(dtype)).transpose()?;
         Ok(Linear::Plain(candle_nn::Linear::new(weight.to_dtype(dtype)?.to_device(self.device)?, bias)))
+    }
+}
+
+impl Reader<'_> {
+    /// A linear layer already 8-bit in RePixel's converted file: its weight's rows packed as Q8_0 blocks.
+    fn packed(&mut self, name: &str, prefix: &str, input: usize, output: usize, bias: bool, kind: Kind) -> Result<Linear, LoadError> {
+        if kind != Kind::Block || !input.is_multiple_of(32) {
+            return Err(WeightsError::Config(format!("{name} is 8-bit where this model keeps it in full")).into());
+        }
+        // The shape check makes the bytes exactly the blocks of an `output × input` weight, which Candle reads as
+        // they are.
+        let (_, bytes) = self.weights.bytes(name, &[output, input / 32 * Q8_BLOCK_BYTES])?;
+        let q = ggml_file::qtensor_from_ggml(GgmlDType::Q8_0, &bytes, vec![output, input], self.device)?;
+        let bias = if bias { Some(self.tensor(&format!("{prefix}.bias"), &[output])?.to_dtype(DType::F32)?) } else { None };
+        Ok(Linear::Quantized { matmul: QMatMul::from_qtensor(q)?, bias })
     }
 }
 

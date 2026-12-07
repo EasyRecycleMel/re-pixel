@@ -169,3 +169,49 @@ fn the_face_model_installs_from_its_published_files_and_a_wrong_file_is_refused(
     assert!(inference.face_detector().is_ok_and(|d| d.is_file()), "the face finder sits beside the model");
     assert!(matches!(inference.status(UpscaleModel::General), UpscaleStatus::Unavailable { .. }), "the upscale tools are untouched");
 }
+
+#[test]
+fn files_that_are_not_the_fine_detail_model_are_not_installed() {
+    use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    for file in [TRANSFORMER_FILE, CONFIG_FILE, VAE_FILE] {
+        std::fs::write(source.join(file), b"not the model").unwrap();
+    }
+    assert!(inference.install_fine_detail(&source.join(TRANSFORMER_FILE)).is_err());
+    assert!(matches!(inference.fine_detail_status(), UpscaleStatus::Unavailable { .. }), "nothing was registered");
+    assert!(!dir.path().join("models").join(repixel_inference::WEIGHTS_FOLDER).join(QUANTIZED_FILE).exists(), "nothing was converted");
+}
+
+#[test]
+fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
+    use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
+    let Some(source) = cached("kandinsky-imagesr-2.0/kandinsky-imagesr-2.0-transformer.safetensors") else { return };
+    if !cfg!(target_os = "macos") || !repixel_upscale_diffusion::graphics_card_answers() {
+        eprintln!("skipped: no graphics card this model runs on");
+        return;
+    }
+    let found = source.clone();
+    let source = std::fs::canonicalize(source).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    // The publisher's files where a download puts them; the 7.9 GB transformer linked, not copied.
+    let folder = dir.path().join("models").join(repixel_inference::WEIGHTS_FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = folder.join(TRANSFORMER_FILE);
+    std::fs::hard_link(&source, &own).unwrap();
+    for file in [CONFIG_FILE, VAE_FILE] {
+        std::fs::copy(found.with_file_name(file), folder.join(file)).unwrap();
+    }
+    let installed = inference.install_fine_detail(&own).unwrap();
+    assert!(installed.bound, "nothing else was chosen for the tool");
+    assert!(matches!(inference.fine_detail_status(), UpscaleStatus::Ready { .. }));
+    let q8 = folder.join(QUANTIZED_FILE);
+    assert!(std::fs::metadata(&q8).unwrap().len() < std::fs::metadata(&source).unwrap().len() * 3 / 5, "the 8-bit file is the one kept");
+    assert!(!own.exists(), "RePixel's own copy of the original goes once converted");
+    assert!(source.is_file(), "a file the person keeps elsewhere stays");
+    // Installing again needs only the 8-bit file.
+    assert!(inference.install_fine_detail(&own).is_ok());
+}

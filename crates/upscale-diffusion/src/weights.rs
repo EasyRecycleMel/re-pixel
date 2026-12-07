@@ -26,6 +26,8 @@ pub enum WeightsError {
     Dtype(String),
     #[error("{0}")]
     Config(String),
+    #[error("{0} could not be written")]
+    Write(String),
 }
 
 /// How a tensor's numbers are stored.
@@ -33,13 +35,25 @@ pub enum WeightsError {
 pub(crate) enum Dtype {
     Bf16,
     F32,
+    /// Bytes: the packed blocks of an 8-bit (Q8_0) weight in RePixel's converted file.
+    U8,
 }
 
 impl Dtype {
-    fn size(self) -> u64 {
+    pub(crate) fn size(self) -> u64 {
         match self {
             Dtype::Bf16 => 2,
             Dtype::F32 => 4,
+            Dtype::U8 => 1,
+        }
+    }
+
+    /// The name safetensors gives the type.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Dtype::Bf16 => "BF16",
+            Dtype::F32 => "F32",
+            Dtype::U8 => "U8",
         }
     }
 }
@@ -87,6 +101,7 @@ impl Weights {
             let dtype = match info.get("dtype").and_then(serde_json::Value::as_str) {
                 Some("BF16") => Dtype::Bf16,
                 Some("F32") => Dtype::F32,
+                Some("U8") => Dtype::U8,
                 _ => return Err(WeightsError::Dtype(tensor)),
             };
             let shape = info
@@ -121,6 +136,18 @@ impl Weights {
         self.entries.contains_key(name)
     }
 
+    /// Whether any tensor is stored as `dtype`.
+    pub(crate) fn holds(&self, dtype: Dtype) -> bool {
+        self.entries.values().any(|e| e.dtype == dtype)
+    }
+
+    /// Every tensor's name, in the order its data lies in the file.
+    pub(crate) fn names_in_file_order(&self) -> Vec<String> {
+        let mut names: Vec<(&String, u64)> = self.entries.iter().map(|(n, e)| (n, e.start)).collect();
+        names.sort_by_key(|(_, start)| *start);
+        names.into_iter().map(|(n, _)| n.clone()).collect()
+    }
+
     /// The tensor `name`, checked to have shape `want`: its type and its bytes, little-endian.
     pub(crate) fn bytes(&mut self, name: &str, want: &[usize]) -> Result<(Dtype, Vec<u8>), WeightsError> {
         let entry = self.entry(name)?;
@@ -140,6 +167,7 @@ impl Weights {
         Ok(match dtype {
             Dtype::Bf16 => bytes.as_chunks::<2>().0.iter().map(|b| f32::from_bits(u32::from(u16::from_le_bytes(*b)) << 16)).collect(),
             Dtype::F32 => bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+            Dtype::U8 => return Err(WeightsError::Dtype(name.to_owned())),
         })
     }
 }

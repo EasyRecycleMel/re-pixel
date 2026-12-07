@@ -101,6 +101,7 @@ fn model_use(model: UpscaleModel) -> &'static str {
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
         UpscaleModel::Art => "Drawings, anime and cartoons",
         UpscaleModel::Text => "Screenshots, scans and text",
+        UpscaleModel::FineDetail => "Draws new detail; slow, needs 16 GB of memory",
     }
 }
 

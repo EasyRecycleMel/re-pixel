@@ -1,7 +1,7 @@
 //! The settings an enhancement runs with: size, real detail, model, faces and sharpening. Each open image keeps its
 //! own, so one batch can mix models and sizes; an image opened later starts with the last settings chosen.
 
-use crate::{CoreError, FaceRestore, ScaleRequest, SourceDetail, UpscaleModel};
+use crate::{CoreError, DEFAULT_CREATIVITY, FaceRestore, MAX_CREATIVITY, ScaleRequest, SourceDetail, UpscaleModel};
 use serde::{Deserialize, Serialize};
 
 /// One image's enhancement settings.
@@ -23,6 +23,9 @@ pub struct EnhanceSettings {
     pub denoise: u8,
     /// How strongly JPEG artefacts are repaired before enlarging, in percent (0: not at all; needs the repair model).
     pub compression: u8,
+    /// How much new detail the fine-detail model draws, 0 (closest to the picture) to [`MAX_CREATIVITY`]. Other
+    /// models ignore it.
+    pub creativity: u8,
 }
 
 impl Default for EnhanceSettings {
@@ -35,6 +38,7 @@ impl Default for EnhanceSettings {
             sharpen: 0,
             denoise: 100,
             compression: 0,
+            creativity: DEFAULT_CREATIVITY,
         }
     }
 }
@@ -54,6 +58,9 @@ impl EnhanceSettings {
         if self.compression > 100 {
             return Err(CoreError::InvalidCompression(self.compression));
         }
+        if self.creativity > MAX_CREATIVITY {
+            return Err(CoreError::InvalidCreativity(self.creativity));
+        }
         Ok(())
     }
 
@@ -65,6 +72,11 @@ impl EnhanceSettings {
     /// The denoise strength the General model runs at (0 to 1), or `None` for a model that takes none.
     pub fn denoise_fraction(&self) -> Option<f32> {
         (self.model == UpscaleModel::General).then(|| f32::from(self.denoise.min(100)) / 100.0)
+    }
+
+    /// The strength the fine-detail model runs at, or `None` for a model that takes none.
+    pub fn creativity_level(&self) -> Option<u32> {
+        (self.model == UpscaleModel::FineDetail).then(|| u32::from(self.creativity.min(MAX_CREATIVITY)))
     }
 
     /// The sharpening as a fraction, 0 to 1.

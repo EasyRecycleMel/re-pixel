@@ -9,7 +9,10 @@ use craft_ai_core::{CapabilityId, ErrorKind, InputRole, Payload, Request};
 use craft_ai_engine::LoadedModel;
 use craft_ai_engine::RunContext;
 use craft_ai_engine::testing::check_runner_paced;
-use repixel_upscale_diffusion::{CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, TRANSFORMER_FILE, VAE_FILE, bicubic, graphics_card_answers};
+use repixel_upscale_diffusion::{
+    CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE, bicubic, graphics_card_answers,
+    quantize_transformer,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -351,12 +354,43 @@ fn the_enlargement_is_pytorchs_bicubic() {
     }
 }
 
+#[test]
+fn the_8_bit_file_gives_what_quantizing_as_it_is_read_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let publisher = synthetic(dir.path());
+    let q8 = dir.path().join(QUANTIZED_FILE);
+    quantize_transformer(&publisher, &q8).unwrap();
+    assert!(std::fs::metadata(&q8).unwrap().len() < std::fs::metadata(&publisher).unwrap().len(), "8 bits take less room");
+    assert!(quantize_transformer(&q8, &dir.path().join("again.safetensors")).is_err(), "an 8-bit file is not converted again");
+    if !gpu() {
+        return;
+    }
+    let tile = scene(16);
+    let from_publisher = LoadedDiffusion::load(&publisher).unwrap().upscale_rgb(&tile, 16, 4).unwrap();
+    let from_q8 = LoadedDiffusion::load(&q8).unwrap().upscale_rgb(&tile, 16, 4).unwrap();
+    assert_eq!(from_q8, from_publisher, "the same 8-bit weights either way");
+}
+
+#[test]
+fn converting_refuses_what_is_not_the_publishers_transformer() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.safetensors");
+    let junk = dir.path().join("junk.safetensors");
+    std::fs::write(&junk, b"not safetensors").unwrap();
+    assert!(quantize_transformer(&junk, &out).is_err());
+    // A valid file with nothing to quantize: the VAE.
+    synthetic(dir.path());
+    assert!(quantize_transformer(&dir.path().join(VAE_FILE), &out).is_err());
+}
+
 // ------------------------------------------------------------------------------------------------ the real model
 
-/// The real model's files, when they are there.
+/// The real model's files, when they are there: RePixel's 8-bit transformer file (what an install keeps), or else the
+/// publisher's.
 fn real_model() -> Option<PathBuf> {
     let dir = std::env::var_os("REPIXEL_MODELS_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/cache"), PathBuf::from);
-    let weights = dir.join("kandinsky-imagesr-2.0").join(TRANSFORMER_FILE);
+    let folder = dir.join("kandinsky-imagesr-2.0");
+    let weights = [QUANTIZED_FILE, TRANSFORMER_FILE].map(|f| folder.join(f)).into_iter().find(|p| p.is_file()).unwrap_or_else(|| folder.join(QUANTIZED_FILE));
     if !weights.is_file() {
         assert_ne!(std::env::var("REPIXEL_MODELS_REQUIRED").as_deref(), Ok("1"), "{} is required but missing", weights.display());
         eprintln!("skipped: {} is not there", weights.display());

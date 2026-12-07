@@ -34,7 +34,7 @@ pub use export::{ExportFormat, ExportSpec, JpegQuality};
 pub use faces::FaceRestore;
 pub use ids::{ImageId, JobId};
 pub use job::JobState;
-pub use model::{PhotoVersion, UpscaleModel};
+pub use model::{DEFAULT_CREATIVITY, MAX_CREATIVITY, PhotoVersion, UpscaleModel};
 pub use orientation::Orientation;
 pub use region::{CropRatio, MAX_RATIO_SIDE, Region};
 pub use scale::{NativeScale, Resample, ScalePlan, ScaleRequest};

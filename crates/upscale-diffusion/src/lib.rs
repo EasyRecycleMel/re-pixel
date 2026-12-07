@@ -7,8 +7,9 @@
 //! - One step and no noise: the tile is enlarged by bicubic to 1024 px, encoded by the VAE, moved once along the
 //!   transformer's velocity at the strength's timestep, and decoded. The same tile and strength always give the same
 //!   result.
-//! - The transformer runs on Candle's Metal kernels with its blocks quantized to 8 bits as they are read; the VAE runs
-//!   on Burn (native Metal shaders), the encoder in f32 and the decoder in f16. Graphics card only, on a Mac.
+//! - The transformer runs on Candle's Metal kernels with its blocks in 8 bits: read from RePixel's converted file
+//!   ([`quantize_transformer`], 4.2 GB) or quantized as the publisher's BF16 file (7.9 GB) is read. The VAE runs on
+//!   Burn (native Metal shaders), the encoder in f32 and the decoder in f16. Graphics card only, on a Mac.
 //! - Every call into Burn and Candle is guarded: a GPU failure is an error a person can read, not a crash. Cancel is
 //!   checked between the transformer's blocks and the VAE's stages.
 //! - The network is RePixel's own, written from the published architecture and the weight files' names and shapes;
@@ -21,6 +22,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod config;
+mod quantize;
 mod resize;
 mod runner;
 mod transformer;
@@ -28,6 +30,7 @@ mod vae;
 mod weights;
 
 pub use config::{DEFAULT_CREATIVITY, MAX_CREATIVITY, SCALES, timestep};
+pub use quantize::{Q8_FORMAT, quantize_transformer};
 pub use resize::bicubic;
 pub use runner::{DiffusionRunner, LoadedDiffusion, graphics_card_answers};
 pub use weights::WeightsError;
@@ -44,8 +47,10 @@ pub const MODEL_LABEL: &str = "Kandinsky ImageSR 2.0, by Kandinsky Lab";
 /// The request option that sets the strength: a whole number from 0 to [`MAX_CREATIVITY`].
 pub const CREATIVITY_PARAM: &str = "creativity";
 
-/// The transformer's file, the one the store names; its siblings sit beside it.
+/// The publisher's transformer file (BF16, 7.9 GB), renamed; its siblings sit beside it.
 pub const TRANSFORMER_FILE: &str = "kandinsky-imagesr-2.0-transformer.safetensors";
+/// RePixel's 8-bit transformer file ([`quantize_transformer`]), the one an install keeps and the store names.
+pub const QUANTIZED_FILE: &str = "kandinsky-imagesr-2.0-transformer-q8.safetensors";
 /// The VAE's file (the publisher's `vae/diffusion_pytorch_model.safetensors`).
 pub const VAE_FILE: &str = "kandinsky-imagesr-2.0-vae.safetensors";
 /// The transformer's configuration (the publisher's `transformer/config.json`).

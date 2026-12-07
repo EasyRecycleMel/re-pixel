@@ -1,6 +1,7 @@
 # A generative high-detail model (plan)
 
-Status: proposed, 2026-12-06; steps 1 (measurements) and 2 (the runner crate) done the same day. Nothing is built in RePixel yet; the decisions
+Status: proposed, 2026-12-06; steps 1 (measurements), 2 (the runner crate), 3 (tiles), 4 (install) and 5 (engine and
+command line) done the same day. Decisions 1, 3 and 5 are taken; 2 and 4 remain. Nothing is built in RePixel yet; the decisions
 at the end are the repository owner's.
 
 RePixel's models are small networks that sharpen what a picture holds. Kandinsky ImageSR 2.0 is a different kind: a
@@ -201,6 +202,86 @@ Built on 2026-12-06 as `repixel-upscale-diffusion` (L1). It is not offered in th
 - **Speed and memory, for context.** The publisher's transformer took about 25 s a tile on PyTorch's MPS; Candle's
   8-bit one takes about 22 s. RePixel's runner peaked at 8.5 GB over four tiles.
 
+## Step 3: tiles
+
+Built on 2026-12-06, for any model that takes one tile size:
+
+- **`repixel-tiling`:**
+  - `Windows` and `plan_windows` place windows as the publisher's pipeline does: a quarter overlap, the first at 0,
+    and one more flush with the end when the steps fall short.
+  - `pad_edges` repeats the last column and row of a picture smaller than a window.
+  - `Blend::add_hann` weights each window by a Hann window kept at full weight on the half of each side that lies on
+    the picture's border.
+- **`repixel-enhancement`:** a `TileRunner` that answers `windows()` is tiled this way.
+  - Each pass is padded to at least one window, blended and cropped back.
+  - Upscaling, repair and the face path share the one plan.
+  - A picture that fits one window gives the same result tiled and whole.
+- **Checked against the publisher's own tiling.** Its `__call__` ran with the model step replaced by tiles drawn with
+  integer arithmetic, different in every window, so positions, weights, padding and cropping all show in the result.
+  - The cases: twelve windows at 4×, a picture smaller than one window, and one padded in height with two windows
+    across at 2×.
+  - RePixel's blend matches within one level, the publisher truncating where RePixel rounds.
+  - With the border halves not held at full weight, or a wrong stride, it is off by 245 levels or more.
+- **Not run:** the real model over a picture of several windows. The per-tile result is checked (step 2) and so is
+  the tiling, and the two meet in step 5, when the model is wired into the pipeline.
+
+## Step 4: install
+
+Built on 2026-12-06, with the owner's decisions 1 ("Fine detail"), 3 (16 GB) and 5 (convert, then delete):
+
+- **The 8-bit file.** `quantize_transformer` (in `repixel-upscale-diffusion`) writes RePixel's own file.
+  - It is an ordinary safetensors file: each block's linear weights are stored as Q8_0 blocks (`U8`, 34 bytes per
+    32 values) and every other tensor is copied exactly.
+  - Converting is deterministic, so the result is pinned like a download: 4 243 530 488 bytes, SHA-256
+    `563df6ae…0e708`. Two conversions gave the same file.
+  - From the 7.9 GB original it took 6–8 s on the processor and 310 MB of memory.
+  - The runner reads this file through the same checked reader as the publisher's. It gives exactly the picture that
+    quantizing as the file is read gives, and loading 4.2 GB instead of quantizing 7.9 GB shortened the real-model
+    test from 251 s to 185 s.
+- **The tool.** `upscale-fine-detail` ("Upscale with fine detail") has its three pinned files on Hugging Face: the
+  transformer, its configuration and the VAE, each checked by size and SHA-256 (the configuration's pin was checked
+  against the file served there).
+  - The runner's engine (`candle-burn`) is registered with the shared client.
+  - The tool is marked Planned until the app offers it (step 5).
+- **The download** goes through the shared downloader, which resumes an interrupted file from its `.part`.
+  - Before anything is fetched, RePixel refuses a computer under 16 GB of memory (read with `sysctl hw.memsize`), or
+    one without disk for what it will write plus 0.5 GB.
+  - Once the 8-bit file is in place, the 7.9 GB original is not fetched again.
+- **The install:**
+  - checks every file;
+  - converts to a temporary name and checks the result against its pin before moving it into place;
+  - loads the model once on the graphics card;
+  - deletes RePixel's own downloaded copy of the original (a copy elsewhere that the person pointed at stays);
+  - registers the 8-bit file for the tool.
+  
+  From files already on disk it took 49 s and 3.9 GB of memory, end to end.
+
+## Step 5: engine, command line and automation
+
+Built on 2026-12-06:
+
+- **The model.** `UpscaleModel::FineDetail` ("Fine detail") is chosen with `enhance.set_model` and
+  `repixel-cli upscale --model fine-detail`, and downloaded with `models.download`
+  (`repixel-cli models download fine-detail`). It stays out of the panel's list until its interface is built
+  (step 6).
+- **The scales.** A runner can now have several native scales. The pipeline picks the smallest that reaches the size
+  asked for, after any real-detail shrink, and the largest in chained passes beyond 4×. A 1.5× request runs at 2×
+  and is resampled down; 1× restores at the picture's own size.
+- **The strength.** `enhance.set_creativity` (0 to 8, default 4) and `--creativity N` go to every tile as the
+  runner's `creativity` option. Results record the native `scale` and the `creativity`.
+- **The estimate.** `enhance.estimate` reports the model, scale, passes and tiles, worked out by the pipeline's own
+  planning (the tests check it counts the tiles a run makes).
+  - The time per tile is measured in the session, or else the M4's typical 40 s.
+  - Preparing the model adds about 60 s the first time it runs after the app starts.
+  - `repixel-cli upscale` prints it before each fine-detail picture.
+- **Faces.** With face restoration on, restored faces are resampled into a fine-detail result rather than enlarged by
+  the model, which would take minutes a face and could redraw it.
+- **Checked end to end** through the command line, on the real model, from a scratch store:
+  - `models install` of the publisher's file converted and registered it.
+  - Two 384 × 256 pictures at 4× (two windows each) printed "about 2 min (40 s a tile, typical …, and about 60 s to
+    prepare the model first)", then "about 70 s (35 s a tile, measured on this computer)".
+  - Both wrote 1536 × 1024 results with no seam where the windows meet, at 8.5 GB at peak.
+
 ## How it fits RePixel
 
 - **A model of its own in the panel's list**, under a name in our own words (never the model's or the publisher's name
@@ -274,13 +355,11 @@ Each step is one pull request.
    twelve tiles in a row for heat.
 2. **Runner crate**, validated against the publisher's pipeline. Done on 2026-12-06 (see Step 2 above): 47–53 dB
    from it at ×1, ×2 and ×4 (checklist item 5), and the first tile's autotune cut to about a minute.
-3. **Tiles**: the Hann blend and the 1024-px plan. A picture that fits one tile gives the same result tiled and whole.
-4. **Install**:
-   - download from the pinned revision, resumable and checked by size and SHA-256;
-   - convert to 8 bits (seconds, step 1), then delete the 7.9 GB file (decision 5);
-   - register with the shared client;
-   - refuse on machines under 16 GB, or without the disk space.
-5. **Engine, command line and automation**: the model, `enhance.set_creativity`, the estimate.
+3. **Tiles**: the Hann blend and the 1024-px plan. Done on 2026-12-06 (see Step 3 above): within one level of the
+   publisher's own tiling, and a picture that fits one window gives the same result tiled and whole.
+4. **Install.** Done on 2026-12-06 (see Step 4 above): pinned download, conversion to the pinned 8-bit file, the
+   original deleted, the tool registered, and refusals below 16 GB or without the disk space.
+5. **Engine, command line and automation.** Done on 2026-12-06 (see Step 5 above).
 6. **Interface**: list entry, download confirmation, strength slider, progress, notice.
 7. **Documents**: the model-support row and its checklist, hardware-support numbers, the parity checklist, release
    notes.
@@ -299,12 +378,12 @@ Each step is one pull request.
 
 ## Decisions for the repository owner
 
-1. **The model's name in the panel.** Proposals: "Fine detail", "Rebuild detail". It must be checked against
-   standards/naming.md and recorded in [feature-names.md](../feature-names.md) before release.
-2. **The strength control's name and labels.**
-3. **Minimum memory**: 16 GB (recommended) or 24 GB.
+1. **The model's name in the panel.** Decided on 2026-12-06: **Fine detail**, its tool "Upscale with fine detail".
+   Plain words, like the other models' names, recorded in [feature-names.md](../feature-names.md); the trademark
+   check before release still applies.
+2. **The strength control's name and labels.** Open.
+3. **Minimum memory.** Decided on 2026-12-06: **16 GB**.
 4. **Download confirmation**: a confirm window for a download this size (recommended), or decision 0007's one click.
-5. **The BF16 file.** Quantizing as the file is read costs nothing measurable (step 1), so there are two ways:
-   - convert once on install and delete the BF16 file (recommended): 4.2 GB on disk, but RePixel writes its own
-     8-bit file;
-   - keep the BF16 file and quantize at each load: 7.9 GB on disk, and no conversion step.
+   Open.
+5. **The BF16 file.** Decided on 2026-12-06: **convert once on install, then delete it**. 4.2 GB is kept on disk
+   instead of 7.9 GB; installing needs about 12 GB free for a moment. Memory use is the same either way.

@@ -47,7 +47,22 @@ pub struct Engine {
     saves: HashMap<JobId, SaveTo>,
     /// The enhancement job whose result each export job writes.
     exported_from: HashMap<JobId, JobId>,
+    /// Each model's tile times measured in this session, for estimates.
+    timings: HashMap<UpscaleModel, Timing>,
 }
+
+/// A model's tile times on this computer, in seconds: the first tile of its first run (loading and measuring the
+/// graphics card's work included), and the mean of the others.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Timing {
+    setup: f32,
+    tile: f32,
+}
+
+/// What the fine-detail model takes on a base Apple M4 before anything is measured here, in seconds: a tile, sustained
+/// (docs/design/kandinsky-imagesr.md, step 1), and what the first tile after the app starts adds (step 2).
+const FINE_DETAIL_TILE_SECONDS: f32 = 40.0;
+const FINE_DETAIL_SETUP_SECONDS: f32 = 60.0;
 
 impl Engine {
     /// An engine with an empty queue and default settings.
@@ -66,6 +81,7 @@ impl Engine {
             result_budget: DEFAULT_RESULT_BUDGET,
             saves: HashMap::new(),
             exported_from: HashMap::new(),
+            timings: HashMap::new(),
         }
     }
 
@@ -215,6 +231,13 @@ impl Engine {
                 }
                 Ok(self.change(|s| s.compression = amount))
             }
+            Command::EnhanceSetCreativity { level } => {
+                if level > repixel_core::MAX_CREATIVITY {
+                    return Err(repixel_core::CoreError::InvalidCreativity(level).into());
+                }
+                Ok(self.change(|s| s.creativity = level))
+            }
+            Command::EnhanceEstimate => self.estimate(),
             Command::EnhanceSetDenoise { amount } => {
                 if amount > 100 {
                     return Err(repixel_core::CoreError::InvalidDenoise(amount).into());
@@ -491,6 +514,37 @@ impl Engine {
         Ok(Outcome::OutputSize { source: image.input(), target })
     }
 
+    /// What enlarging the selected image would take: the plan the pipeline would make, and the time where a tile's
+    /// time is known (measured here, or typical for the fine-detail model).
+    fn estimate(&self) -> Result<Outcome, EngineError> {
+        let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
+        let settings = image.settings;
+        let model = settings.model.resolve(self.state.photo_version);
+        let runner = self.runner(settings.model).ok_or(EngineError::Unavailable { command: "enhance.estimate", reason: NO_AI })?;
+        let detail = match settings.detail {
+            repixel_core::SourceDetail::Shrink { factor } => factor,
+            _ => 1,
+        };
+        // A request the picture cannot take is refused as `enhance.run` refuses it; anything else is the model's.
+        let _ = settings.scale.target_for(image.input())?;
+        let work = repixel_enhancement::workload(runner.as_ref(), image.input(), settings.scale, detail).map_err(|e| EngineError::NotReady(e.to_string()))?;
+        let measured = self.timings.get(&model).copied();
+        let typical = (model == UpscaleModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS });
+        let seconds_per_tile = measured.or(typical).map(|t| t.tile);
+        // Once it has run in this session it is loaded and its work measured: no setup again.
+        let setup_seconds = if measured.is_some() { 0.0 } else { typical.map_or(0.0, |t| t.setup) };
+        Ok(Outcome::Estimate {
+            model,
+            scale: work.scale,
+            passes: work.passes,
+            tiles: work.tiles,
+            seconds_per_tile,
+            measured: measured.is_some(),
+            setup_seconds,
+            seconds: seconds_per_tile.map(|t| t * work.tiles as f32 + setup_seconds),
+        })
+    }
+
     fn models_status(&self) -> Outcome {
         Outcome::ModelsStatus {
             models: UpscaleModel::EVERY.iter().map(|&m| (m, self.availability(m))).collect(),
@@ -622,6 +676,7 @@ impl Engine {
         let model = settings.model.resolve(self.state.photo_version);
         let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
+        let creativity = settings.creativity_level();
         let task = Task::Enhance(EnhanceTask {
             path,
             request,
@@ -631,6 +686,7 @@ impl Engine {
             faces,
             sharpen,
             denoise,
+            creativity,
             repair,
             crop: image.crop,
             orientation: image.orientation,
@@ -793,7 +849,29 @@ impl Engine {
         let image_of_job = job.image;
         let mut save = None;
         match update {
-            Update::Enhanced { image, result, model, seconds, detail, passes, faces, crop, orientation, straighten, .. } => {
+            Update::Enhanced {
+                image,
+                result,
+                which,
+                model,
+                scale,
+                creativity,
+                first_tile_seconds,
+                tile_seconds,
+                seconds,
+                detail,
+                passes,
+                faces,
+                crop,
+                orientation,
+                straighten,
+                ..
+            } => {
+                // The first run's first tile carries the preparing; later runs keep that and refresh the tile time.
+                if let Some(tile) = tile_seconds {
+                    let setup = self.timings.get(&which).map_or_else(|| first_tile_seconds.map_or(0.0, |f| (f - tile).max(0.0)), |t| t.setup);
+                    self.timings.insert(which, Timing { setup, tile });
+                }
                 // An image removed while its job ran keeps no result.
                 if let Some(entry) = self.state.images.iter_mut().find(|i| i.id == image) {
                     let (width, height) = (result.dimensions.width(), result.dimensions.height());
@@ -802,6 +880,8 @@ impl Engine {
                         width,
                         height,
                         model,
+                        scale,
+                        creativity: creativity.and_then(|c| u8::try_from(c).ok()),
                         seconds,
                         detail,
                         passes,
@@ -1128,6 +1208,88 @@ mod tests {
             }
             Ok(Box::new(Tile { out: Some((out, w * s, h * s)), hold: self.hold, cancelled: Arc::new(AtomicBool::new(false)) }))
         }
+    }
+
+    /// A stand-in for the fine-detail model: scales 1, 2 and 4 with one 24-px output tile (so windows of 24, 12 or 6
+    /// px in), nearest neighbour, and the side and strength each tile was started with.
+    #[derive(Default)]
+    struct Windowed {
+        seen: std::sync::Mutex<Vec<(u32, Option<u32>)>>,
+    }
+
+    impl repixel_enhancement::TileRunner for Windowed {
+        fn ready(&self) -> Result<String, String> {
+            Ok("Stand-in fine detail".into())
+        }
+
+        fn context(&self) -> u32 {
+            0
+        }
+
+        fn max_tile_pixels(&self) -> u64 {
+            24 * 24
+        }
+
+        fn scale(&self) -> u32 {
+            4
+        }
+
+        fn blends(&self) -> bool {
+            true
+        }
+
+        fn scales(&self) -> Vec<u32> {
+            vec![1, 2, 4]
+        }
+
+        fn windows(&self) -> Option<repixel_enhancement::Windows> {
+            self.windows_at(4)
+        }
+
+        fn windows_at(&self, scale: u32) -> Option<repixel_enhancement::Windows> {
+            Some(repixel_enhancement::Windows::quarter_overlap(24 / scale))
+        }
+
+        fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+            self.start_with(rgb, w, h, &repixel_enhancement::TileOptions::default())
+        }
+
+        fn start_with(
+            &self,
+            rgb: Vec<u8>,
+            w: u32,
+            h: u32,
+            options: &repixel_enhancement::TileOptions,
+        ) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+            self.seen.lock().unwrap().push((w, options.creativity));
+            Nearest { scale: 24 / w, hold: false, ready: Ok(String::new()) }.start(rgb, w, h)
+        }
+    }
+
+    #[test]
+    fn the_fine_detail_strength_is_checked_carried_to_every_tile_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(Windowed::default());
+        let mut e = Engine::new(Services::standard(None).with_upscaler_for(UpscaleModel::FineDetail, runner.clone()));
+        e.execute(Command::FileOpen { paths: vec![real_png(dir.path(), "a", 20, 14)] }).unwrap();
+        assert!(matches!(e.execute(Command::EnhanceSetCreativity { level: 9 }), Err(EngineError::Invalid(_))), "past the strongest level");
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::FineDetail }).unwrap();
+        e.execute(Command::EnhanceSetCreativity { level: 6 }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        let Outcome::Estimate { scale, tiles, measured, setup_seconds, seconds, .. } = e.execute(Command::EnhanceEstimate).unwrap() else {
+            panic!("an estimate")
+        };
+        assert_eq!(scale, 2, "the smallest native scale that reaches 2×");
+        assert!(!measured && setup_seconds > 0.0 && seconds.is_some(), "before any run: the typical figure, with the model's preparing");
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        let seen = runner.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), tiles as usize, "the estimate counted the tiles that ran");
+        assert!(seen.iter().all(|&s| s == (12, Some(6))), "whole 2× windows, each with the strength: {seen:?}");
+        let info = e.state().selected_image().and_then(|i| i.result.clone()).unwrap();
+        assert_eq!((info.scale, info.creativity), (2, Some(6)), "the result says how it was made");
+        let Outcome::Estimate { measured, setup_seconds, .. } = e.execute(Command::EnhanceEstimate).unwrap() else { panic!("an estimate") };
+        assert!(measured && setup_seconds == 0.0, "after a run: measured here, and the model is ready");
     }
 
     fn started(outcome: Result<Outcome, EngineError>) -> JobId {

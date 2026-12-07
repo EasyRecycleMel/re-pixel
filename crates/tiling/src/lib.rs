@@ -6,6 +6,12 @@
 //! picture's border see the border exactly as the whole picture does. No blending is needed, so blending cannot
 //! hide a coordinate or padding mistake (the tests compare against a whole-picture run).
 //!
+//! Two kinds of model cannot be tiled exactly. One normalises over its whole tile; its tiles are blended across their
+//! context with a linear fade ([`Blend::add`]). The other takes only one tile size and draws detail of its own (a
+//! diffusion model): it runs on fixed square windows that overlap by a quarter ([`plan_windows`]), a picture smaller
+//! than a window is padded by repeating its edge ([`pad_edges`]) and cropped after, and the windows are blended by a
+//! Hann window kept at full weight on the picture's border ([`Blend::add_hann`]).
+//!
 //! The crate knows nothing about models or pixel formats beyond interleaved 8-bit channels: a runner supplies the
 //! tile size, the context and the scale, and runs each tile.
 
@@ -60,6 +66,8 @@ pub enum TileError {
     TooLarge,
     /// A buffer is not the size its dimensions say.
     BufferSize { expected: usize, got: usize },
+    /// Windows that would leave gaps, or a picture smaller than its window (pad it first).
+    Window,
 }
 
 impl std::fmt::Display for TileError {
@@ -68,6 +76,7 @@ impl std::fmt::Display for TileError {
             TileError::Empty => write!(f, "a picture, tile or scale of zero"),
             TileError::TooLarge => write!(f, "the result is too large"),
             TileError::BufferSize { expected, got } => write!(f, "a buffer of {got} bytes where {expected} were expected"),
+            TileError::Window => write!(f, "windows that leave gaps, or a picture smaller than its window"),
         }
     }
 }
@@ -135,6 +144,82 @@ fn axis(len: u32, window: u32, context: u32) -> Vec<((u32, u32), (u32, u32))> {
         start += length;
     }
     out
+}
+
+/// Fixed square windows for a model that takes one tile size: each window's side, and the step between windows, in
+/// source pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Windows {
+    pub side: u32,
+    pub stride: u32,
+}
+
+impl Windows {
+    /// Windows of `side` that overlap by a quarter of a window.
+    pub fn quarter_overlap(side: u32) -> Windows {
+        Windows { side, stride: (side / 4 * 3 + side % 4 * 3 / 4).max(1) }
+    }
+}
+
+/// Where windows of `side` start along an axis of `len`, `stride` apart: the first at 0 and, when the steps fall short,
+/// one more flush with the end.
+fn starts(len: u32, side: u32, stride: u32) -> Vec<u32> {
+    if len <= side {
+        return vec![0];
+    }
+    let mut out: Vec<u32> = (0..len - side).step_by(stride as usize).collect();
+    if out.last().is_some_and(|&s| s + side < len) {
+        out.push(len - side);
+    }
+    out
+}
+
+/// The windows covering a `width × height` picture at least one window wide and tall (pad a smaller one with
+/// [`pad_edges`] first), in reading order. Each tile's input is a whole window, and so is its core: blended tiles keep
+/// all of their output.
+pub fn plan_windows(width: u32, height: u32, windows: Windows) -> Result<Vec<Tile>, TileError> {
+    let Windows { side, stride } = windows;
+    if width == 0 || height == 0 || side == 0 {
+        return Err(TileError::Empty);
+    }
+    if stride == 0 || stride > side || width < side || height < side {
+        return Err(TileError::Window);
+    }
+    let (xs, ys) = (starts(width, side, stride), starts(height, side, stride));
+    let mut tiles = Vec::with_capacity(xs.len() * ys.len());
+    for &y in &ys {
+        for &x in &xs {
+            let rect = Rect { x, y, w: side, h: side };
+            tiles.push(Tile { core: rect, input: rect });
+        }
+    }
+    Ok(tiles)
+}
+
+/// `src` (`width × height`, `channels` bytes per pixel) grown to at least `min_width × min_height` by repeating its
+/// last column to the right and its last row downward. Returns the pixels and their size; a picture already that
+/// large comes back as it is.
+pub fn pad_edges(src: &[u8], width: u32, height: u32, channels: usize, min_width: u32, min_height: u32) -> Result<(Vec<u8>, u32, u32), TileError> {
+    let expected = buffer_len(width, height, channels)?;
+    if src.len() != expected {
+        return Err(TileError::BufferSize { expected, got: src.len() });
+    }
+    if width == 0 || height == 0 {
+        return Err(TileError::Empty);
+    }
+    let (pw, ph) = (width.max(min_width), height.max(min_height));
+    let mut out = Vec::with_capacity(buffer_len(pw, ph, channels)?);
+    let row = width as usize * channels;
+    for y in 0..ph {
+        let start = y.min(height - 1) as usize * row;
+        let line = src.get(start..start + row).ok_or(TileError::TooLarge)?;
+        out.extend_from_slice(line);
+        let last = line.get(row - channels..).ok_or(TileError::TooLarge)?;
+        for _ in width..pw {
+            out.extend_from_slice(last);
+        }
+    }
+    Ok((out, pw, ph))
 }
 
 /// The pixels of `rect` from an interleaved `width`-wide picture with `channels` bytes per pixel.
@@ -223,6 +308,38 @@ impl Blend {
         };
         let wx = axis(ow, tile.input.x > 0, tile.input.x + tile.input.w < source.0);
         let wy = axis(oh, tile.input.y > 0, tile.input.y + tile.input.h < source.1);
+        self.add_weighted(tile, scale, &wx, &wy, output)
+    }
+
+    /// Adds `tile`'s model output (`output`, the tile's input rect at `scale`) weighted by a Hann window along each
+    /// axis, `0.5 − 0.5·cos(2πi/n)` over the output's `n` pixels, except that the half of each side lying on the
+    /// picture's border keeps full weight. `source` is the picture's size. Windows overlapping by a quarter then pass
+    /// smoothly from one to the next, and the picture's border keeps its own window's pixels.
+    pub fn add_hann(&mut self, tile: &Tile, scale: u32, source: (u32, u32), output: &[u8]) -> Result<(), TileError> {
+        let (ow, oh) = (tile.input.w * scale, tile.input.h * scale);
+        let expected = buffer_len(ow, oh, self.channels)?;
+        if output.len() != expected {
+            return Err(TileError::BufferSize { expected, got: output.len() });
+        }
+        let hann = |n: u32, near_border: bool, far_border: bool| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    if (near_border && i < n / 2) || (far_border && i >= n / 2) {
+                        1.0
+                    } else {
+                        (0.5 - 0.5 * (std::f64::consts::TAU * f64::from(i) / f64::from(n)).cos()) as f32
+                    }
+                })
+                .collect()
+        };
+        let wx = hann(ow, tile.input.x == 0, tile.input.x + tile.input.w >= source.0);
+        let wy = hann(oh, tile.input.y == 0, tile.input.y + tile.input.h >= source.1);
+        self.add_weighted(tile, scale, &wx, &wy, output)
+    }
+
+    /// Adds `output` (the tile's input rect at `scale`, checked by the caller) weighted by `wx[x] · wy[y]`.
+    fn add_weighted(&mut self, tile: &Tile, scale: u32, wx: &[f32], wy: &[f32], output: &[u8]) -> Result<(), TileError> {
+        let ow = tile.input.w * scale;
         let (x0, y0) = ((tile.input.x * scale) as usize, (tile.input.y * scale) as usize);
         let c = self.channels;
         for (dy, &wyv) in wy.iter().enumerate() {
@@ -373,8 +490,62 @@ mod tests {
         assert_eq!(plan_uniform(10, 10, 4, 2), Err(TileError::Empty), "a window with no room for a core");
     }
 
+    /// A stand-in model whose output pixel (at `scale`) depends on its own input pixel only: every window agrees on
+    /// every pixel, so blended windows must give the whole-picture run exactly, wherever they fall.
+    fn pointwise(src: &[u8], w: u32, h: u32, scale: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity((w * scale * h * scale) as usize);
+        for oy in 0..h * scale {
+            for ox in 0..w * scale {
+                out.push(src[((oy / scale) * w + ox / scale) as usize].wrapping_mul(7).wrapping_add(3));
+            }
+        }
+        out
+    }
+
+    /// `src` run in quarter-overlapping windows of `side`: padded, blended with the Hann window and cropped back.
+    fn windowed(src: &[u8], w: u32, h: u32, side: u32, scale: u32) -> Vec<u8> {
+        let (padded, pw, ph) = pad_edges(src, w, h, 1, side, side).unwrap();
+        let mut blend = Blend::new(pw * scale, ph * scale, 1).unwrap();
+        for t in plan_windows(pw, ph, Windows::quarter_overlap(side)).unwrap() {
+            let input = extract(&padded, pw, ph, 1, t.input).unwrap();
+            blend.add_hann(&t, scale, (pw, ph), &pointwise(&input, side, side, scale)).unwrap();
+        }
+        extract(&blend.finish(), pw * scale, ph * scale, 1, Rect { x: 0, y: 0, w: w * scale, h: h * scale }).unwrap()
+    }
+
+    #[test]
+    fn padding_repeats_the_last_column_and_row() {
+        let src = picture(3, 2);
+        let (padded, pw, ph) = pad_edges(&src, 3, 2, 1, 5, 4).unwrap();
+        assert_eq!((pw, ph), (5, 4));
+        assert_eq!(extract(&padded, 5, 4, 1, Rect { x: 0, y: 0, w: 3, h: 2 }).unwrap(), src, "the picture is kept");
+        for y in 0..4 {
+            let last = padded[(y.min(1) * 5 + 2) as usize];
+            assert!((3..5).all(|x| padded[(y * 5 + x) as usize] == last), "row {y} repeats its last pixel");
+        }
+        assert_eq!(padded[15..20], padded[5..10], "the last row repeats downward");
+        assert_eq!(pad_edges(&src, 3, 2, 1, 2, 2).unwrap().0, src, "a picture already large enough is left as it is");
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+
+        #[test]
+        fn hann_blended_windows_of_a_pointwise_model_give_the_whole_run(w in 1u32..70, h in 1u32..70, side in 2u32..24, scale in 1u32..4) {
+            let src = picture(w, h);
+            prop_assert_eq!(windowed(&src, w, h, side, scale), pointwise(&src, w, h, scale));
+        }
+
+        #[test]
+        fn windows_cover_the_picture_and_end_flush_with_it(len in 1u32..400, side in 1u32..64, shorter in 0u32..64) {
+            let stride = side.saturating_sub(shorter).max(1);
+            let len = len.max(side);
+            let tiles = plan_windows(len, side, Windows { side, stride }).unwrap();
+            prop_assert!(tiles.iter().all(|t| t.input.w == side && t.input.h == side && t.input.x + side <= len));
+            prop_assert_eq!(tiles[0].input.x, 0);
+            prop_assert_eq!(tiles[tiles.len() - 1].input.x + side, len);
+            prop_assert!(tiles.windows(2).all(|p| p[1].input.x > p[0].input.x && p[1].input.x - p[0].input.x <= stride));
+        }
 
         #[test]
         fn uniform_tiling_with_enough_context_is_exact(w in 1u32..60, h in 1u32..60, core in 1u32..16, radius in 0i64..4, scale in 1u32..4) {

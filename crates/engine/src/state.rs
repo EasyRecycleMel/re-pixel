@@ -121,6 +121,12 @@ pub struct ResultInfo {
     pub height: u32,
     /// The model's name.
     pub model: String,
+    /// The native scale the model ran at (1, 2 or 4).
+    #[serde(default)]
+    pub scale: u32,
+    /// The fine-detail model's strength, 0 to 8; absent for a model that takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creativity: Option<u8>,
     /// How long the job took, decoding included, in seconds.
     pub seconds: f32,
     /// How many times the picture was shrunk to its real detail first (1: not shrunk).
