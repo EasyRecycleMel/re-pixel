@@ -371,7 +371,7 @@ fn images(ui: &mut Ui, app: &mut RePixelApp, rect: Rect) {
 }
 
 /// The view bar under the viewport: the arrow that shows or hides the image list, opening images and the image count
-/// at the start; the comparison, Fit on Screen and the zoom at the end.
+/// at the start; the comparison, Fit on Screen, the zoom and the button that shows or hides the side panel at the end.
 fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let state = app.engine().state();
@@ -395,6 +395,8 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     let mut open = None;
     let list_shown = app.queue_shown();
     let mut toggle_list = false;
+    let side_shown = app.side_shown();
+    let mut toggle_side = false;
     let _ = Bar::new(tr.t("View"), BarKind::Options)
         .trailing(|ui, _| {
             let out = Segmented::new(tr.t("Compare"), Bind::given(current), &entries).enabled(has_image).show(ui);
@@ -405,6 +407,13 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
             }
             if let Some(document) = document {
                 zoom_row(ui, &tr.t("Zoom"), &mut view, document);
+            }
+            Divider::vertical().show(ui);
+            // At the end nearest the side panel, as the image list's arrow is at the start.
+            let label = if side_shown { "Hide Side Panel" } else { "Show Side Panel" };
+            let side = IconButton::new(IconId::new("panel_right")).label(tr.t(label)).enabled(count > 0).show(ui);
+            if side.clicked() {
+                toggle_side = true;
             }
         })
         .show(ui, |ui, _| {
@@ -437,6 +446,9 @@ fn view_bar(ui: &mut Ui, app: &mut RePixelApp) {
     }
     if toggle_list {
         app.run_command(&PanelCommands::Queue.into());
+    }
+    if toggle_side {
+        app.run_command(&PanelCommands::Enhancement.into());
     }
 }
 

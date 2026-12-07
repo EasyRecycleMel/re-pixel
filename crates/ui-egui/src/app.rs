@@ -579,9 +579,10 @@ impl RePixelApp {
         self.engine.state().selected.is_some_and(|id| self.engine.result(id).is_some())
     }
 
-    /// Whether the settings column at the end edge shows.
+    /// Whether the settings column at the end edge shows: while images are open and it was not hidden. With no image
+    /// open it stays hidden, so the empty window is all viewport; opening images shows it again.
     pub(crate) fn side_shown(&self) -> bool {
-        self.settings.get().interface.side_panel
+        self.settings.get().interface.side_panel && !self.engine.state().images.is_empty()
     }
 
     /// Whether the image list under the viewport shows: while images are open and it was not hidden. With no image
@@ -617,7 +618,7 @@ impl RePixelApp {
             states.push((command.into(), enabled, Some(state.comparison == mode)));
         }
         let interface = &self.settings.get().interface;
-        states.push((PanelCommands::Enhancement.into(), true, Some(interface.side_panel)));
+        states.push((PanelCommands::Enhancement.into(), !state.images.is_empty(), Some(interface.side_panel && !state.images.is_empty())));
         states.push((PanelCommands::Queue.into(), !state.images.is_empty(), Some(interface.queue && !state.images.is_empty())));
         let ready = matches!(self.upscale(), Availability::Ready { .. });
         let run = ready && self.engine.check(&Command::EnhanceRunSelection { save: None }).is_ok();

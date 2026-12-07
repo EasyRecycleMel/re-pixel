@@ -55,7 +55,8 @@ pub enum CompareCommands {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "panels")]
 pub enum PanelCommands {
-    /// The settings column at the end edge: model, size, faces, export, image facts, Enhance and Export.
+    /// The settings column at the end edge: model, size, faces, export, image facts, Enhance and Export. Hidden while
+    /// no image is open.
     #[command(label = "Enhancement")]
     Enhancement,
     /// The image list under the viewport.

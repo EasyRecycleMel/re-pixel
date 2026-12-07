@@ -72,10 +72,28 @@ fn settle_until(fixture: &mut Fixture, done: impl Fn(&[String]) -> bool) -> Vec<
     texts(fixture)
 }
 
-/// Opens the settings section titled `title`: Size, Adjustments and Faces start closed.
+/// Opens the settings section titled `title`: Size, Adjustments and Faces start closed. The image list may have a
+/// column of the same name; the section is the one in the settings column, at the end edge.
 fn open_section(fixture: &mut Fixture, title: &str) {
-    let header = fixture.by_label(title).unwrap_or_else(|| panic!("the panel has a {title} section"));
+    let tree = fixture.tree();
+    let header = tree
+        .keys()
+        .into_iter()
+        .filter(|&k| craft::ui::testing::access::name(tree, k) == Some(title) && craft::ui::testing::access::is_interactive(tree, k))
+        .filter_map(|k| fixture.target(k))
+        .max_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x))
+        .unwrap_or_else(|| panic!("the panel has a {title} section"));
     fixture.click(&header).settle();
+}
+
+/// Opens a small picture and waits for it to show: the side panel shows only while an image is open. The picture
+/// lives in the returned folder.
+fn open_an_image(fixture: &mut Fixture, app: &Shared) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    dispatch(app, Command::FileOpen { paths: vec![path] });
+    settle_until(fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    dir
 }
 
 fn dispatch(app: &Shared, command: Command) {
@@ -192,7 +210,8 @@ fn settings_and_the_hidden_regions_survive_a_restart() {
     {
         let (mut fixture, app) = window_with(Some(store));
         fixture.settle();
-        assert!(texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column shows at first");
+        let _picture = open_an_image(&mut fixture, &app);
+        assert!(texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column shows once an image is open");
         run(&app, PanelCommands::Enhancement);
         fixture.settle();
         assert!(!texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column is hidden");
@@ -202,7 +221,8 @@ fn settings_and_the_hidden_regions_survive_a_restart() {
     assert!(!store.get().interface.side_panel, "the hidden settings column was saved");
     let (mut fixture, app) = window_with(Some(store));
     fixture.settle();
-    assert!(!texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column is still hidden");
+    let _picture = open_an_image(&mut fixture, &app);
+    assert!(!texts(&fixture).iter().any(|t| t == "AI Model"), "the settings column is still hidden, an image open");
     let app = app.borrow();
     let app = app.as_ref().unwrap();
     assert_eq!(app.settings().interface.appearance, "light");
@@ -477,6 +497,7 @@ fn the_panel_chooses_the_model_and_the_real_detail() {
 #[test]
 fn a_model_that_is_not_installed_downloads_in_one_click() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let _picture = open_an_image(&mut fixture, &app);
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Download Web photo")));
     let label = shown.iter().find(|s| s.starts_with("Download Web photo")).cloned().expect("the model that is not installed offers its download");
     assert!(label.ends_with("MB)"), "the button says how much it fetches: {label}");
@@ -492,6 +513,7 @@ fn a_model_that_is_not_installed_downloads_in_one_click() {
 #[test]
 fn the_fine_detail_model_says_what_it_is_and_its_download_shows_what_it_needs_first() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let _picture = open_an_image(&mut fixture, &app);
     let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Download Fine detail")));
     assert!(shown.iter().any(|t| t == "Slow \u{b7} draws new detail"), "the list says it is slow and generative: {shown:?}");
     let label = shown.iter().find(|s| s.starts_with("Download Fine detail")).cloned().expect("its download is offered");
@@ -561,6 +583,7 @@ impl repixel_enhancement::FaceRestorer for NoFaces {
 #[test]
 fn without_the_face_model_the_panel_offers_its_download_and_shows_its_terms_before_it() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let _picture = open_an_image(&mut fixture, &app);
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Faces"));
     open_section(&mut fixture, "Faces");
     let download = fixture.by_label("Download Face Model\u{2026}").expect("the panel offers the face model's download");
@@ -586,6 +609,7 @@ fn without_the_face_model_the_panel_offers_its_download_and_shows_its_terms_befo
 #[test]
 fn with_the_face_model_restore_faces_is_switched_on_from_the_panel() {
     let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)).with_faces(Arc::new(NoFaces)), None);
+    let _picture = open_an_image(&mut fixture, &app);
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Faces"));
     open_section(&mut fixture, "Faces");
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Face stand-in"));
@@ -655,7 +679,8 @@ fn split_shows_the_original_left_of_the_divider_and_space_held_shows_it_whole() 
 
 #[test]
 fn adjustments_offer_denoise_only_for_the_general_model() {
-    let (mut fixture, _app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let _picture = open_an_image(&mut fixture, &app);
     settle_until(&mut fixture, |t| t.iter().any(|s| s == "Adjustments"));
     open_section(&mut fixture, "Adjustments");
     let denoise = |fixture: &Fixture| texts(fixture).iter().any(|t| t.contains("Denoise"));
@@ -810,4 +835,23 @@ fn the_picture_shows_the_systems_open_hand_and_its_closed_hand_while_dragged() {
     assert!(matches!(cursor(&fixture), Some(Cursor::System(CursorIcon::Grabbing))), "while dragged, its closed hand: {:?}", cursor(&fixture));
     fixture.release_at(at + by).settle();
     assert!(matches!(cursor(&fixture), Some(Cursor::System(CursorIcon::Grab))), "let go, the open hand again: {:?}", cursor(&fixture));
+}
+
+#[test]
+fn the_side_panel_waits_for_an_image_and_its_button_hides_and_shows_it() {
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    fixture.settle();
+    let panel = |fixture: &Fixture| texts(fixture).iter().any(|t| t == "AI Model");
+    assert!(!panel(&fixture), "with no image open the window is all viewport");
+    let show = fixture.by_label("Show Side Panel").expect("the view bar has the side panel's button");
+    fixture.click(&show).settle();
+    assert!(!panel(&fixture), "with no image the button does nothing");
+    let _picture = open_an_image(&mut fixture, &app);
+    assert!(panel(&fixture), "an opened image brings the side panel");
+    let hide = fixture.by_label("Hide Side Panel").expect("the button now hides it");
+    fixture.click(&hide).settle();
+    assert!(!panel(&fixture), "hidden by its button");
+    let show = fixture.by_label("Show Side Panel").expect("and then shows it");
+    fixture.click(&show).settle();
+    assert!(panel(&fixture), "shown again by its button");
 }

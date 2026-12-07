@@ -111,10 +111,10 @@ zoom and document readout, the queue position, AI availability) and, under a dro
 height, a view bar (`Bar`: the arrow that hides or shows the image list, Open Images and Open
 Folder with the image count; the comparison as icon segments, Fit on Screen, Zoom Out, a zoom slider and Zoom In;
 not the framework's `NavigatorZoomRow`, whose typed zoom field keeps Tab, see
-[dependency-compatibility.md](dependency-compatibility.md#the-zoom-field-keeps-tab))
-and the image list at its foot (a framework `Table`: a check box, thumbnail and name, original size, scale, output
+[dependency-compatibility.md](dependency-compatibility.md#the-zoom-field-keeps-tab);
+and at its end the button that hides or shows the settings column) and the image list at its foot (a framework `Table`: a check box, thumbnail and name, original size, scale, output
 size, model, faces, status and a remove button per row). Enhance sits in the viewport's bottom-right corner. The
-settings column at the end edge holds the framework `Navigator` over the selected image and a `Panel` whose body
+settings column at the end edge (hidden while no image is open, as the image list is) holds the framework `Navigator` over the selected image and a `Panel` whose body
 scrolls (the image's size and output size, then `Section`s for the model, size, adjustments, faces and the image's
 facts) with Export pinned in its footer; Export opens a framework `Dialog` with the export choices (format and
 quality, name suffix, folder). The Window menu shows or hides the settings column and the image list; the image list's height is kept in the
