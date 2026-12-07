@@ -43,6 +43,8 @@ pub(crate) struct EnhanceTask {
     pub denoise: Option<f32>,
     /// The fine-detail model's strength (0 to 8), or `None` for another model.
     pub creativity: Option<u32>,
+    /// What a tile is expected to take, and the preparing before the first, for the time left; `None` when unknown.
+    pub expected: Option<Timing>,
     /// The compression repair's strength (0 to 1) before enlarging; `None` when it is off.
     pub repair: Option<f32>,
     /// The part of the source that is enhanced, in the turned picture's pixels; the whole source when `None`.
@@ -51,6 +53,14 @@ pub(crate) struct EnhanceTask {
     pub orientation: repixel_core::Orientation,
     /// The fine turn that levels it, after `orientation` and before the crop.
     pub straighten: repixel_core::Straighten,
+}
+
+/// A model's tile times on this computer, in seconds: the preparing its first tile adds (loading and measuring the
+/// graphics card's work), and a tile after that.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Timing {
+    pub setup: f32,
+    pub tile: f32,
 }
 
 /// One job for the worker.
@@ -63,8 +73,8 @@ pub(crate) struct Work {
 
 /// What the worker reports.
 pub(crate) enum Update {
-    /// Started or advanced: `done` of `total` units.
-    Progress { job: JobId, done: u32, total: u32 },
+    /// Started or advanced: `done` of `total` units, and about how many seconds are left where that is known.
+    Progress { job: JobId, done: u32, total: u32, left: Option<f32> },
     /// An enhancement finished.
     Enhanced {
         job: JobId,
@@ -211,7 +221,7 @@ fn run(work: Work, runners: &Runners, report: &Sender<Update>, waker: Option<&Wa
         send(Update::Cancelled { job });
         return;
     }
-    send(Update::Progress { job, done: 0, total: 0 });
+    send(Update::Progress { job, done: 0, total: 0, left: None });
     let update = match work.task {
         Task::Enhance(task) => match work.image {
             Some(image) => enhance(job, image, &task, runners, &work.cancel, &send),
@@ -220,7 +230,12 @@ fn run(work: Work, runners: &Runners, report: &Sender<Update>, waker: Option<&Wa
         Task::Download { inference, what, accepted } => {
             // Progress in KiB, so a large model fits the counters.
             let mut progress = |done: u64, total: u64| {
-                send(Update::Progress { job, done: u32::try_from(done / 1024).unwrap_or(u32::MAX), total: u32::try_from(total / 1024).unwrap_or(u32::MAX) })
+                send(Update::Progress {
+                    job,
+                    done: u32::try_from(done / 1024).unwrap_or(u32::MAX),
+                    total: u32::try_from(total / 1024).unwrap_or(u32::MAX),
+                    left: None,
+                })
             };
             match inference.download(what, accepted, &work.cancel, &mut progress) {
                 Ok(installed) => Update::Downloaded { job, model: installed.model, bound: installed.bound },
@@ -278,7 +293,7 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
     // Compression repaired first, at the source's size, when it is on; its tiles count before the enlarging ones.
     let repaired = match (task.repair, runners.repair.as_deref()) {
         (Some(strength), Some(repairer)) => {
-            let mut progress = |done: u32, total: u32| send(Update::Progress { job, done, total });
+            let mut progress = |done: u32, total: u32| send(Update::Progress { job, done, total, left: None });
             match repixel_enhancement::repair(repairer, Picture { dimensions: source.dimensions, rgba: &source.rgba }, strength, cancel, &mut progress) {
                 Ok(rgba) => Some(rgba),
                 Err(repixel_enhancement::EnhanceError::Cancelled) => return Update::Cancelled { job },
@@ -293,13 +308,15 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
     // Each tile's seconds, for the estimate of the next run.
     let mut timed: Vec<f32> = Vec::new();
     let mut last = Instant::now();
+    let expected = task.expected;
     let mut progress = |done: u32, total: u32| {
         tiles = total;
         if done as usize > timed.len() {
             timed.push(last.elapsed().as_secs_f32());
         }
         last = Instant::now();
-        send(Update::Progress { job, done, total })
+        let left = time_left(&timed, expected, done, total);
+        send(Update::Progress { job, done, total, left })
     };
     let result = repixel_enhancement::upscale(runner, picture, task.request, task.detail, cancel, &mut progress).and_then(|mut out| {
         // Sharpened before faces go back, so a restored face is not sharpened as well.
@@ -307,7 +324,7 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         let restored = match faces {
             // Faces count after the tiles, one unit each.
             Some((strength, restorer)) => {
-                let mut progress = |done: u32, total: u32| send(Update::Progress { job, done: tiles + done, total: tiles + total });
+                let mut progress = |done: u32, total: u32| send(Update::Progress { job, done: tiles + done, total: tiles + total, left: None });
                 // The fine-detail model would take minutes per face and could redraw it; restored faces are resampled
                 // instead.
                 let enlarger = (task.model != UpscaleModel::FineDetail).then_some(runner);
@@ -344,6 +361,17 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
     }
 }
 
+/// About how many seconds `total - done` tiles have left: the mean of the tiles timed so far after the first (which
+/// carries the preparing), or else the expected time, plus the expected preparing while no tile is done.
+fn time_left(timed: &[f32], expected: Option<Timing>, done: u32, total: u32) -> Option<f32> {
+    let tile = match timed.get(1..) {
+        Some(after) if !after.is_empty() => after.iter().sum::<f32>() / after.len() as f32,
+        _ => expected?.tile,
+    };
+    let setup = if done == 0 { expected.map_or(0.0, |t| t.setup) } else { 0.0 };
+    Some(total.saturating_sub(done) as f32 * tile + setup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +392,7 @@ mod tests {
                 sharpen: 0.0,
                 denoise: None,
                 creativity: None,
+                expected: None,
                 repair: None,
                 crop: None,
                 orientation: repixel_core::Orientation::default(),
@@ -384,5 +413,18 @@ mod tests {
         }
         let order: Vec<u64> = std::iter::from_fn(|| queue.next()).map(|w| w.job.get()).collect();
         assert_eq!(order, [3, 1, 2]);
+    }
+
+    #[test]
+    fn the_time_left_counts_the_preparing_first_then_follows_the_tiles_measured() {
+        let typical = Some(Timing { setup: 60.0, tile: 40.0 });
+        let start = time_left(&[], typical, 0, 4);
+        let after_one = time_left(&[100.0], typical, 1, 4);
+        assert!(start > after_one, "the preparing counts only before the first tile");
+        // Measured tiles faster than the typical one: the next estimate follows them, not the first tile's preparing.
+        let measured = time_left(&[100.0, 20.0], typical, 2, 4);
+        assert!(measured < time_left(&[], typical, 2, 4), "measured tiles replace the typical time");
+        assert_eq!(time_left(&[1.0, 1.0], typical, 4, 4), Some(0.0));
+        assert_eq!(time_left(&[1.0], None, 1, 4), None, "unknown until a second tile is timed");
     }
 }

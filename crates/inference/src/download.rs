@@ -114,6 +114,27 @@ pub fn download_terms(what: Downloadable) -> Result<Download, InferenceError> {
     Ok(Download { files, bytes })
 }
 
+/// What installing `what` needs of this computer where the models folder is not known: every file fetched, and the
+/// free disk not read. [`Inference::download_room`] knows the folder.
+pub fn download_room(what: Downloadable) -> Result<Option<crate::Room>, InferenceError> {
+    room_in(what, None)
+}
+
+/// [`download_room`] for the models folder `models` when known: the files already there are not counted.
+fn room_in(what: Downloadable, models: Option<&Path>) -> Result<Option<crate::Room>, InferenceError> {
+    if what != Downloadable::Upscaler(UpscaleModel::FineDetail) {
+        return Ok(None);
+    }
+    // Sizes only, so asking is quick: the download itself checks every file's SHA-256.
+    let there =
+        |file: &ModelFile| models.is_some_and(|m| std::fs::metadata(m.join(&file.folder).join(&file.filename)).is_ok_and(|f| f.len() == file.size_bytes));
+    let converted = there(&fine_detail_q8_file());
+    let fetched = |f: &&ModelFile| !(converted && f.filename == repixel_upscale_diffusion::TRANSFORMER_FILE) && !there(f);
+    let writes = files(what)?.iter().filter(fetched).map(|f| f.size_bytes).sum::<u64>() + if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
+    let free = models.and_then(crate::room::free_disk);
+    Ok(Some(crate::room::fine_detail_room(crate::room::total_memory(), free, writes)))
+}
+
 /// The upscale model whose download fetches the file at `path` as its main file (the same size and SHA-256), if any.
 pub(crate) fn pinned_upscaler(path: &Path) -> Option<UpscaleModel> {
     let len = std::fs::metadata(path).ok()?.len();
@@ -167,6 +188,18 @@ pub(crate) fn check(path: &Path, file: &ModelFile) -> Result<(), InferenceError>
 }
 
 impl Inference {
+    /// What installing `what` needs of this computer, for a model that needs more than room for its files: the
+    /// fine-detail model's free disk while it converts, and its memory. `None` for the others.
+    pub fn download_room(&self, what: Downloadable) -> Result<Option<crate::Room>, InferenceError> {
+        room_in(what, Some(&self.models))
+    }
+
+    /// Whether `what` is the fine-detail model and RePixel's 8-bit file is already in place and correct.
+    fn fine_detail_converted(&self, what: Downloadable) -> bool {
+        let q8 = fine_detail_q8_file();
+        what == Downloadable::Upscaler(UpscaleModel::FineDetail) && check(&self.models.join(&q8.folder).join(&q8.filename), &q8).is_ok()
+    }
+
     /// Downloads `what`'s files from their publishers into the models folder, checks each against its size and
     /// SHA-256, and installs the model (as [`Inference::install_upscaler`] or [`Inference::install_faces_from`]).
     /// Refused unless `accepted` when a file's terms must be accepted (the face model's). Files already there and
@@ -176,16 +209,12 @@ impl Inference {
         if files.iter().any(|f| f.licence.accept_required) && !accepted {
             return Err(InferenceError::Install("accept the model's terms before downloading it".to_owned()));
         }
-        // Fine detail: once RePixel's 8-bit file is in place the 7.9 GB original is not needed (nor kept) again.
-        let converted = what == Downloadable::Upscaler(UpscaleModel::FineDetail)
-            && check(&self.models.join(&fine_detail_q8_file().folder).join(&fine_detail_q8_file().filename), &fine_detail_q8_file()).is_ok();
-        let skip = |file: &ModelFile| converted && file.filename == repixel_upscale_diffusion::TRANSFORMER_FILE;
-        if what == Downloadable::Upscaler(UpscaleModel::FineDetail) {
-            let missing =
-                |f: &&ModelFile| !skip(f) && std::fs::metadata(self.models.join(&f.folder).join(&f.filename)).map_or(true, |m| m.len() != f.size_bytes);
-            let writes = files.iter().filter(missing).map(|f| f.size_bytes).sum::<u64>() + if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
-            crate::room::fine_detail_fits(crate::room::total_memory(), crate::room::free_disk(&self.models), writes).map_err(InferenceError::Install)?;
+        if let Some(refusal) = self.download_room(what)?.and_then(|room| room.refusal) {
+            return Err(InferenceError::Install(refusal));
         }
+        // Fine detail: once RePixel's 8-bit file is in place the 7.9 GB original is not needed (nor kept) again.
+        let converted = self.fine_detail_converted(what);
+        let skip = |file: &ModelFile| converted && file.filename == repixel_upscale_diffusion::TRANSFORMER_FILE;
         let total: u64 = files.iter().filter(|f| !skip(f)).map(|f| f.size_bytes).sum();
         let downloader = ModelDownloader::new(ModelDownloadConfig::default());
         let mut before = 0u64;

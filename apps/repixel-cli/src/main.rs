@@ -636,7 +636,7 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
         Outcome::Installed { model, bound: false, .. } => format!("installed {model}; upscaling keeps the model already chosen"),
         Outcome::FacesInstalled { model, bound: true } => format!("installed {model}; face restoration uses it"),
         Outcome::FacesInstalled { model, bound: false } => format!("installed {model}; face restoration keeps the model already chosen"),
-        Outcome::Terms { files, bytes } => {
+        Outcome::Terms { files, bytes, needs } => {
             let mut lines = vec![format!("downloads {} from its publishers:", size(*bytes))];
             for f in files {
                 let accept = if f.accept_required { " (must be accepted)" } else { "" };
@@ -648,14 +648,21 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
                     lines.push(format!("    {url}"));
                 }
             }
+            if let Some(needs) = needs {
+                lines.extend(describe_needs(needs));
+            }
             lines.join("\n")
         }
     }
 }
 
-/// A size in decimal units: "349 MB", "233 KB".
+/// A size in decimal units: "8.1 GB", "349 MB", "233 KB".
 fn size(bytes: u64) -> String {
-    if bytes >= 1_000_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.0} KB", bytes as f64 / 1e3) }
+    match bytes {
+        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
+        1_000_000.. => format!("{:.0} MB", bytes as f64 / 1e6),
+        _ => format!("{:.0} KB", bytes as f64 / 1e3),
+    }
 }
 
 /// "ready (Real-ESRGAN General v3 (4×), runs on Metal GPU)" or "unavailable: why".
@@ -671,6 +678,25 @@ fn availability(a: &repixel_engine::Availability) -> String {
 }
 
 /// One line about a job: id, kind, image, state, and what an export wrote.
+/// What installing a large model needs, what this computer has, and how long the model typically takes.
+fn describe_needs(needs: &repixel_engine::Needs) -> Vec<String> {
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    let free = needs.disk_free.map_or_else(String::new, |f| format!(" ({} free)", gb(f)));
+    let here = needs.memory_here.map_or_else(String::new, |m| format!(" (this computer has {} GB)", m >> 30));
+    let mut lines = vec![format!("needs about {} free while installing{free}, and {} GB of memory{here}", gb(needs.disk), needs.memory >> 30)];
+    if let Some(tile) = needs.seconds_per_tile {
+        let mut line = format!("typically about {} a tile on an Apple M4", duration(tile));
+        if let Some(setup) = needs.setup_seconds {
+            line.push_str(&format!(", and about {} to prepare the model on its first run after each start", duration(setup)));
+        }
+        lines.push(line);
+    }
+    if let Some(refusal) = &needs.refusal {
+        lines.push(format!("cannot be installed here: {refusal}"));
+    }
+    lines
+}
+
 fn describe_job(job: &JobEntry) -> String {
     let kind = match job.kind {
         JobKind::Enhance => "enhance",
@@ -679,7 +705,10 @@ fn describe_job(job: &JobEntry) -> String {
     };
     let state = match &job.state {
         JobState::Queued => "queued".to_owned(),
-        JobState::Running { done, total } => format!("running, step {done} of {total}"),
+        JobState::Running { done, total } => match job.seconds_left {
+            Some(left) => format!("running, step {done} of {total}, about {} left", duration(left)),
+            None => format!("running, step {done} of {total}"),
+        },
         JobState::Finished => match (&job.output, job.output_bytes, job.kind) {
             (Some(name), Some(bytes), _) => format!("wrote {name} ({bytes} bytes)"),
             (Some(model), None, JobKind::Download) => format!("installed {model}"),

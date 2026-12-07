@@ -649,8 +649,37 @@ pub enum Outcome {
     Installed { which: UpscaleModel, model: String, bound: bool },
     /// The face model was installed; `bound` says whether the face tool now uses it.
     FacesInstalled { model: String, bound: bool },
-    /// What downloading a model fetches, and on what terms.
-    Terms { files: Vec<FileTerms>, bytes: u64 },
+    /// What downloading a model fetches, and on what terms; for a large model, what installing it needs.
+    Terms {
+        files: Vec<FileTerms>,
+        bytes: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        needs: Option<Needs>,
+    },
+}
+
+/// What installing a large model needs of this computer, what it has, and how long the model typically takes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Needs {
+    /// The free disk the install needs while it converts, in bytes.
+    pub disk: u64,
+    /// The free disk now on the disk that holds the models, where it can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_free: Option<u64>,
+    /// The memory the model needs, in bytes.
+    pub memory: u64,
+    /// This computer's memory, where it can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_here: Option<u64>,
+    /// Why it cannot be installed here, when it cannot; the download is refused with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// What a tile of the result typically takes on an Apple M4, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds_per_tile: Option<f32>,
+    /// What preparing the model adds to its first run after each start, in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_seconds: Option<f32>,
 }
 
 /// One file a download fetches, and the terms its publisher states.

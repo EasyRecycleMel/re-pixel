@@ -20,7 +20,7 @@ mod feature;
 mod room;
 mod tile;
 
-pub use download::{Download, Downloadable, Downloaded, Terms, download_terms};
+pub use download::{Download, Downloadable, Downloaded, Terms, download_room, download_terms};
 pub use faces::FacesInstalled;
 pub use feature::{
     ART_FILE, ART_LABEL, ART_WEIGHTS_FILE, FACE_DETECTOR_FILE, FACE_FILE, FACE_FOLDER, FACE_WEIGHTS_FILE, REPAIR_FILE, REPAIR_LABEL, SOURCE_BYTES, SOURCE_FILE,
@@ -29,7 +29,7 @@ pub use feature::{
 };
 pub use feature::{FINE_DETAIL_LABEL, FINE_DETAIL_Q8_BYTES, FINE_DETAIL_REVISION, fine_detail_feature};
 pub use repixel_core::UpscaleModel;
-pub use room::FINE_DETAIL_MIN_MEMORY;
+pub use room::{FINE_DETAIL_MIN_MEMORY, Room};
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;

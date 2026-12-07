@@ -38,8 +38,8 @@ repository **to the shared contract**, in crates meant to move upstream unchange
   for 4×, 2× or 1×) with an optional `creativity` from 0 to 8, the 1024-px tile out. The transformer runs on Candle
   with 8-bit weights, the VAE on Burn; both are guarded. It passes the shared runner conformance suite and matches
   the publisher's own pipeline within 46–50 dB. Registered with the client as the tool `upscale-fine-detail` and
-  run through the engine and the command line; the panel offers it after step 6 of
-  [design/kandinsky-imagesr.md](design/kandinsky-imagesr.md).
+  run through the engine, the command line and the panel (as "Fine detail", with its "New detail" strength; step 6
+  of [design/kandinsky-imagesr.md](design/kandinsky-imagesr.md)).
 - `repixel-tiling` (L1): overlapped tile plans and exact reassembly, model-independent; since 2026-12-06 also
   quarter-overlapping windows blended by a boundary-aware Hann window, as Kandinsky ImageSR's pipeline tiles, for any
   model that takes one tile size (`TileRunner::windows` in `repixel-enhancement`).

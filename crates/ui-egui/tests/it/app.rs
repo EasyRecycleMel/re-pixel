@@ -485,6 +485,59 @@ fn a_model_that_is_not_installed_downloads_in_one_click() {
     assert!(error.is_some_and(|e| e.contains("not available")), "the download was asked for");
 }
 
+#[test]
+fn the_fine_detail_model_says_what_it_is_and_its_download_shows_what_it_needs_first() {
+    let (mut fixture, app) = window_over(Services::standard(None).with_upscaler(Arc::new(Nearest)), None);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Download Fine detail")));
+    assert!(shown.iter().any(|t| t == "Slow \u{b7} draws new detail"), "the list says it is slow and generative: {shown:?}");
+    let label = shown.iter().find(|s| s.starts_with("Download Fine detail")).cloned().expect("its download is offered");
+    assert!(label.ends_with("GB)\u{2026}"), "the button says how much it fetches and that a window comes first: {label}");
+    let button = fixture.by_label(&label).expect("the download is a button");
+    fixture.click(&button).settle();
+    // A window first, with what installing needs of the computer and how long the model takes; nothing asked yet.
+    let shown = texts(&fixture);
+    assert!(shown.iter().any(|t| t.starts_with("Installing needs about")), "the disk it needs: {shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("It runs on the graphics card and needs 16 GB of memory")), "the memory it needs: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("on an Apple M4")), "how long it takes: {shown:?}");
+    assert!(!shown.iter().any(|t| t == "I accept these terms for my own use"), "its terms need no acceptance: {shown:?}");
+    assert!(app.borrow().as_ref().is_some_and(|a| a.last_error().is_none() && a.engine().state().jobs.is_empty()), "nothing started");
+    let cancel = fixture.by_label("Cancel").expect("the window can be cancelled");
+    fixture.click(&cancel).settle();
+    assert!(!texts(&fixture).iter().any(|t| t.starts_with("Installing needs about")), "cancelled, the window is gone");
+    assert!(app.borrow().as_ref().is_some_and(|a| a.engine().state().jobs.is_empty()), "and nothing was downloaded");
+}
+
+#[test]
+fn fine_detail_sets_its_new_detail_by_keyboard_shows_its_time_first_and_says_its_result_was_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = real_png(dir.path(), 40, 30);
+    let services = Services::standard(None).with_upscaler(Arc::new(Nearest)).with_upscaler_for(repixel_core::UpscaleModel::FineDetail, Arc::new(Nearest));
+    let (mut fixture, app) = window_over(services, None);
+    dispatch(&app, Command::FileOpen { paths: vec![path] });
+    settle_until(&mut fixture, |t| t.iter().any(|s| s == "40 px x 30 px"));
+    let fine = fixture.by_label("Fine detail").expect("the model is in the list");
+    fixture.click(&fine).settle();
+    let shown = texts(&fixture);
+    assert!(shown.iter().any(|t| t.starts_with("About") && t.contains("typical on an Apple M4")), "its time before it runs: {shown:?}");
+    // The strength is a named slider that the arrow keys move a level a press.
+    let level = |app: &Shared| app.borrow().as_ref().map(|a| a.engine().state().current().creativity).unwrap();
+    let before = level(&app);
+    // Focused as a screen reader focuses it (Tab does not reach the settings column: the view bar's zoom field keeps
+    // it), then the arrow key.
+    let slider = fixture.by_label("New detail").expect("the strength is a slider named New detail");
+    fixture.access(craft::ui::testing::focus::AccessActionKind::Focus, &slider).settle();
+    fixture.key(craft::egui::Key::ArrowRight, craft::egui::Modifiers::NONE).settle();
+    assert!(level(&app) == before + 1, "the right arrow draws one level more: {before} → {}", level(&app));
+    let shown = texts(&fixture);
+    assert!(shown.iter().any(|t| t == "Faithful") && shown.iter().any(|t| t == "Inventive"), "its ends are named: {shown:?}");
+    run(&app, EnhanceCommands::Run);
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Detail drawn by a generative model")));
+    assert!(
+        shown.iter().any(|t| t.starts_with("Detail drawn by a generative model") && t.contains(&format!("{} of 8", level(&app)))),
+        "the result says its detail was drawn, and at what level: {shown:?}"
+    );
+}
+
 /// A stand-in face model that is ready and finds no faces.
 struct NoFaces;
 

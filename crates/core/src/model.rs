@@ -48,7 +48,8 @@ pub enum PhotoVersion {
 
 impl UpscaleModel {
     /// Every model a person picks from, in the order they are offered.
-    pub const ALL: [UpscaleModel; 5] = [UpscaleModel::General, UpscaleModel::Photo, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text];
+    pub const ALL: [UpscaleModel; 6] =
+        [UpscaleModel::General, UpscaleModel::Photo, UpscaleModel::WebPhoto, UpscaleModel::Art, UpscaleModel::Text, UpscaleModel::FineDetail];
 
     /// The short English name the interface translates.
     pub fn label(self) -> &'static str {

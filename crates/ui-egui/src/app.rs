@@ -107,7 +107,8 @@ pub struct RePixelApp {
     denoise: bool,
     /// Whether compression can be repaired, as `models.status` last reported.
     compression: Availability,
-    /// The download window of a model whose terms must be accepted first (the face model's), while it is open.
+    /// The download window of a model whose terms must be accepted first (the face model's), or that needs more of
+    /// the computer than room for its files (the fine-detail model's), while it is open.
     pub(crate) download_window: Option<DownloadWindow>,
     /// The export window while it is open (Export at the panel's foot, or the menu's Export…).
     pub(crate) export_window: Option<ExportWindow>,
@@ -115,13 +116,22 @@ pub struct RePixelApp {
     downloads_after: Vec<(repixel_core::JobId, DownloadModel)>,
     /// What each model's download fetches, in bytes, as the engine reported it at start.
     download_bytes: Vec<(DownloadModel, u64)>,
+    /// When a long enhancement's progress was last announced, so it is announced every so often, not every tile.
+    progress_said: Option<Instant>,
 }
 
-/// A download window: the model, its files' terms as the engine reports them, and whether the person accepted them.
+/// A run with at least this much time left, in seconds, has its progress announced.
+const ANNOUNCE_LONGER_THAN: f32 = 30.0;
+/// The least time between two progress announcements, in seconds.
+const ANNOUNCE_EVERY: f32 = 20.0;
+
+/// A download window: the model, its files' terms and what installing it needs as the engine reports them, and
+/// whether the person accepted the terms.
 pub(crate) struct DownloadWindow {
     model: DownloadModel,
     files: Vec<repixel_engine::FileTerms>,
     bytes: u64,
+    needs: Option<repixel_engine::Needs>,
     accepted: bool,
 }
 
@@ -180,6 +190,7 @@ impl RePixelApp {
             export_window: None,
             downloads_after: Vec::new(),
             download_bytes: Vec::new(),
+            progress_said: None,
         };
         app.download_bytes = UpscaleModel::EVERY
             .map(DownloadModel::upscaler)
@@ -299,12 +310,12 @@ impl RePixelApp {
         self.download_bytes.iter().find(|(m, _)| *m == model).map(|(_, b)| *b)
     }
 
-    /// Downloads `model`: at once when its files come with no terms to accept (one click), otherwise after its
-    /// download window shows them and they are accepted.
+    /// Downloads `model`: at once when its files come with no terms to accept and it needs no more than room for its
+    /// files (one click), otherwise after its download window shows the terms and needs and the person confirms.
     pub(crate) fn open_download(&mut self, model: DownloadModel) {
         match self.engine_query(Command::ModelsTerms { model }) {
-            Ok(Outcome::Terms { files, bytes }) if files.iter().any(|f| f.accept_required) => {
-                self.download_window = Some(DownloadWindow { model, files, bytes, accepted: false });
+            Ok(Outcome::Terms { files, bytes, needs }) if needs.is_some() || files.iter().any(|f| f.accept_required) => {
+                self.download_window = Some(DownloadWindow { model, files, bytes, needs, accepted: false });
             }
             Ok(_) => self.start_download(model, false),
             Err(e) => self.last_error = Some(e),
@@ -375,6 +386,15 @@ impl RePixelApp {
                             let text = format!("{} {}", self.tr.t("Installed"), entry.output.clone().unwrap_or_default());
                             self.say(&text);
                             self.notice = Some(text);
+                        }
+                        // A long run's progress, now and then: tiles done and the time left.
+                        (JobKind::Enhance, repixel_core::JobState::Running { done, .. })
+                            if *done > 0
+                                && entry.seconds_left.is_some_and(|left| left >= ANNOUNCE_LONGER_THAN)
+                                && self.progress_said.is_none_or(|said| said.elapsed().as_secs_f32() >= ANNOUNCE_EVERY) =>
+                        {
+                            self.progress_said = Some(Instant::now());
+                            self.say(&panels::job_label(&self.tr, &entry));
                         }
                         (JobKind::Export, repixel_core::JobState::Finished) => {
                             let text = format!("{} {}", self.tr.t("Saved as"), entry.output.clone().unwrap_or_default());
@@ -793,16 +813,26 @@ impl RePixelApp {
         self.viewport.hold_original(hold);
     }
 
-    /// The download window of a model whose terms must be accepted: what it fetches and from where, each file's
-    /// terms, the box that accepts them, and Download (off until they are accepted).
+    /// The download window: what it fetches and from where, each file's terms, what installing it needs of this
+    /// computer and how long the model takes (the fine-detail model's), the box that accepts terms that must be
+    /// accepted, and Download (off until they are accepted, and while this computer cannot take the model).
     fn show_download_window(&mut self, ui: &mut Ui) {
         use craft::ui::sections::{DialogRole, FooterButton};
         let tr = self.tr.clone();
         let Some(window) = self.download_window.as_mut() else { return };
         let model = window.model;
-        let title = if model == DownloadModel::Faces { tr.t("Download Face Model") } else { format!("{} {}", tr.t("Download"), model.label()) };
+        let title = match model {
+            DownloadModel::Faces => tr.t("Download Face Model"),
+            // The model's name in the panel, in our own words; the files below credit its publisher.
+            DownloadModel::FineDetail => format!("{} {}", tr.t("Download"), tr.t(UpscaleModel::FineDetail.label())),
+            _ => format!("{} {}", tr.t("Download"), model.label()),
+        };
+        let must_accept = window.files.iter().any(|f| f.accept_required);
+        let refusal = window.needs.as_ref().and_then(|n| n.refusal.clone());
+        let ready = (window.accepted || !must_accept) && refusal.is_none();
+        let why_not = refusal.clone().unwrap_or_else(|| tr.t("Accept the terms first"));
         let buttons = [
-            FooterButton::new(tr.t("Download"), DialogRole::Accept).enabled(window.accepted).disabled_reason(tr.t("Accept the terms first")),
+            FooterButton::new(tr.t("Download"), DialogRole::Accept).enabled(ready).disabled_reason(why_not),
             FooterButton::new(tr.t("Cancel"), DialogRole::Cancel),
         ];
         let mut open = true;
@@ -820,15 +850,26 @@ impl RePixelApp {
                     let _ = Text::new(url.clone()).shade(Shade::Muted).show(ui);
                 }
             }
-            ui.add_space(ui.spacing().item_spacing.y);
-            let _ = Checkbox::new(Bind::bound(&mut window.accepted)).label(tr.t("I accept these terms for my own use")).show(ui);
+            if let Some(needs) = &window.needs {
+                ui.add_space(ui.spacing().item_spacing.y);
+                for line in needs_lines(&tr, needs) {
+                    let _ = Text::new(line).show(ui);
+                }
+                if let Some(refusal) = &needs.refusal {
+                    let _ = Text::new(refusal.clone()).role(TypeRole::BodyStrong).show(ui);
+                }
+            }
+            if must_accept {
+                ui.add_space(ui.spacing().item_spacing.y);
+                let _ = Checkbox::new(Bind::bound(&mut window.accepted)).label(tr.t("I accept these terms for my own use")).show(ui);
+            }
         });
-        let download = out.picked == Some(0) && window.accepted;
+        let download = out.picked == Some(0) && ready;
         if out.closed.is_some() || !open || download {
             self.download_window = None;
         }
         if download {
-            self.start_download(model, true);
+            self.start_download(model, must_accept);
         }
     }
 
@@ -861,9 +902,49 @@ impl RePixelApp {
     }
 }
 
-/// A size in decimal units: "349 MB", "233 KB".
+/// What installing a large model needs, what this computer has, and how long the model takes, in sentences.
+fn needs_lines(tr: &Tr, needs: &repixel_engine::Needs) -> Vec<String> {
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    let mut disk = format!(
+        "{} {} {}",
+        tr.t("Installing needs about"),
+        gb(needs.disk),
+        tr.t("free on the disk that holds the models, while the model is converted to 8 bits")
+    );
+    if let Some(free) = needs.disk_free {
+        disk.push_str(&format!("; {} {}", gb(free), tr.t("is free now")));
+    }
+    disk.push('.');
+    let mut memory = format!("{} {} GB {}", tr.t("It runs on the graphics card and needs"), needs.memory >> 30, tr.t("of memory"));
+    if let Some(here) = needs.memory_here {
+        memory.push_str(&format!("; {} {} GB", tr.t("this computer has"), here >> 30));
+    }
+    memory.push('.');
+    let mut lines = vec![disk, memory];
+    if let Some(tile) = needs.seconds_per_tile {
+        let mut time =
+            format!("{} {} {}", tr.t("Each 1024-pixel square of the result takes about"), crate::panels::duration_text(tr, tile), tr.t("on an Apple M4"));
+        if let Some(setup) = needs.setup_seconds {
+            time.push_str(&format!(
+                ", {} {} {}",
+                tr.t("and its first run after RePixel starts takes about"),
+                crate::panels::duration_text(tr, setup),
+                tr.t("more to prepare")
+            ));
+        }
+        time.push('.');
+        lines.push(time);
+    }
+    lines
+}
+
+/// A size in decimal units: "8.1 GB", "349 MB", "233 KB".
 pub(crate) fn size_text(bytes: u64) -> String {
-    if bytes >= 1_000_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.0} KB", bytes as f64 / 1e3) }
+    match bytes {
+        1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
+        1_000_000.. => format!("{:.0} MB", bytes as f64 / 1e6),
+        _ => format!("{:.0} KB", bytes as f64 / 1e3),
+    }
 }
 
 /// The parent window the dialogs are given: none. `ShellApp::ui` gets no native window, so Open shows as a

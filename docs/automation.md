@@ -105,14 +105,19 @@ Engine commands for enhancement:
 - `enhance.run` (`id` optional, the selected image otherwise; `save` optional, `{"spec": …, "folder": …}`, writes
   the result as `export.run` would as soon as it is made);
 - `enhance.run_all` (every image without a result, or all with `"again": true`; `save` as above);
-- `job.cancel`, `job.cancel_all`, `job.list`;
+- `job.cancel`, `job.cancel_all`, `job.list` (a running enhancement whose tiles' time is known, measured in the
+  session or typical for `fine_detail`, carries `seconds_left`);
 - `export.run` (`id`, `spec` and `folder` optional; refused with a reason when the result was released);
 - `models.install` (a `.pth` is the General model, a RealPLKSR `.safetensors` the web-photo model, the published
   `GFPGANv1.4.pth` with `face_detection_yunet_2023mar.onnx` beside it the face model; the result says which), and
   `models.status`, which reports each model (`upscale`, `web_photo`, `faces`) and where it runs
   (`"devices": "Metal GPU"`);
 - `models.terms` (`{"model":"faces"}`, or `general`, `web_photo`): each file the download fetches, its size, site and terms, and whether the
-  terms must be accepted (`{"result":"terms","files":[…],"bytes":…}`);
+  terms must be accepted (`{"result":"terms","files":[…],"bytes":…}`). For `fine_detail` it adds `needs`: the free
+  disk the install needs while it converts (`disk`) and what is free (`disk_free`), the memory it needs (`memory`)
+  and this computer's (`memory_here`), why it cannot be installed here when it cannot (`refusal`, which the download
+  is refused with), and a tile's typical time on an Apple M4 with the preparing its first run adds
+  (`seconds_per_tile`, `setup_seconds`). The panel shows them in a window before the download;
 - `models.set_photo_version` (`{"version":"detailed"}` or `"faster"`): which model Photo runs for every image, as
   Preferences' Photo model sets it; an image keeps Photo as its choice, and the version is fixed when an enhancement
   is queued;

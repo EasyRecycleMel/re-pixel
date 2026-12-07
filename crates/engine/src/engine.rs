@@ -1,9 +1,9 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, DownloadModel, FileTerms, Outcome, SaveTo, Skipped};
+use crate::commands::{Availability, Command, DownloadModel, FileTerms, Needs, Outcome, SaveTo, Skipped};
 use crate::error::EngineError;
 use crate::events::Event;
-use crate::jobs::{EnhanceTask, Runners, Task, Update, Work, Worker};
+use crate::jobs::{EnhanceTask, Runners, Task, Timing, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
 use repixel_core::{
@@ -49,14 +49,6 @@ pub struct Engine {
     exported_from: HashMap<JobId, JobId>,
     /// Each model's tile times measured in this session, for estimates.
     timings: HashMap<UpscaleModel, Timing>,
-}
-
-/// A model's tile times on this computer, in seconds: the first tile of its first run (loading and measuring the
-/// graphics card's work included), and the mean of the others.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Timing {
-    setup: f32,
-    tile: f32,
 }
 
 /// What the fine-detail model takes on a base Apple M4 before anything is measured here, in seconds: a tile, sustained
@@ -254,7 +246,7 @@ impl Engine {
             Command::ModelsStatus => Ok(self.models_status()),
             Command::ModelsInstall { path } => self.install(&path),
             Command::ModelsDownload { model, accept_terms } => self.download(model, accept_terms),
-            Command::ModelsTerms { model } => terms(model),
+            Command::ModelsTerms { model } => self.terms(model),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
             Command::ModelsSetPhotoVersion { version } => {
                 if self.state.photo_version != version {
@@ -528,21 +520,55 @@ impl Engine {
         // A request the picture cannot take is refused as `enhance.run` refuses it; anything else is the model's.
         let _ = settings.scale.target_for(image.input())?;
         let work = repixel_enhancement::workload(runner.as_ref(), image.input(), settings.scale, detail).map_err(|e| EngineError::NotReady(e.to_string()))?;
-        let measured = self.timings.get(&model).copied();
-        let typical = (model == UpscaleModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS });
-        let seconds_per_tile = measured.or(typical).map(|t| t.tile);
-        // Once it has run in this session it is loaded and its work measured: no setup again.
-        let setup_seconds = if measured.is_some() { 0.0 } else { typical.map_or(0.0, |t| t.setup) };
+        let expected = self.expected(model);
+        let setup_seconds = expected.map_or(0.0, |t| t.setup);
         Ok(Outcome::Estimate {
             model,
             scale: work.scale,
             passes: work.passes,
             tiles: work.tiles,
-            seconds_per_tile,
-            measured: measured.is_some(),
+            seconds_per_tile: expected.map(|t| t.tile),
+            measured: self.timings.contains_key(&model),
             setup_seconds,
-            seconds: seconds_per_tile.map(|t| t * work.tiles as f32 + setup_seconds),
+            seconds: expected.map(|t| t.tile * work.tiles as f32 + setup_seconds),
         })
+    }
+
+    /// What a tile of `model` is expected to take: as measured in this session, where it is loaded already and so
+    /// needs no preparing, or else the fine-detail model's typical time and preparing. `None` when unknown.
+    fn expected(&self, model: UpscaleModel) -> Option<Timing> {
+        match self.timings.get(&model) {
+            Some(measured) => Some(Timing { setup: 0.0, tile: measured.tile }),
+            None => (model == UpscaleModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS }),
+        }
+    }
+
+    /// What downloading `model` fetches, on what terms, and for a large model what installing it needs of this
+    /// computer and how long its tiles typically take.
+    fn terms(&self, model: DownloadModel) -> Result<Outcome, EngineError> {
+        let not_ready = |e: repixel_inference::InferenceError| EngineError::NotReady(e.to_string());
+        let download = repixel_inference::download_terms(model.what()).map_err(not_ready)?;
+        let files = download
+            .files
+            .into_iter()
+            .map(|t| FileTerms { file: t.file, bytes: t.bytes, host: t.host, licence: t.licence, url: t.url, note: t.note, accept_required: t.accept_required })
+            .collect();
+        let room = match self.services.inference.as_ref() {
+            Some(inference) => inference.download_room(model.what()),
+            None => repixel_inference::download_room(model.what()),
+        }
+        .map_err(not_ready)?;
+        let typical = (model == DownloadModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS });
+        let needs = room.map(|room| Needs {
+            disk: room.disk,
+            disk_free: room.disk_free,
+            memory: room.memory,
+            memory_here: room.memory_here,
+            refusal: room.refusal,
+            seconds_per_tile: typical.map(|t| t.tile),
+            setup_seconds: typical.map(|t| t.setup),
+        });
+        Ok(Outcome::Terms { files, bytes: download.bytes, needs })
     }
 
     fn models_status(&self) -> Outcome {
@@ -649,8 +675,18 @@ impl Engine {
         self.worker.send(Work { job: id, image, task, cancel: cancel.clone() }).map_err(EngineError::NotReady)?;
         self.next_job += 1;
         self.cancels.insert(id, cancel);
-        let entry =
-            JobEntry { id, kind, image, name, state: JobState::Queued, cancel_requested: false, output: None, output_bytes: None, warnings: Vec::new() };
+        let entry = JobEntry {
+            id,
+            kind,
+            image,
+            name,
+            state: JobState::Queued,
+            cancel_requested: false,
+            output: None,
+            output_bytes: None,
+            warnings: Vec::new(),
+            seconds_left: None,
+        };
         self.state.jobs.push(entry.clone());
         self.events.push(Event::JobChanged { job: id });
         Ok(Outcome::Started { job: entry })
@@ -687,6 +723,7 @@ impl Engine {
             sharpen,
             denoise,
             creativity,
+            expected: self.expected(model),
             repair,
             crop: image.crop,
             orientation: image.orientation,
@@ -837,14 +874,15 @@ impl Engine {
 
     /// One update from the worker.
     fn apply(&mut self, update: Update) {
-        let (id, state) = match &update {
-            Update::Progress { job, done, total } => (*job, JobState::Running { done: *done, total: *total }),
-            Update::Enhanced { job, .. } | Update::Exported { job, .. } | Update::Downloaded { job, .. } => (*job, JobState::Finished),
-            Update::Failed { job, message } => (*job, JobState::Failed { message: message.clone() }),
-            Update::Cancelled { job } => (*job, JobState::Cancelled),
+        let (id, state, left) = match &update {
+            Update::Progress { job, done, total, left } => (*job, JobState::Running { done: *done, total: *total }, *left),
+            Update::Enhanced { job, .. } | Update::Exported { job, .. } | Update::Downloaded { job, .. } => (*job, JobState::Finished, None),
+            Update::Failed { job, message } => (*job, JobState::Failed { message: message.clone() }, None),
+            Update::Cancelled { job } => (*job, JobState::Cancelled, None),
         };
         let Some(job) = self.state.jobs.iter_mut().find(|j| j.id == id) else { return };
         job.state = state;
+        job.seconds_left = left;
         let finished = job.state.is_final();
         let image_of_job = job.image;
         let mut save = None;
@@ -949,6 +987,7 @@ impl Engine {
             output: None,
             output_bytes: None,
             warnings: Vec::new(),
+            seconds_left: None,
         };
         self.state.jobs.push(job);
         self.events.push(Event::JobChanged { job: id });
@@ -961,17 +1000,6 @@ impl Engine {
         }
         Ok(Outcome::Done)
     }
-}
-
-/// What downloading `model` fetches, and on what terms.
-fn terms(model: DownloadModel) -> Result<Outcome, EngineError> {
-    let download = repixel_inference::download_terms(model.what()).map_err(|e| EngineError::NotReady(e.to_string()))?;
-    let files = download
-        .files
-        .into_iter()
-        .map(|t| FileTerms { file: t.file, bytes: t.bytes, host: t.host, licence: t.licence, url: t.url, note: t.note, accept_required: t.accept_required })
-        .collect();
-    Ok(Outcome::Terms { files, bytes: download.bytes })
 }
 
 /// The file name for reports; never the full path.

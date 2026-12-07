@@ -184,6 +184,10 @@ pub struct JobEntry {
     pub output_bytes: Option<u64>,
     /// What a finished export's format could not keep.
     pub warnings: Vec<String>,
+    /// About how many seconds a running enhancement has left, where its tiles' time is known (measured in this
+    /// session, or typical for the fine-detail model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_left: Option<f32>,
 }
 
 /// The engine's state. Read it through [`crate::Engine::state`]; change it only with commands.

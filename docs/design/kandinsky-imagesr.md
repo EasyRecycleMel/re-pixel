@@ -1,8 +1,8 @@
 # A generative high-detail model (plan)
 
-Status: proposed, 2026-12-06; steps 1 (measurements), 2 (the runner crate), 3 (tiles), 4 (install) and 5 (engine and
-command line) done the same day. Decisions 1, 3 and 5 are taken; 2 and 4 remain. Nothing is built in RePixel yet; the decisions
-at the end are the repository owner's.
+Status: proposed, 2026-12-06; steps 1 (measurements), 2 (the runner crate), 3 (tiles), 4 (install), 5 (engine and
+command line) and 6 (interface) done the same day; step 7 (documents) remains. The repository owner took all five
+decisions at the end.
 
 RePixel's models are small networks that sharpen what a picture holds. Kandinsky ImageSR 2.0 is a different kind: a
 diffusion model that draws plausible detail the picture never had. It gives the most detailed results RePixel has
@@ -282,6 +282,42 @@ Built on 2026-12-06:
     prepare the model first)", then "about 70 s (35 s a tile, measured on this computer)".
   - Both wrote 1536 × 1024 results with no seam where the windows meet, at 8.5 GB at peak.
 
+## Step 6: interface
+
+Built on 2026-12-06, with the owner's decisions 2 ("New detail", from "Faithful" to "Inventive") and 4 (a confirm
+window before the download):
+
+- **The list.** Fine detail is the last model in the panel's list, with "Slow · draws new detail" under its name. It
+  is never chosen for a person.
+- **The download.** Its button gives the size and ends in "…": it opens a window before anything is fetched. The
+  window lists the three files and their terms, then:
+  - the free disk the install needs while it converts, and what is free;
+  - the memory it needs, and what this computer has;
+  - a tile's typical time on an Apple M4, and the minute its first run after each start adds.
+  On a computer that cannot take the model, the window says why and Download is off. `models.terms` reports the same
+  figures as `needs`, read from file sizes only, so asking is quick; the download itself still checks every file.
+- **The strength.** "New detail" is a slider from 0 to 8 under the list while Fine detail is chosen, "Faithful" and
+  "Inventive" under its ends. It reads its value as "4 of 8" (with the end's word at either end) and its description
+  says to keep it lower for text, faces and documents; the same note shows under it.
+- **The time.** While Fine detail is chosen, a "Time" line gives the estimate of `enhance.estimate`: tiles, a tile's
+  time measured on this computer or typical, and the preparing.
+- **Progress.** A running enhancement whose tiles' time is known shows the time left beside "tile n / N", in the panel
+  and the status bar, where Cancel already is. The time is worked out by the worker: the mean of the tiles timed so
+  far after the first, or the expected time until then, plus the preparing before the first tile. Jobs carry it as
+  `seconds_left`. A run with half a minute or more left is announced through the live region at most every 20 s.
+- **The result.** A Fine detail result says under its size that its detail was drawn by a generative model and was not
+  in the original, with the New detail level it ran at.
+- **Checked.**
+  - The headless window tests: the list line, the download window with its needs and no terms to accept, Cancel
+    fetching nothing, the slider moved by the arrow key once focused, the time shown before the run, and the result's
+    notice.
+  - The real app, on the scratch store from step 5, shows Fine detail in the list with its line. Choosing it in the
+    real window was not checked: a click sent from outside could not reach the app's window.
+- **Found, not fixed.** In the headless window, Tab stops moving at the zoom field of the view bar under the picture,
+  so Tab alone cannot reach the settings column, this slider included. Nothing in this change touches that field.
+  The slider takes the arrows once it has focus (the accessibility Focus action, as a screen reader gives it); a
+  click on it moves its value but does not focus it.
+
 ## How it fits RePixel
 
 - **A model of its own in the panel's list**, under a name in our own words (never the model's or the publisher's name
@@ -360,7 +396,8 @@ Each step is one pull request.
 4. **Install.** Done on 2026-12-06 (see Step 4 above): pinned download, conversion to the pinned 8-bit file, the
    original deleted, the tool registered, and refusals below 16 GB or without the disk space.
 5. **Engine, command line and automation.** Done on 2026-12-06 (see Step 5 above).
-6. **Interface**: list entry, download confirmation, strength slider, progress, notice.
+6. **Interface**: list entry, download confirmation, strength slider, progress, notice. Done on 2026-12-06 (see
+   Step 6 above).
 7. **Documents**: the model-support row and its checklist, hardware-support numbers, the parity checklist, release
    notes.
 
@@ -381,9 +418,11 @@ Each step is one pull request.
 1. **The model's name in the panel.** Decided on 2026-12-06: **Fine detail**, its tool "Upscale with fine detail".
    Plain words, like the other models' names, recorded in [feature-names.md](../feature-names.md); the trademark
    check before release still applies.
-2. **The strength control's name and labels.** Open.
+2. **The strength control's name and labels.** Decided on 2026-12-06: **New detail**, from **Faithful** to
+   **Inventive**, recorded in [feature-names.md](../feature-names.md). The command line and automation keep
+   `creativity`.
 3. **Minimum memory.** Decided on 2026-12-06: **16 GB**.
-4. **Download confirmation**: a confirm window for a download this size (recommended), or decision 0007's one click.
-   Open.
+4. **Download confirmation.** Decided on 2026-12-06: **a confirm window**, showing the size, the free disk needed
+   and free, the memory needed and present, and the typical time; the other models keep decision 0007's one click.
 5. **The BF16 file.** Decided on 2026-12-06: **convert once on install, then delete it**. 4.2 GB is kept on disk
    instead of 7.9 GB; installing needs about 12 GB free for a moment. Memory use is the same either way.

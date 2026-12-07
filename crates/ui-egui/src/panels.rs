@@ -36,7 +36,8 @@ use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 use repixel_core::{
-    ComparisonMode, CropRatio, FaceRestore, ImageId, JobState, MAX_STRAIGHTEN, Orientation, Region, ScaleRequest, SourceDetail, Straighten, UpscaleModel,
+    ComparisonMode, CropRatio, FaceRestore, ImageId, JobState, MAX_CREATIVITY, MAX_STRAIGHTEN, Orientation, Region, ScaleRequest, SourceDetail, Straighten,
+    UpscaleModel,
 };
 use repixel_engine::{Availability, Command, DownloadModel, ImageEntry, JobEntry, JobKind, Outcome};
 use repixel_image_io::ColorHandling;
@@ -201,7 +202,7 @@ pub(crate) fn status(ui: &mut Ui, app: &mut RePixelApp) {
 }
 
 /// What a running job is doing, in words: "Enhancing photo.png · tile 3 of 12".
-fn job_label(tr: &crate::tr::Tr, job: &JobEntry) -> String {
+pub(crate) fn job_label(tr: &crate::tr::Tr, job: &JobEntry) -> String {
     let verb = match job.kind {
         JobKind::Enhance => tr.t("Enhancing"),
         JobKind::Export => tr.t("Exporting"),
@@ -210,11 +211,50 @@ fn job_label(tr: &crate::tr::Tr, job: &JobEntry) -> String {
     match job.state {
         _ if job.cancel_requested => format!("{} {}", tr.t("Stopping"), job.name),
         JobState::Running { done, total } if total > 0 && job.kind == JobKind::Enhance => {
-            format!("{verb} {} \u{b7} {} {} / {total}", job.name, tr.t("tile"), done.min(total))
+            let mut line = format!("{verb} {} \u{b7} {} {} / {total}", job.name, tr.t("tile"), done.min(total));
+            if let Some(left) = job.seconds_left.filter(|_| done < total) {
+                line.push_str(&format!(" \u{b7} {} {} {}", tr.t("about"), duration_text(tr, left), tr.t("left")));
+            }
+            line
         }
         JobState::Queued => format!("{verb} {} \u{b7} {}", job.name, tr.t("waiting")),
         _ => format!("{verb} {}", job.name),
     }
+}
+
+/// Seconds as a person reads them: "40 s", "6 min", "1 h 10 min".
+pub(crate) fn duration_text(tr: &crate::tr::Tr, seconds: f32) -> String {
+    let s = seconds.max(0.0).round() as u64;
+    match s {
+        0..90 => format!("{s} {}", tr.t("s")),
+        90..5400 => format!("{} {}", (s + 30) / 60, tr.t("min")),
+        _ => format!("{} {} {} {}", s / 3600, tr.t("h"), (s % 3600 + 30) / 60, tr.t("min")),
+    }
+}
+
+/// The fine-detail strength as assistive technology reads it and the panel shows it: "4 of 8", with the end's word
+/// at either end ("0 of 8, faithful").
+fn creativity_words(tr: &crate::tr::Tr, level: u8) -> String {
+    let of = format!("{level} {} {MAX_CREATIVITY}", tr.t("of"));
+    match level {
+        0 => format!("{of}, {}", tr.t("Faithful").to_lowercase()),
+        l if l >= MAX_CREATIVITY => format!("{of}, {}", tr.t("Inventive").to_lowercase()),
+        _ => of,
+    }
+}
+
+/// What enlarging the selected image with the fine-detail model will take, in a line: "About 3 min · 4 tiles at
+/// about 40 s (typical on an Apple M4) and 1 min to prepare the model". `None` without an estimate.
+fn estimate_line(tr: &crate::tr::Tr, outcome: &Outcome) -> Option<String> {
+    let Outcome::Estimate { tiles, seconds_per_tile, measured, setup_seconds, seconds, .. } = outcome else { return None };
+    let (total, tile) = ((*seconds)?, (*seconds_per_tile)?);
+    let count = if *tiles == 1 { tr.t("1 tile") } else { format!("{tiles} {}", tr.t("tiles")) };
+    let how = if *measured { tr.t("measured on this computer") } else { tr.t("typical on an Apple M4") };
+    let mut line = format!("{} {} \u{b7} {count} {} {} ({how})", tr.t("About"), duration_text(tr, total), tr.t("at about"), duration_text(tr, tile));
+    if *setup_seconds > 0.0 {
+        line.push_str(&format!(" {} {} {}", tr.t("and"), duration_text(tr, *setup_seconds), tr.t("to prepare the model")));
+    }
+    Some(line)
 }
 
 /// The body under a drop target for files and folders: the main column (the viewport, the view bar under it and the
@@ -928,6 +968,9 @@ pub(crate) struct Drafts {
     denoise_of: Option<u8>,
     compression: Option<f64>,
     compression_of: Option<u8>,
+    /// The fine-detail strength on its slider, and the level it shows.
+    creativity: Option<f64>,
+    creativity_of: Option<u8>,
     /// The crop's left, top, width and height, and the image size and crop they show.
     crop: [Option<f64>; 4],
     crop_of: Option<(repixel_core::Dimensions, Option<Region>)>,
@@ -974,7 +1017,11 @@ impl Drafts {
     }
 
     fn sync(&mut self, target: Option<repixel_core::Dimensions>, levels: Levels) {
-        let Levels { face_strength, sharpen, denoise, compression } = levels;
+        let Levels { face_strength, sharpen, denoise, compression, creativity } = levels;
+        if self.creativity_of != Some(creativity) {
+            self.creativity_of = Some(creativity);
+            self.creativity = Some(f64::from(creativity));
+        }
         if self.compression_of != Some(compression) {
             self.compression_of = Some(compression);
             self.compression = Some(f64::from(compression));
@@ -1032,12 +1079,13 @@ fn download_progress(ui: &mut Ui, tr: &crate::tr::Tr, job: &JobEntry) {
     let _ = Text::new(line).shade(Shade::Muted).show(ui);
 }
 
-/// The slider levels the drafts follow, in percent.
+/// The slider levels the drafts follow: in percent, and the fine-detail strength from 0 to 8.
 struct Levels {
     face_strength: u8,
     sharpen: u8,
     denoise: u8,
     compression: u8,
+    creativity: u8,
 }
 
 /// What the settings column asks of the app after it is drawn.
@@ -1053,6 +1101,7 @@ struct PanelEdits {
     sharpen: Option<u8>,
     denoise: Option<u8>,
     compression: Option<u8>,
+    creativity: Option<u8>,
     apply_to_all: bool,
     download: Option<DownloadModel>,
     /// The crop to set (`Some(None)` removes it).
@@ -1493,6 +1542,13 @@ fn navigator(ui: &mut Ui, app: &mut RePixelApp) {
 fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let tr = app.tr().clone();
     let output = output_line(app);
+    // A slow model's time, before it runs: asked of the engine, as the CLI asks it.
+    let fine_detail = app.engine().state().current().model == UpscaleModel::FineDetail;
+    let estimate = if fine_detail && app.unavailable(&Command::EnhanceEstimate).is_none() {
+        app.engine_query(Command::EnhanceEstimate).ok().and_then(|o| estimate_line(&tr, &o))
+    } else {
+        None
+    };
     let (model, reason) = match app.upscale() {
         Availability::Ready { connection, model, .. } => {
             let name = if connection == model { model.clone() } else { format!("{model} \u{b7} {connection}") };
@@ -1543,6 +1599,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let sharpen = current.sharpen;
     let denoise = current.denoise;
     let compression = current.compression;
+    let creativity = current.creativity;
     let repair_model = app.compression().clone();
     let repair_job = latest_download(DownloadModel::Compression);
     let compression_bytes = app.download_size(DownloadModel::Compression);
@@ -1566,7 +1623,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let mut edits = PanelEdits::default();
     let mut actions: Vec<EnhanceCommands> = Vec::new();
     let mut drafts = std::mem::take(&mut app.drafts);
-    drafts.sync(target, Levels { face_strength: faces.strength, sharpen, denoise, compression });
+    drafts.sync(target, Levels { face_strength: faces.strength, sharpen, denoise, compression, creativity });
     drafts.sync_crop(picture, crop);
     let busy = active.is_some();
     // Export counts the selected images it would write: those with a result, or all selected while none has one yet.
@@ -1621,6 +1678,16 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                         line.push_str(&format!(" \u{b7} {} {}", result.faces, tr.t(if result.faces == 1 { "face restored" } else { "faces restored" })));
                     }
                     let _ = Text::new(line).shade(Shade::Muted).show(ui);
+                    // A generative result says so: its detail was drawn, not recovered.
+                    if let Some(level) = result.creativity {
+                        let drawn = format!(
+                            "{} ({} {})",
+                            tr.t("Detail drawn by a generative model; it was not in the original"),
+                            tr.t("New detail"),
+                            creativity_words(&tr, level)
+                        );
+                        let _ = Text::new(drawn).shade(Shade::Muted).show(ui);
+                    }
                     if !result.in_memory {
                         let _ = Text::new(tr.t("Saved and released from memory; enhance again to compare or export it.")).shade(Shade::Muted).show(ui);
                     }
@@ -1655,15 +1722,21 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                 let out = RadioGroup::new(tr.t("Model"), Bind::given(current_model)).enabled(!busy).show(ui, |ui, _| {
                     for row in &models {
                         Radio::new(row.model).label(tr.t(row.model.label())).tooltip(tr.t(model_use(row.runs))).show(ui);
+                        // The generative model says what it is in the list itself, not only in its tooltip.
+                        if row.model == UpscaleModel::FineDetail {
+                            let _ = Text::new(tr.t("Slow \u{b7} draws new detail")).shade(Shade::Muted).show(ui);
+                        }
                         if row.ready {
                             continue;
                         }
-                        // Not installed: its download, one click, or how far it has got.
+                        // Not installed: its download (one click, or a window first for the fine-detail model, which
+                        // needs much of the computer), or how far it has got.
                         match row.job.as_ref().filter(|j| !j.state.is_final()) {
                             Some(job) => download_progress(ui, &tr, job),
                             None => {
                                 let size = row.bytes.map(|b| format!(" ({})", crate::app::size_text(b))).unwrap_or_default();
-                                let label = format!("{} {}{size}", tr.t("Download"), tr.t(row.model.label()));
+                                let opens = if row.model == UpscaleModel::FineDetail { "\u{2026}" } else { "" };
+                                let label = format!("{} {}{size}{opens}", tr.t("Download"), tr.t(row.model.label()));
                                 if Button::new(label).icon(IconId::new("cloud")).show(ui).clicked() {
                                     edits.download = Some(row.download);
                                 }
@@ -1675,6 +1748,36 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                     }
                 });
                 edits.model = out.output.events.committed().copied();
+                // The fine-detail model's strength: how much new detail it may draw, from faithful to inventive.
+                if current_model == UpscaleModel::FineDetail {
+                    let mut level = drafts.creativity.unwrap_or(f64::from(creativity));
+                    let shown = creativity_words(&tr, level.round().clamp(0.0, f64::from(MAX_CREATIVITY)) as u8);
+                    let _ = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                        let _ = Text::new(tr.t("New detail")).role(TypeRole::BodyStrong).show(ui);
+                        let _ = Text::new(shown.clone()).show(ui);
+                    });
+                    let note = tr.t("Lower for text, faces and documents; higher levels draw more that was never in the picture.");
+                    let out = Slider::new(Bind::bound(&mut level), 0.0..=f64::from(MAX_CREATIVITY))
+                        .label(tr.t("New detail"))
+                        .step(1.0)
+                        .marks_labelled([(0.0, tr.t("Faithful")), (f64::from(MAX_CREATIVITY), tr.t("Inventive"))])
+                        .ticks(usize::from(MAX_CREATIVITY))
+                        .value_text(shown)
+                        .description(note.clone())
+                        .enabled(!busy)
+                        .sizing(Sizing::Fill)
+                        .show(ui);
+                    drafts.creativity = Some(level);
+                    if let Some(&level) = out.events.committed() {
+                        edits.creativity = Some(level.round().clamp(0.0, f64::from(MAX_CREATIVITY)) as u8);
+                    }
+                    let _ = Text::new(note).shade(Shade::Muted).show(ui);
+                    if let Some(estimate) = &estimate {
+                        Field::new(tr.t("Time")).show(ui, |ui, _| {
+                            let _ = Text::new(estimate.clone()).show(ui);
+                        });
+                    }
+                }
                 Field::new(tr.t("Using")).show(ui, |ui, _| {
                     let _ = Text::new(model.clone()).show(ui);
                 });
@@ -1881,6 +1984,9 @@ fn apply_edits(app: &mut RePixelApp, edits: PanelEdits, target: Option<repixel_c
     }
     if let Some(amount) = edits.denoise {
         app.dispatch(Command::EnhanceSetDenoise { amount });
+    }
+    if let Some(level) = edits.creativity {
+        app.dispatch(Command::EnhanceSetCreativity { level });
     }
     if edits.apply_to_all {
         app.dispatch(Command::EnhanceApplyToAll);

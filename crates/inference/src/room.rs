@@ -51,6 +51,32 @@ fn gb_memory(bytes: u64) -> String {
     format!("{} GB", bytes >> 30)
 }
 
+/// What installing a large model needs of this computer, and what it has, for a person to read before the download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Room {
+    /// The free disk the install needs, in bytes: what it writes, plus a margin.
+    pub disk: u64,
+    /// The free disk now on the disk that holds the models; `None` where it cannot be read.
+    pub disk_free: Option<u64>,
+    /// The memory the model needs, in bytes.
+    pub memory: u64,
+    /// This computer's memory; `None` where it cannot be read.
+    pub memory_here: Option<u64>,
+    /// Why it cannot be installed here, when it cannot.
+    pub refusal: Option<String>,
+}
+
+/// The fine-detail model's [`Room`] for an install that writes `writes` bytes.
+pub(crate) fn fine_detail_room(memory: Option<u64>, free: Option<u64>, writes: u64) -> Room {
+    Room {
+        disk: writes.saturating_add(DISK_MARGIN),
+        disk_free: free,
+        memory: FINE_DETAIL_MIN_MEMORY,
+        memory_here: memory,
+        refusal: fine_detail_fits(memory, free, writes).err(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +88,8 @@ mod tests {
         assert!(fine_detail_fits(Some(FINE_DETAIL_MIN_MEMORY / 2), Some(u64::MAX), 0).is_err(), "an 8 GB Mac");
         assert!(fine_detail_fits(enough, Some(12_000_000_000), 12_000_000_000).is_err(), "no margin left");
         assert!(fine_detail_fits(None, None, u64::MAX).is_ok(), "what cannot be read refuses nothing");
+        let short = fine_detail_room(enough, Some(12_000_000_000), 12_000_000_000);
+        assert!(short.refusal.is_some() && short.disk > 12_000_000_000, "the room reports the refusal and the margin it needs");
     }
 
     #[test]
