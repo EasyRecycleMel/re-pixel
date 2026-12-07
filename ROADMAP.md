@@ -16,3 +16,6 @@ Each phase delivers working functionality with tests and documentation. Nothing 
 
 Out of scope for the first release: video, frame interpolation, layers and general editing, text-to-image,
 cloud-only processing, accounts and subscriptions.
+
+Video is proposed for a later phase in [docs/design/video.md](docs/design/video.md); it stays out of scope until the
+repository owner takes that plan's decision 1.
