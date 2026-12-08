@@ -1,0 +1,195 @@
+# Windows and Linux (plan)
+
+Status: proposed, 2026-12-07. No step is done. The owner wants this before video ([video.md](video.md)): people ask
+for more than the Mac disk image.
+
+The goal: Windows and Linux builds that work the same way as the Mac one.
+- **Windows:** an installer (`.msi`) and a portable `.zip`, for ordinary PCs (x64) and ARM laptops.
+- **Linux:** `.deb`, `.rpm` and `.tar.gz` packages.
+- **Models:** General, Web photo and Faces run on the graphics card where one answers, otherwise on the processor.
+  Fine detail stays on Macs at first, and both platforms say so before anyone downloads it.
+
+## What already works
+
+RePixel was built on the Craft framework, and the Craft apps already ship on Windows and Linux. LightCraft and
+VectorCraft use the same window, drawing, menus and file dialogs. Most of the app is therefore not Mac-specific:
+
+- **Menus.** On Windows and Linux the menus are drawn in the window. The code exists
+  ([menus.rs](../../crates/ui-egui/src/menus.rs)); it has never been seen on those systems.
+- **Window icon.** Outside a Mac app bundle, the window takes its icon from the PNG
+  ([start.rs](../../crates/ui-egui/src/start.rs)).
+- **Open and Save windows.** These come from craft-dialogs: Windows' own dialogs, and on Linux the desktop's file
+  portal.
+- **Models folder.** It is the shared AI layer's folder in the per-user local settings folder:
+  - Windows: `%LOCALAPPDATA%\ArtCraft\ai`
+  - Linux: `~/.config/ArtCraft/ai`
+- **Graphics cards.** The Burn route (General, Web photo, Faces) builds for wgpu, which uses Vulkan or DirectX 12. It
+  is registered on those systems but not preferred, because it has never been measured there
+  ([hardware-support.md](../hardware-support.md)).
+- **Processor route.** The Candle route runs anywhere. It is slower without Apple's Accelerate.
+
+## What is Mac-only today
+
+| Where | What | Off a Mac today |
+|---|---|---|
+| [room.rs](../../crates/inference/src/room.rs) | reads the computer's memory with `sysctl` | unknown, so nothing is refused |
+| [inference lib.rs](../../crates/inference/src/lib.rs) `install_fine_detail_from` | Fine detail needs Metal | refused at install, after the person chose it |
+| `prefers_gpu`, `devices_for` | the graphics card is preferred, and called "Metal GPU" | the processor is preferred; the card is called "graphics card" |
+| the runners' `gpu_vendors` | Apple only | none listed |
+| [packaging/macos/package.sh](../../packaging/macos/package.sh) | the only installer | no Windows or Linux package |
+| [apps/repixel](../../apps/repixel/src/main.rs) | no Windows settings | a console window opens behind the app; the `.exe` has no icon or version |
+
+There are no CI workflows yet (roadmap phase 1), so nothing has been compiled for Windows or Linux.
+
+## Windows
+
+**Building.** Use the MSVC toolchain (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`).
+- Link the C runtime statically (`+crt-static`), so no Visual C++ package is needed.
+- The desktop app gets `windows_subsystem = "windows"` in release builds, so no console window opens. The CLI stays a
+  console program.
+- A build script embeds the icon and the version details in `repixel.exe`. It uses `winresource` (MIT), which needs
+  the Windows SDK's resource compiler. The `.ico` comes from the 1024-px icon: `cargo xtask icon` learns to write
+  it.
+
+**The installer** is an MSI made with WiX 5.0.2, the version the shared Craft release installs. From v6, WiX has a
+maintenance fee for organisations that earn revenue with it. It installs:
+- `repixel.exe` and `repixel-cli.exe`;
+- a Start menu shortcut and an uninstall entry;
+- `NOTICE` and the licences.
+
+RePixel has its own upgrade code, so a new version replaces the old one. Uninstalling leaves the models folder; the
+uninstall entry's help text says where it is. Alongside the MSI there is a portable `.zip` with both programs and
+the notices.
+
+**Signing.** An unsigned installer works, but Windows SmartScreen first shows "Windows protected your PC". The
+person clicks **More info → Run anyway**, much like the Mac's Open Anyway. There are two ways to sign:
+- **Microsoft's Artifact Signing** (formerly Trusted Signing): about $9.99 a month, open to individuals in the
+  USA and Canada only.
+- **A code-signing certificate**: about $150–300 a year.
+
+Neither removes the warning at once; SmartScreen builds trust as a file is downloaded. The packaging script signs
+when the shared signing secrets are set and skips signing otherwise, as the Craft apps' scripts do.
+
+## Linux
+
+**Packages.** Build on Ubuntu 22.04 (glibc 2.35), so the program runs on that and anything newer.
+- `.tar.gz`: a plain folder.
+- `.deb` and `.rpm`: made with nfpm (MIT). They carry:
+  - a `.desktop` entry;
+  - icons at the usual sizes;
+  - AppStream metadata;
+  - dependencies: `libc6`, `libxkbcommon0`, and `libvulkan1 | libegl1`; Wayland and X11 libraries recommended.
+- **Later:** AppImage, after its starter program's licences are checked against the Craft list; Flatpak, through
+  Flathub's review.
+
+**What the computer needs:**
+- A Vulkan driver (Mesa or the card maker's) for the graphics-card route; without one, the processor route.
+- A file portal (`xdg-desktop-portal`, present on GNOME, KDE and most desktops) for Open and Save.
+- Wayland or X11.
+
+**To check:** dropping files on the window under Wayland. File drops have worked on X11 and Windows in the window
+library, while Wayland support has lagged. If drops don't work there, the Open buttons and File menu still do, and
+the documents say so.
+
+## Graphics cards off the Mac
+
+| Model | Mac | Windows and Linux, first release |
+|---|---|---|
+| General | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; processor otherwise |
+| Web photo, Faces | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; no processor route, so they need a card |
+| Fine detail | Candle on Metal, 16 GB | **Mac only**, said in the model list and by `repixel-cli models status` before any download |
+
+On the Mac, Burn's speed comes from its `metal` feature, native shaders instead of WGSL: 17 → 2 µs per pixel.
+The pinned Burn has a `vulkan` feature that does the same for Vulkan. Step 6 measures both on NVIDIA, AMD and Intel
+cards. The card becomes RePixel's choice only where it was measured, and the processor route is always named as
+the processor (shared rule 15).
+
+**Fine detail on PCs** is its own later step, with two routes:
+- **NVIDIA through CUDA.** Candle's `cuda` feature. Building needs NVIDIA's CUDA toolkit. Running needs NVIDIA's
+  runtime libraries, which are under NVIDIA's licence, and that licence is not on the Craft list: an owner
+  decision, and perhaps an RFC.
+- **Any card through Burn.** The transformer rewritten on Burn: no licence question, but a large piece of work.
+
+Either way, 8 GB cards also need the smaller-memory work: 4- or 5-bit weights, and the transformer and VAE taking
+turns on the card.
+
+## CI and releases
+
+- **CI.** Workflows are their own pull request (shared rule 17) and call storytold/craft-common-actions. The gate
+  (`cargo xtask ci`) runs on Linux, Windows and macOS. GitHub's runners have no graphics card, so tests that need one
+  must skip. Step 2 checks that they do.
+- **Packaging scripts.** They follow the shared release workflow's contract, so they also work under it:
+  - `packaging/env.sh`;
+  - `packaging/windows/package.ps1 -Arch x64|arm64`;
+  - `packaging/linux/package.sh`;
+  - everything written to `dist/release/`.
+
+  The same scripts run by hand on a PC or a Linux machine.
+- **Releases.** The shared release workflow requires signing secrets on its `release` branch. Its dry run builds
+  every installer unsigned and leaves them as workflow artifacts. Until signing is decided, the owner attaches
+  those artifacts to the GitHub release, beside the DMG from `package.sh`. Tags and releases stay the owner's to
+  make.
+
+## Steps
+
+1. **Compile for both.** `cargo clippy` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, from the Mac
+   where the dependencies allow (it needs the two Rust targets downloaded) and for real in step 2. Fix what fails.
+2. **CI** (workflows only, its own PR): the gate on Linux, Windows and macOS; tests that need a card skip without one.
+3. **The Mac-only code.** Each item comes with tests where they earn their place.
+   - Memory on Windows and Linux.
+   - Fine detail marked Mac only before the download, in the panel and the CLI.
+   - Device names that say which card and which interface ("graphics card (Vulkan)").
+   - No console window.
+   - The `.exe` icon and version, and `cargo xtask icon` writing the `.ico`.
+4. **Windows installer.** `packaging/env.sh`, `packaging/windows/package.ps1`, `repixel.wxs`; the MSI and the zip.
+   - Checked by hand in a Windows 11 virtual machine on the Mac (ARM: the window, menus, dialogs, install, upgrade,
+     uninstall).
+   - Then on a real x64 PC: download General, enhance, export.
+5. **Linux packages.** `packaging/linux/package.sh` and nfpm's file; the tar, deb and rpm. Checked on:
+   - Ubuntu with GNOME (Wayland): dialogs, drops, the card route;
+   - Fedora;
+   - one X11 desktop.
+6. **Graphics cards.** General, Web photo and Faces measured on NVIDIA, AMD and Intel cards, with and without Burn's
+   `vulkan` feature. The processor route measured without Accelerate. The card made RePixel's choice where it
+   measured well; the numbers go into [hardware-support.md](../hardware-support.md). This needs testers with those
+   cards: the CI runners have none.
+7. **First release.** A dry run of the shared release workflow makes the installers. The owner attaches them with
+   the DMG.
+   - README: a Download section for each system, with SmartScreen's Run anyway step.
+   - Documents: building on Windows and Linux in [development.md](../development.md).
+8. **Later, each on its own:**
+   - signing;
+   - AppImage and Flatpak;
+   - winget and Flathub listings;
+   - Fine detail on PCs, with smaller weights for 8 GB cards.
+
+## Risks
+
+- **Speed off the Mac is unknown.** Burn on Vulkan may be much slower than on Metal, and the processor route is
+  slower without Accelerate. Step 6 finds out before anything is promised.
+- **No graphics card in CI.** The card routes are tested only by hand, on testers' machines.
+- **Drivers.** Old or missing drivers (Intel and AMD on Windows; Vulkan missing on some Linux installs) fall back to
+  the processor. That must show as the processor, never as the card.
+- **Unsigned files.** Some antivirus programs flag new unsigned programs, beyond SmartScreen's warning.
+- **Models folder on Linux.** The shared layer puts about 8 GB of models under `~/.config`; a data folder would
+  suit them better. That is raised upstream, not changed here.
+- **Slow Windows builds.** VectorCraft's took 81 minutes. Runners are free for a public repository.
+
+## Decisions for the repository owner
+
+1. **Order.** Recommended:
+   - steps 1–3 for both systems together (the same code);
+   - then the Windows installer, since people ask for it;
+   - then Linux.
+2. **Windows signing.** Unsigned first (SmartScreen's Run anyway), or pay for Artifact Signing (about $9.99 a
+   month, USA and Canada) or a certificate (about $150–300 a year). Recommended: unsigned first, signing once people
+   use it.
+3. **Installer.** Two choices:
+   - **For whom.** For this user only, with no administrator prompt (recommended), or for everyone on the PC.
+   - **Dialogs.** A plain MSI shows only Windows' own progress bar and ships nothing but RePixel's files. WiX's
+     dialog extension adds its own code (MS-RL, not on the Craft list) to the installer. Recommended: plain first.
+4. **Linux formats.** Recommended: `.deb`, `.rpm` and `.tar.gz` first; AppImage and Flatpak later.
+5. **Windows on ARM.** Recommended: build it too (GitHub's ARM runners are free for public repositories), marked as
+   not measured.
+6. **Fine detail on PCs.** Recommended: Mac only in the first Windows and Linux release. Choose later between CUDA
+   (NVIDIA's licence) and a Burn port.

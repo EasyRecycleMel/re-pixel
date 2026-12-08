@@ -11,7 +11,7 @@ Each phase delivers working functionality with tests and documentation. Nothing 
 | 4 | Tiled inference (✅ seamless tiles), memory budgets, previews, custom sizes, batch, export settings | 🟡 tiling done |
 | 5 | More models one at a time (Real-ESRGAN variants, SwinIR, HAT, SPAN), denoise, deblur, JPEG artifact removal, face restoration | ⬜ |
 | 6 | CLI parity, MCP with filesystem roots, agent permissions, gateway compatibility | ⬜ |
-| 7 | Release: cross-platform builds, installers, benchmarks, accessibility and security review, audits | ⬜ |
+| 7 | Release: cross-platform builds and installers ([Windows and Linux plan](docs/design/windows-linux.md), before video), benchmarks, accessibility and security review, audits | ⬜ |
 | 8 | Generative restoration, more backends, HDR, RAW, very large images, launcher | ⬜ |
 | 9 | Video ([plan](docs/design/video.md)): the Images \| Video switch, opening, viewing and trimming videos, a video list, with upscaling marked as coming soon; then video models, writing videos with their sound, runs that pick up where they left off | ⬜ |
 
