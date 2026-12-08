@@ -1,13 +1,14 @@
 # Windows and Linux (plan)
 
-Status: proposed, 2026-12-07. No step is done. The owner wants this before video ([video.md](video.md)): people ask
-for more than the Mac disk image.
+Status: proposed, 2026-12-07; decision 6 taken the same day. No step of the port is done. The owner wants this
+before video ([video.md](video.md)): people ask for more than the Mac disk image.
 
 The goal: Windows and Linux builds that work the same way as the Mac one.
 - **Windows:** an installer (`.msi`) and a portable `.zip`, for ordinary PCs (x64) and ARM laptops.
 - **Linux:** `.deb`, `.rpm` and `.tar.gz` packages.
 - **Models:** General, Web photo and Faces run on the graphics card where one answers, otherwise on the processor.
-  Fine detail stays on Macs at first, and both platforms say so before anyone downloads it.
+  Fine detail runs on Burn there ([fine-detail-on-burn.md](fine-detail-on-burn.md)). It is offered once it has run
+  on real PCs; until then both platforms say so before anyone downloads it.
 
 ## What already works
 
@@ -97,21 +98,20 @@ the documents say so.
 |---|---|---|
 | General | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; processor otherwise |
 | Web photo, Faces | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; no processor route, so they need a card |
-| Fine detail | Candle on Metal, 16 GB | **Mac only**, said in the model list and by `repixel-cli models status` before any download |
+| Fine detail | Candle on Metal, 16 GB | Burn on Vulkan or DirectX 12, the same 8-bit file, once measured on real cards; until then **Mac only**, said in the model list and by `repixel-cli models status` before any download |
 
 On the Mac, Burn's speed comes from its `metal` feature, native shaders instead of WGSL: 17 → 2 µs per pixel.
 The pinned Burn has a `vulkan` feature that does the same for Vulkan. Step 6 measures both on NVIDIA, AMD and Intel
 cards. The card becomes RePixel's choice only where it was measured, and the processor route is always named as
 the processor (shared rule 15).
 
-**Fine detail on PCs** is its own later step, with two routes:
-- **NVIDIA through CUDA.** Candle's `cuda` feature. Building needs NVIDIA's CUDA toolkit. Running needs NVIDIA's
-  runtime libraries, which are under NVIDIA's licence, and that licence is not on the Craft list: an owner
-  decision, and perhaps an RFC.
-- **Any card through Burn.** The transformer rewritten on Burn: no licence question, but a large piece of work.
-
-Either way, 8 GB cards also need the smaller-memory work: 4- or 5-bit weights, and the transformer and VAE taking
-turns on the card.
+**Fine detail on PCs** runs its transformer on Burn: decided on 2026-12-07, after comparing a Burn version with
+Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
+- **On the Mac:** the same picture, about 10–25% slower per tile. So Macs keep Candle.
+- **On PCs:** Burn needs nothing from NVIDIA and works on AMD and Intel cards too. The other route, Candle's CUDA,
+  works on NVIDIA cards only and needs NVIDIA's runtime libraries.
+- **Memory:** the 8-bit file stays as it is, so a card needs to hold about 8 GB. Smaller cards are told so before
+  the download.
 
 ## CI and releases
 
@@ -151,8 +151,8 @@ turns on the card.
    - one X11 desktop.
 6. **Graphics cards.** General, Web photo and Faces measured on NVIDIA, AMD and Intel cards, with and without Burn's
    `vulkan` feature. The processor route measured without Accelerate. The card made RePixel's choice where it
-   measured well; the numbers go into [hardware-support.md](../hardware-support.md). This needs testers with those
-   cards: the CI runners have none.
+   measured well; the numbers go into [hardware-support.md](../hardware-support.md). Fine detail's Burn version on
+   the same cards, then offered where it runs. This needs testers with those cards: the CI runners have none.
 7. **First release.** A dry run of the shared release workflow makes the installers. The owner attaches them with
    the DMG.
    - README: a Download section for each system, with SmartScreen's Run anyway step.
@@ -160,8 +160,7 @@ turns on the card.
 8. **Later, each on its own:**
    - signing;
    - AppImage and Flatpak;
-   - winget and Flathub listings;
-   - Fine detail on PCs, with smaller weights for 8 GB cards.
+   - winget and Flathub listings.
 
 ## Risks
 
@@ -191,5 +190,7 @@ turns on the card.
 4. **Linux formats.** Recommended: `.deb`, `.rpm` and `.tar.gz` first; AppImage and Flatpak later.
 5. **Windows on ARM.** Recommended: build it too (GitHub's ARM runners are free for public repositories), marked as
    not measured.
-6. **Fine detail on PCs.** Recommended: Mac only in the first Windows and Linux release. Choose later between CUDA
-   (NVIDIA's licence) and a Burn port.
+6. **Fine detail on PCs.** Decided on 2026-12-07:
+   - the transformer runs on Burn on Windows and Linux, from the same 8-bit file;
+   - Macs keep Candle;
+   - no smaller weights for 8 GB cards for now.

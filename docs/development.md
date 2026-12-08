@@ -42,9 +42,9 @@ memory only, which is what to use for experiments and automated runs.
   models status` says which one RePixel uses. Installing the model again moves an earlier processor-route install to
   the graphics card. `REPIXEL_DEVICES=cpu`, `gpu` or `both` chooses the devices of the Candle route, for measuring
   and diagnosing ([hardware-support.md](hardware-support.md)).
-- Fine detail's transformer runs on Candle (Metal). `REPIXEL_FINE_DETAIL_ENGINE=burn` runs it on Burn instead, from
-  the same 8-bit weights, to compare the two engines ([design/fine-detail-on-burn.md](design/fine-detail-on-burn.md));
-  the app and `repixel-cli` both read it.
+- Fine detail's transformer runs on Candle (Metal) on a Mac and on Burn elsewhere, from the same 8-bit weights
+  ([design/fine-detail-on-burn.md](design/fine-detail-on-burn.md)). `REPIXEL_FINE_DETAIL_ENGINE=burn` or `candle`
+  picks the engine, to compare the two; the app and `repixel-cli` both read it.
 - The graphics-card route measures its kernels the first time it meets a tile size in a run (autotune, a few
   seconds); the pipeline gives every tile of a picture one size, so that happens once per picture size and run.
 - Dev builds compile dependencies optimised and without debug assertions (the GPU stack is about three times slower

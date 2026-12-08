@@ -1,8 +1,10 @@
 # Fine detail on Burn (experiment)
 
 Status: built on the branch `fine-detail-burn`, 2026-12-07, for the owner to compare with today's Candle version
-before the Windows and Linux port ([windows-linux.md](windows-linux.md)). The app does not offer it and still runs
-Candle unless told otherwise. `main` is unchanged.
+before the Windows and Linux port ([windows-linux.md](windows-linux.md)).
+
+**Decided the same day: Macs keep Candle; Windows and Linux run the transformer on Burn.** The code picks the engine
+by system. The app still refuses Fine detail off the Mac until it has run on real PCs.
 
 ## Why
 
@@ -32,8 +34,8 @@ could run on NVIDIA, AMD and Intel cards alike.
 - **Attention:** Burn's own attention kernel, in BF16.
 - **Patches:** cut and put back on the processor, which is exact.
 
-**The switch.** `TransformerEngine` in the code, read by the app and `repixel-cli` from
-`REPIXEL_FINE_DETAIL_ENGINE`: `burn` runs the transformer on Burn, anything else on Candle.
+**The switch.** `TransformerEngine` in the code: Candle on a Mac, Burn elsewhere. The app and `repixel-cli` read
+`REPIXEL_FINE_DETAIL_ENGINE`, and `burn` or `candle` there picks the engine, to compare the two.
 
 **Tests** (in `tests/it/main.rs`):
 - `burn_and_candle_draw_the_same_tile` runs a small model of the same shape on both engines. It covers three
@@ -99,5 +101,5 @@ per tile measured on this Mac on 2026-12-06.
 
 - Not run on Windows or Linux, or on any card but the M4's. The same code runs there through Vulkan or DirectX 12,
   but nothing about its speed or memory there is known.
-- Not offered in the app: the Enhancement panel, the model list and `models status` still describe Candle on a Mac.
+- Not offered off the Mac yet: the model list and `models status` still say Fine detail needs a Mac.
 - Burn's kernel measurements (autotune) are not kept between runs, so each session's first tile pays for them again.

@@ -10,9 +10,10 @@
 //! - The transformer runs on Candle's Metal kernels with its blocks in 8 bits: read from RePixel's converted file
 //!   ([`quantize_transformer`], 4.2 GB) or quantized as the publisher's BF16 file (7.9 GB) is read. The VAE runs on
 //!   Burn (native Metal shaders), the encoder in f32 and the decoder in f16. Graphics card only, on a Mac.
-//! - The transformer can also run on Burn ([`TransformerEngine::Burn`], `REPIXEL_FINE_DETAIL_ENGINE=burn`), from the
-//!   same 8-bit weights, to compare the two engines before a port to graphics cards Candle cannot use. It is not
-//!   offered in the app.
+//! - Off the Mac the transformer runs on Burn instead ([`TransformerEngine::Burn`]), from the same 8-bit weights, for
+//!   graphics cards Candle cannot use; Macs keep Candle, which is a little faster there. The model is still refused
+//!   off the Mac until it has run on real PCs. `REPIXEL_FINE_DETAIL_ENGINE=burn` or `candle` picks an engine, for
+//!   comparing them.
 //! - Every call into Burn and Candle is guarded: a GPU failure is an error a person can read, not a crash. Cancel is
 //!   checked between the transformer's blocks and the VAE's stages.
 //! - The network is RePixel's own, written from the published architecture and the weight files' names and shapes;

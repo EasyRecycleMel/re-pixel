@@ -70,18 +70,22 @@ fn memory_for(transformer: &Path) -> Option<u64> {
 /// The engine that runs the transformer. The VAE runs on Burn either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransformerEngine {
-    /// Candle's Metal kernels: what RePixel ships.
+    /// Candle's Metal kernels: the engine on a Mac.
     Candle,
-    /// Burn, on any graphics card its wgpu route reaches. Being compared with Candle; not offered yet.
+    /// Burn, on any graphics card its wgpu route reaches: the engine on Windows and Linux.
     Burn,
 }
 
 impl TransformerEngine {
-    /// Candle, unless `REPIXEL_FINE_DETAIL_ENGINE` is `burn` (for comparing the two engines).
+    /// The engine for this computer: Candle on a Mac, where it is a little faster than Burn with the same picture
+    /// (docs/design/fine-detail-on-burn.md); Burn elsewhere, where Candle reaches no graphics card without NVIDIA's
+    /// libraries. `REPIXEL_FINE_DETAIL_ENGINE` set to `burn` or `candle` overrides it, for comparing the two.
     pub fn from_env() -> TransformerEngine {
         match std::env::var("REPIXEL_FINE_DETAIL_ENGINE").as_deref() {
             Ok("burn") => TransformerEngine::Burn,
-            _ => TransformerEngine::Candle,
+            Ok("candle") => TransformerEngine::Candle,
+            _ if cfg!(target_os = "macos") => TransformerEngine::Candle,
+            _ => TransformerEngine::Burn,
         }
     }
 }
