@@ -3,6 +3,7 @@
 use crate::config::{self, Config, DEFAULT_CREATIVITY, MAX_CREATIVITY};
 use crate::resize::bicubic;
 use crate::transformer::Transformer;
+use crate::transformer_burn::BurnTransformer;
 use crate::vae::Vae;
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
@@ -66,6 +67,40 @@ fn memory_for(transformer: &Path) -> Option<u64> {
     Some(held + v * 3 + tile * tile * WORKING_BYTES_PER_PIXEL)
 }
 
+/// The engine that runs the transformer. The VAE runs on Burn either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformerEngine {
+    /// Candle's Metal kernels: what RePixel ships.
+    Candle,
+    /// Burn, on any graphics card its wgpu route reaches. Being compared with Candle; not offered yet.
+    Burn,
+}
+
+impl TransformerEngine {
+    /// Candle, unless `REPIXEL_FINE_DETAIL_ENGINE` is `burn` (for comparing the two engines).
+    pub fn from_env() -> TransformerEngine {
+        match std::env::var("REPIXEL_FINE_DETAIL_ENGINE").as_deref() {
+            Ok("burn") => TransformerEngine::Burn,
+            _ => TransformerEngine::Candle,
+        }
+    }
+}
+
+/// The transformer on its engine.
+enum Network {
+    Candle(Box<Transformer>),
+    Burn(Box<BurnTransformer>),
+}
+
+impl Network {
+    fn velocity(&self, latent: &[f32], row: usize, stop: &dyn Fn() -> bool, progress: &dyn Fn(usize, usize)) -> Result<Vec<f32>, Fault> {
+        match self {
+            Network::Candle(t) => t.velocity(latent, row, stop, progress),
+            Network::Burn(t) => t.velocity(latent, row, stop, progress),
+        }
+    }
+}
+
 /// Kandinsky ImageSR 2.0 on the graphics card.
 pub struct DiffusionRunner {
     info: ModelInfo,
@@ -104,10 +139,11 @@ impl ModelRunner for DiffusionRunner {
     }
 }
 
-/// The model in memory: the transformer on Candle's Metal device, the VAE on Burn's.
+/// The model in memory: the transformer on Candle's Metal device or on Burn's, the VAE on Burn's.
 pub struct LoadedDiffusion {
     config: Config,
-    transformer: Transformer,
+    transformer: Network,
+    engine: TransformerEngine,
     vae: Vae,
     held: u64,
 }
@@ -129,14 +165,19 @@ impl From<LoadError> for AiError {
 impl LoadedDiffusion {
     /// Loads the transformer file at `transformer` (RePixel's 8-bit file or the publisher's) with its siblings: the VAE
     /// ([`VAE_FILE`]) and the transformer's configuration ([`CONFIG_FILE`]) in the same folder. The blocks' linear
-    /// layers are 8-bit either way.
+    /// layers are 8-bit either way. The transformer runs on [`TransformerEngine::from_env`].
     pub fn load(transformer: &Path) -> Result<Self, AiError> {
-        Self::load_with(transformer, true)
+        Self::load_on(transformer, true, TransformerEngine::from_env())
     }
 
     /// As [`LoadedDiffusion::load`]; `quantize` false keeps the publisher's blocks in BF16 (for checking the 8-bit
     /// form; RePixel's file stays 8-bit).
     pub fn load_with(transformer: &Path, quantize: bool) -> Result<Self, AiError> {
+        Self::load_on(transformer, quantize, TransformerEngine::from_env())
+    }
+
+    /// As [`LoadedDiffusion::load_with`], with the transformer on `engine`.
+    pub fn load_on(transformer: &Path, quantize: bool, engine: TransformerEngine) -> Result<Self, AiError> {
         let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).map_err(|e| not_this_model(&e))?;
         let vae_path = transformer.with_file_name(VAE_FILE);
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(|_| AiError::unsupported(format!("{} is missing beside the model.", file_name(p))));
@@ -149,16 +190,32 @@ impl LoadedDiffusion {
         if !cfg!(target_os = "macos") {
             return Err(AiError::unsupported("This model runs only on a Mac's graphics card for now."));
         }
-        let candle = candle_core::Device::new_metal(0).map_err(|_| AiError::unsupported("No graphics card answered, so this model cannot run here."))?;
+        let no_card = || AiError::unsupported("No graphics card answered, so this model cannot run here.");
+        let candle = match engine {
+            TransformerEngine::Candle => Some(candle_core::Device::new_metal(0).map_err(|_| no_card())?),
+            TransformerEngine::Burn => None,
+        };
         if !graphics_card_answers() {
-            return Err(AiError::unsupported("No graphics card answered, so this model cannot run here."));
+            return Err(no_card());
         }
-        let network = guarded(|| Transformer::load(&mut transformer_weights, &config, &candle, quantize)).ok_or_else(|| card_failed("loading the model"))??;
         let burn = BurnDevice::default();
+        let network = match &candle {
+            Some(candle) => Network::Candle(Box::new(
+                guarded(|| Transformer::load(&mut transformer_weights, &config, candle, quantize)).ok_or_else(|| card_failed("loading the model"))??,
+            )),
+            None => Network::Burn(Box::new(
+                guarded(|| BurnTransformer::load(&mut transformer_weights, &config, &burn, quantize)).ok_or_else(|| card_failed("loading the model"))??,
+            )),
+        };
         let half = burn.supports_dtype(FloatDType::F16);
         let vae = guarded(|| Vae::load(&mut vae_weights, &burn, half)).ok_or_else(|| card_failed("loading the model"))?.map_err(|e| not_this_model(&e))?;
         let held = memory_for(transformer).unwrap_or(0);
-        Ok(LoadedDiffusion { config, transformer: network, vae, held })
+        Ok(LoadedDiffusion { config, transformer: network, engine, vae, held })
+    }
+
+    /// The engine the transformer runs on.
+    pub fn engine(&self) -> TransformerEngine {
+        self.engine
     }
 
     /// The output tile's side in pixels (1024 for the published model). A request's tile is this side divided by the

@@ -1,0 +1,103 @@
+# Fine detail on Burn (experiment)
+
+Status: built on the branch `fine-detail-burn`, 2026-12-07, for the owner to compare with today's Candle version
+before the Windows and Linux port ([windows-linux.md](windows-linux.md)). The app does not offer it and still runs
+Candle unless told otherwise. `main` is unchanged.
+
+## Why
+
+Fine detail has two parts:
+- **The VAE** (the image encoder and decoder) already runs on Burn.
+- **The transformer** (the 4-billion-number part) runs on Candle.
+
+Candle can reach a graphics card in only two ways:
+- **Metal**, on Macs;
+- **CUDA**, on NVIDIA cards, which needs NVIDIA's own libraries on the computer.
+
+Burn reaches graphics cards through wgpu, using the system's standard interfaces: Metal on a Mac, Vulkan on Linux,
+Vulkan or DirectX 12 on Windows. Nothing from a card maker has to be shipped or downloaded. So a transformer on Burn
+could run on NVIDIA, AMD and Intel cards alike.
+
+## What was built
+
+`crates/upscale-diffusion/src/transformer_burn.rs` is the same network on Burn. It follows the Candle version
+(`transformer.rs`) step by step, and rounds to BF16 where that version does:
+
+- **8-bit weights.** The blocks' linear layers are Burn's block-scaled 8-bit tensors (signed values, one f16 scale
+  per 32), made from the very Q8_0 bytes Candle uses. There's no new file: the same 4.2 GB file, or the
+  publisher's file quantized the same way as it is read. They are multiplied in f32 and rounded to BF16, as Candle
+  does.
+- **In f32:** layer norms, the RMS norms of queries and keys, the interleaved rotary positions, residuals and
+  modulation.
+- **Attention:** Burn's own attention kernel, in BF16.
+- **Patches:** cut and put back on the processor, which is exact.
+
+**The switch.** `TransformerEngine` in the code, read by the app and `repixel-cli` from
+`REPIXEL_FINE_DETAIL_ENGINE`: `burn` runs the transformer on Burn, anything else on Candle.
+
+**Tests** (in `tests/it/main.rs`):
+- `burn_and_candle_draw_the_same_tile` runs a small model of the same shape on both engines. It covers three
+  forms: the publisher's file read into 8 bits, kept in BF16, and RePixel's 8-bit file.
+  - The engines come out about 33 dB closer than a step to the neighbouring strength.
+  - Two planted mistakes reached only 14–17 dB: a rotation turned the wrong way, and a norm over the wrong axis. The
+    test asks for more than 25 dB.
+- `the_real_model_matches_the_publishers_pipeline` now runs both engines against the publisher's own results.
+
+## Measured (Apple M4, fanless, 16 GB)
+
+**Picture.** Distance from the publisher's own pipeline on its reference crops (higher is closer; the floor is
+42 dB):
+
+| Scale, strength | Candle | Burn |
+|---|---|---|
+| 4×, 4 | 50.3 dB | 49.9 dB |
+| 2×, 4 | 46.4 dB | 48.0 dB |
+| 1×, 4 | 48.5 dB | 48.5 dB |
+| 4×, 8 | 47.6 dB | 46.6 dB |
+
+On a photo (the owl, 256 → 1024 px at strength 4), the two engines' tiles are 40.1 dB apart. That is about as far
+apart as the publisher's own two precision settings (41–46 dB), and not visible.
+
+**Speed and memory.** One 1024-px tile (the owl at 4×, strength 4), each engine in its own run of a release build,
+in two passes:
+- the first right after a 10-minute check, with Candle first;
+- the second after waiting for the chip to cool, with Burn first.
+
+The Mac had about 3.4–3.8 GB in swap from other open apps both times, so both engines ran slower than the 37–44 s
+per tile measured on this Mac on 2026-12-06.
+
+| | Load | First tile of a session | Each further tile | Peak memory |
+|---|---|---|---|---|
+| Candle, pass 1 | 5.2 s | 147 s | 59–72 s | 8.1 GB |
+| Burn, pass 1 | 6.6 s | 280 s | 79–83 s | 8.0 GB |
+| Candle, pass 2 | 4.4 s | 72 s | 40–44 s | 8.3 GB |
+| Burn, pass 2 | 8.3 s | 210 s | 45–51 s | 8.1 GB |
+
+- **Each further tile:** Burn is about 10% slower in the fair pass (47 s against 42.5 s on average), about 25% in
+  the busier one. In pass 2 Candle ran warmer than Burn ("fair" for 16 of 21 heat readings, against 10 of 37 for
+  Burn) and was still faster.
+- **The first tile of a session** takes about 2¼ minutes longer on Burn. Burn measures its kernels for the
+  transformer's matrix sizes and its attention (autotune), and the results are not kept between sessions. In the app
+  that is once per session: the model stays loaded, and Fine detail's tiles are always 1024 px.
+- **Memory:** the same, about 8 GB, since both hold the same 8-bit weights.
+
+## What it means
+
+- **On a Mac, nobody would see a difference in the picture.** The Burn version matches the publisher's results as
+  closely as Candle does.
+- **On a Mac, Candle is a little faster:** about 10% per tile, and about 2¼ minutes less for the first tile of a
+  session. Keeping Candle on Macs costs nothing, since both engines read the same file.
+- **On Windows and Linux, Burn is the route that needs nothing from NVIDIA** and works on AMD and Intel cards too.
+  Its speed there is unknown until it runs on real PCs; a card would need to hold about 8 GB as it stands.
+- **Possible later gains, not tried:**
+  - attention and the 8-bit products in f16 rather than BF16 and f32: a few seconds a tile, measured in isolation,
+    but further from the publisher's rounding;
+  - keeping the kernel measurements between sessions: Burn's `persistence` feature, off for the reason given in
+    [hardware-support.md](../hardware-support.md).
+
+## Not done
+
+- Not run on Windows or Linux, or on any card but the M4's. The same code runs there through Vulkan or DirectX 12,
+  but nothing about its speed or memory there is known.
+- Not offered in the app: the Enhancement panel, the model list and `models status` still describe Candle on a Mac.
+- Burn's kernel measurements (autotune) are not kept between runs, so each session's first tile pays for them again.

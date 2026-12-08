@@ -23,6 +23,14 @@ pub(crate) fn quantizable(name: &str, shape: &[usize]) -> bool {
     name.starts_with("visual_transformer_blocks.") && name.ends_with(".weight") && matches!(shape, [_, input] if input.is_multiple_of(32))
 }
 
+/// The Q8_0 blocks of a weight stored as `dtype` (BF16 or f32) with `shape`, quantized on the processor: the bytes both
+/// engines and the converted file hold, so the same weight is always the same 8 bits.
+pub(crate) fn q8_0(dtype: Dtype, bytes: &[u8], shape: &[usize]) -> candle_core::Result<Vec<u8>> {
+    let dtype = if dtype == Dtype::F32 { DType::F32 } else { DType::BF16 };
+    let tensor = Tensor::from_raw_buffer(bytes, dtype, shape, &Device::Cpu)?;
+    Ok(QTensor::quantize(&tensor, GgmlDType::Q8_0)?.data()?.into_owned())
+}
+
 /// One tensor of the converted file: its name, type, shape and length in bytes.
 struct Out {
     name: String,
@@ -76,12 +84,7 @@ pub fn quantize_transformer(source: &Path, target: &Path) -> Result<(), WeightsE
         let source_shape = weights.entry(&o.name)?.shape;
         let (dtype, bytes) = weights.bytes(&o.name, &source_shape)?;
         let data = if o.dtype == Dtype::U8 {
-            let dtype = if dtype == Dtype::F32 { DType::F32 } else { DType::BF16 };
-            let quantize = || -> candle_core::Result<Vec<u8>> {
-                let tensor = Tensor::from_raw_buffer(&bytes, dtype, &source_shape, &Device::Cpu)?;
-                Ok(QTensor::quantize(&tensor, GgmlDType::Q8_0)?.data()?.into_owned())
-            };
-            quantize().map_err(|e| WeightsError::Config(format!("{} could not be quantized: {e}", o.name)))?
+            q8_0(dtype, &bytes, &source_shape).map_err(|e| WeightsError::Config(format!("{} could not be quantized: {e}", o.name)))?
         } else {
             bytes
         };

@@ -10,8 +10,8 @@ use craft_ai_engine::LoadedModel;
 use craft_ai_engine::RunContext;
 use craft_ai_engine::testing::check_runner_paced;
 use repixel_upscale_diffusion::{
-    CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE, bicubic, graphics_card_answers,
-    quantize_transformer,
+    CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, TransformerEngine, VAE_FILE, bicubic,
+    graphics_card_answers, quantize_transformer,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -271,6 +271,33 @@ fn a_tile_and_strength_always_give_the_same_result_and_the_strength_changes_it()
 }
 
 #[test]
+fn burn_and_candle_draw_the_same_tile() {
+    if !gpu() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let publisher = synthetic(dir.path());
+    let q8 = dir.path().join(QUANTIZED_FILE);
+    quantize_transformer(&publisher, &q8).unwrap();
+    // The publisher's file read into 8 bits, kept in BF16, and RePixel's 8-bit file.
+    for (file, quantize) in [(&publisher, true), (&publisher, false), (&q8, true)] {
+        let candle = LoadedDiffusion::load_on(file, quantize, TransformerEngine::Candle).unwrap();
+        let burn = LoadedDiffusion::load_on(file, quantize, TransformerEngine::Burn).unwrap();
+        assert_eq!(burn.engine(), TransformerEngine::Burn);
+        for (side, level) in [(16, 8), (16, 4), (32, 8)] {
+            let tile = scene(side);
+            let reference = candle.upscale_rgb(&tile, side, level).unwrap();
+            let engines = psnr(&burn.upscale_rgb(&tile, side, level).unwrap(), &reference);
+            // Against the step to the neighbouring strength: on an M4 the engines are about 33 dB closer than that,
+            // and a rotation turned the wrong way or a norm over the wrong axis only 14–17 dB.
+            let strengths = psnr(&candle.upscale_rgb(&tile, side, level - 1).unwrap(), &reference);
+            eprintln!("{side}-px tile at strength {level} (quantize {quantize}): engines {engines:.1} dB apart, strengths {strengths:.1} dB");
+            assert!(engines > strengths + 25.0, "{side}-px tile at strength {level}: the engines are {engines:.1} dB apart");
+        }
+    }
+}
+
+#[test]
 fn files_that_are_not_this_model_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let weights = synthetic(dir.path());
@@ -415,15 +442,18 @@ fn the_real_model_matches_the_publishers_pipeline() {
     if !gpu() {
         return;
     }
-    let model = LoadedDiffusion::load(&weights).unwrap();
     let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/reference");
-    for (scale, level) in [(4, 4), (2, 4), (1, 4), (4, 8)] {
-        let side = 1024 / scale;
-        let ours = crop(&model.upscale_rgb(&scene(side), side, level).unwrap(), 128, 128, 256);
-        let theirs = decode(&std::fs::read(reference.join(format!("x{scale}-c{level}.png"))).unwrap()).unwrap();
-        let theirs = theirs.convert(ChannelLayout::Rgb, craft::image_codecs::SampleType::U8).into_data();
-        let db = psnr(&ours, &theirs);
-        eprintln!("x{scale} at strength {level}: {db:.2} dB from the publisher's pipeline");
-        assert!(db >= MIN_PSNR, "x{scale} at strength {level}: {db:.2} dB");
+    // One engine at a time: each holds about 9 GB.
+    for engine in [TransformerEngine::Candle, TransformerEngine::Burn] {
+        let model = LoadedDiffusion::load_on(&weights, true, engine).unwrap();
+        for (scale, level) in [(4, 4), (2, 4), (1, 4), (4, 8)] {
+            let side = 1024 / scale;
+            let ours = crop(&model.upscale_rgb(&scene(side), side, level).unwrap(), 128, 128, 256);
+            let theirs = decode(&std::fs::read(reference.join(format!("x{scale}-c{level}.png"))).unwrap()).unwrap();
+            let theirs = theirs.convert(ChannelLayout::Rgb, craft::image_codecs::SampleType::U8).into_data();
+            let db = psnr(&ours, &theirs);
+            eprintln!("{engine:?}: x{scale} at strength {level}: {db:.2} dB from the publisher's pipeline");
+            assert!(db >= MIN_PSNR, "{engine:?}: x{scale} at strength {level}: {db:.2} dB");
+        }
     }
 }
