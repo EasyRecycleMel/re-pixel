@@ -11,7 +11,8 @@
   the shared Craft AI folder (%LOCALAPPDATA%\ArtCraft\ai) that other Craft apps use too.
 
   Per-user components keep a value under HKCU\Software\RePixel as their key path, as Windows Installer asks of
-  components in a user's profile.
+  components in a user's profile. A component that holds files as well needs a fixed Guid, which WiX cannot make up
+  for it; each is RePixel's own and never changes.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="RePixel" Manufacturer="The RePixel contributors" Version="$(var.Version)" UpgradeCode="0A49A002-B4FF-490F-B64D-FBDCB1FDA1BC" Scope="perUser" Compressed="yes" Language="1033">
@@ -34,17 +35,17 @@
     </StandardDirectory>
 
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
-      <Component Id="App">
+      <Component Id="App" Guid="9C819EEB-A2CC-461A-BB0C-3927F7205B93">
         <File Id="RePixelExe" Source="$(var.BinDir)\repixel.exe" />
         <RegistryValue Root="HKCU" Key="Software\RePixel" Name="App" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
       </Component>
-      <Component Id="Cli">
+      <Component Id="Cli" Guid="7AF92654-01EA-4962-8F7C-FCFC3F2F24D8">
         <File Id="RePixelCliExe" Source="$(var.BinDir)\repixel-cli.exe" />
         <RegistryValue Root="HKCU" Key="Software\RePixel" Name="Cli" Type="integer" Value="1" KeyPath="yes" />
       </Component>
-      <Component Id="Notices">
+      <Component Id="Notices" Guid="16DC6F0B-922D-40F7-940E-24AC58AD1665">
         <File Id="Notice" Source="$(var.BinDir)\NOTICE" />
         <File Id="LicenseMit" Source="$(var.BinDir)\LICENSE-MIT" />
         <File Id="LicenseApache" Source="$(var.BinDir)\LICENSE-APACHE" />
