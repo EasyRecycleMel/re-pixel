@@ -15,7 +15,7 @@ workspace = true
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
 burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion"] }
-# Only to put every thread's GPU work on one stream, as repixel-upscale-burn does (its Cargo.toml says why).
+# Only to give each loaded model a stream of its own, as repixel-upscale-burn does (its Cargo.toml says why).
 cubecl-environment = { version = "=0.11.4", default-features = false, features = ["std"] }
 craft = { workspace = true, features = ["image-codecs"] }
 craft-ai-core = { workspace = true }

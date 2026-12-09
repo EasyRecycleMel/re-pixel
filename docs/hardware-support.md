@@ -13,8 +13,9 @@ Linux.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
 (a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it. On
-Windows the two use different interfaces to the same card: the window draws through Direct3D 12 and the models on the card
-compute through Vulkan, because wgpu's Vulkan window closed whenever a model kept the card busy for more than a second.
+Windows the two use different interfaces to the same card: the window draws through Direct3D 12 and the models on the
+card compute through Vulkan, because wgpu's Vulkan window closed whenever a model kept the card busy for more than a
+second.
 
 Desired targets, none verified:
 
