@@ -20,6 +20,8 @@ shape by `cargo xtask icon` (`xtask/src/icon.rs`): scaled to cover the shape and
 transparent. The outline approximates the macOS app-icon shape; no Apple artwork was used. It replaces the
 jumping-spider icon of 2026-12-02. `assets/app-icon/repixel-mark-64.png`, the cube in the window's title bar, is
 `docs/images/repixel-logo.svg` rendered at 64 px square on a clear background (headless Chrome).
+`assets/app-icon/repixel.ico`, the Windows icon, is made from `repixel-1024.png` by `cargo xtask ico`
+(`xtask/src/ico.rs`): the rounded tile cut out and shrunk to 16–256 px, with nothing else added.
 
 **README pictures.** `docs/images/repixel-logo.svg` is the app icon's cube without its tile, the same shapes as `assets/app-icon/repixel.svg`. `docs/images/repixel-window.png` is a
 capture of RePixel's own window; `docs/images/owl-resampled.png` and `docs/images/owl-repixel.png` are the same

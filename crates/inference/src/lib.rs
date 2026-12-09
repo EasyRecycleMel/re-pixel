@@ -365,8 +365,8 @@ impl Inference {
         let q8 = std::path::absolute(folder.join(QUANTIZED_FILE)).map_err(|e| install(e.kind().to_string()))?;
         let converted = download::check(&q8, &feature::fine_detail_q8_file()).is_ok();
         let writes = if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
-        room::fine_detail_fits(room::total_memory(), room::free_disk(&folder), writes).map_err(install)?;
-        if !cfg!(target_os = "macos") || !repixel_upscale_diffusion::graphics_card_answers() {
+        room::fine_detail_fits(room::ON_A_MAC, room::total_memory(), room::free_disk(&folder), writes).map_err(install)?;
+        if !repixel_upscale_diffusion::graphics_card_answers() {
             return Err(install("Fine detail needs a Mac's graphics card, and none answered".to_owned()));
         }
         let published = download::files(Downloadable::Upscaler(UpscaleModel::FineDetail))?;

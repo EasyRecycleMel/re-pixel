@@ -131,6 +131,16 @@ fn on_tile(x: f32, y: f32) -> bool {
 }
 
 impl Picture {
+    /// The picture's width and height in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// The pixel at (x, y) as RGBA; clear outside the picture.
+    pub fn rgba_at(&self, x: usize, y: usize) -> [u8; 4] {
+        if x < self.width && y < self.height { self.pixel(x, y) } else { [0; 4] }
+    }
+
     /// Makes the frame transparent: the border's colour, which must be one colour, wherever it reaches from the
     /// border through pixels of that colour.
     pub fn clear_frame(&mut self) -> Result<(), String> {

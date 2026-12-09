@@ -5,7 +5,9 @@
 route RePixel prefers on macOS. The processor route (Candle, with Apple's Accelerate, sharing tiles with Candle's own
 Metal kernels) remains for computers where no card answers. Both match an independent ONNX runtime within 1/255.
 Nothing else is verified: on Windows and Linux the graphics-card route is registered where a card answers but not
-preferred, and neither route has been run there.
+preferred, and neither route has been run there. Windows installers (x64, ARM64) are built and test-installed on
+GitHub's runners ([packaging/](../packaging/README.md)), which have no graphics card. Nothing has run on a Windows PC
+that has one.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
 (a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it.
