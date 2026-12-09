@@ -2,6 +2,7 @@
 # The craft-i18n pin: CI and the build read it as one SHA, so it stays LF everywhere.
 craft-i18n.rev text eol=lf
 *.png binary
+*.ico binary
 *.jpg binary
 *.jpeg binary
 *.webp binary

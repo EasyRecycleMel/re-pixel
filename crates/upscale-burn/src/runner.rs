@@ -13,8 +13,10 @@ use craft::image_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, 
 use craft_ai_core::{AiError, CapabilityId, CapabilitySpec, ErrorKind, InputRole, ModelId, ModelInfo, Output, Payload, Request};
 use craft_ai_engine::{LoadedModel, ModelRunner, RunContext};
 use craft_ai_features::GpuVendor;
+use cubecl_environment::stream::StreamId;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// The largest upscaler weights file the runner loads.
 const MAX_WEIGHTS_BYTES: u64 = 256 << 20;
@@ -34,15 +36,48 @@ fn card_failed(what: &str) -> AiError {
     AiError::new(ErrorKind::Provider, format!("The graphics card stopped while {what}. Try again, or use the processor."))
 }
 
+/// The stream the card check runs on, whichever thread asks. By default cubecl gives each thread a stream of its own,
+/// with memory pools it keeps after the thread ends, so work on the card runs on a stream that outlives threads: this
+/// one for the check, and each loaded model's own ([`Lease`]).
+static PROBE_STREAM: LazyLock<StreamId> = LazyLock::new(StreamId::allocate);
+
+/// The streams of models that have been dropped. A stream keeps its memory pool after its model is gone, so the next
+/// model to load takes one of these before a new one is made: there are never more streams than models loaded at once.
+static FREE_STREAMS: Mutex<Vec<StreamId>> = Mutex::new(Vec::new());
+
+/// A stream lent to one loaded model for its lifetime, handed back when the model is dropped.
+struct Lease(StreamId);
+
+impl Lease {
+    fn take() -> Lease {
+        let free = FREE_STREAMS.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        Lease(free.unwrap_or_else(StreamId::allocate))
+    }
+
+    /// Runs `work` with this stream as the current one.
+    fn executes<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.0.executes(work)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        FREE_STREAMS.lock().unwrap_or_else(PoisonError::into_inner).push(self.0);
+    }
+}
+
 /// Whether a graphics card answers one small calculation now. A computer without a usable card panics on the first
 /// operation rather than at start-up, so one is tried, guarded.
 pub fn graphics_card_answers() -> bool {
-    guarded(|| {
-        let device = Device::default();
-        let probe = Tensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
-        probe.sum().into_data().try_to_vec::<f32>().ok().and_then(|v| v.first().copied()) == Some(3.0)
-    })
-    .unwrap_or(false)
+    PROBE_STREAM
+        .executes(|| {
+            guarded(|| {
+                let device = Device::default();
+                let probe = Tensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
+                probe.sum().into_data().try_to_vec::<f32>().ok().and_then(|v| v.first().copied()) == Some(3.0)
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// The network a weights file holds.
@@ -288,6 +323,12 @@ pub struct LoadedBurn {
     /// For the General model with its weak-denoise sibling beside it: both files, and the denoise strength the network
     /// was last built at (1: the General model as published).
     denoise: Option<Denoise>,
+    /// The cubecl stream all of this model's work runs on. The shared engine runs each request (a tile) on a new
+    /// thread, and cubecl's default stream is the thread's own, with memory pools kept after the thread ends: each tile
+    /// left 0.5–0.7 GB behind until an 8 GB card ran out (2026-12-08, an RTX 3070). One stream per model reuses one
+    /// pool, and keeps the model's work apart from anything else on the card, as a thread's stream did. The last field,
+    /// so the network is dropped before the stream is handed back.
+    stream: Lease,
 }
 
 /// What a denoise strength is blended from, and the strength the loaded network has.
@@ -299,6 +340,32 @@ struct Denoise {
 
 /// Denoise strengths closer than this run as one (the network is rebuilt only when the strength moves further).
 const DENOISE_STEP: f32 = 0.01;
+
+/// Builds the `kind` network from a weights file's `bytes` on `device`.
+fn network(kind: Kind, bytes: &[u8], device: &Device) -> Result<Network, AiError> {
+    Ok(match kind {
+        Kind::Srvgg => guarded(|| Net::from_safetensors(bytes, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map(Network::Srvgg)
+            .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?,
+        Kind::RealPlksr => guarded(|| RealPlksr::from_safetensors(bytes, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map(|net| Network::RealPlksr(Box::new(net)))
+            .map_err(|e| AiError::unsupported(format!("This is not a RealPLKSR model: {e}")))?,
+        Kind::Dat => guarded(|| Dat::from_safetensors(bytes, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map(|net| Network::Dat(Box::new(net)))
+            .map_err(|e| AiError::unsupported(format!("This is not a DAT model: {e}")))?,
+        Kind::Rrdb => guarded(|| Rrdb::from_safetensors(bytes, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map(|net| Network::Rrdb(Box::new(net)))
+            .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN x4plus: {e}")))?,
+        Kind::Gfpgan => guarded(|| Gfpgan::from_safetensors(bytes, device))
+            .ok_or_else(|| card_failed("loading the model"))?
+            .map(|net| Network::Gfpgan(Box::new(net)))
+            .map_err(|e| AiError::unsupported(format!("This is not GFPGAN v1.4: {e}")))?,
+    })
+}
 
 impl LoadedBurn {
     /// Loads the safetensors file at `weights` onto the default GPU device as whichever network it holds.
@@ -324,29 +391,9 @@ impl LoadedBurn {
         let general = weights.file_name().is_some_and(|n| n == crate::GENERAL_WEIGHTS);
         let denoise =
             (kind == Kind::Srvgg && general).then(|| std::fs::read(&sibling).ok()).flatten().map(|weak| Denoise { strong: bytes.clone(), weak, strength: 1.0 });
-        let net = match kind {
-            Kind::Srvgg => guarded(|| Net::from_safetensors(&bytes, &device))
-                .ok_or_else(|| card_failed("loading the model"))?
-                .map(Network::Srvgg)
-                .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN General v3: {e}")))?,
-            Kind::RealPlksr => guarded(|| RealPlksr::from_safetensors(&bytes, &device))
-                .ok_or_else(|| card_failed("loading the model"))?
-                .map(|net| Network::RealPlksr(Box::new(net)))
-                .map_err(|e| AiError::unsupported(format!("This is not a RealPLKSR model: {e}")))?,
-            Kind::Dat => guarded(|| Dat::from_safetensors(&bytes, &device))
-                .ok_or_else(|| card_failed("loading the model"))?
-                .map(|net| Network::Dat(Box::new(net)))
-                .map_err(|e| AiError::unsupported(format!("This is not a DAT model: {e}")))?,
-            Kind::Rrdb => guarded(|| Rrdb::from_safetensors(&bytes, &device))
-                .ok_or_else(|| card_failed("loading the model"))?
-                .map(|net| Network::Rrdb(Box::new(net)))
-                .map_err(|e| AiError::unsupported(format!("This is not Real-ESRGAN x4plus: {e}")))?,
-            Kind::Gfpgan => guarded(|| Gfpgan::from_safetensors(&bytes, &device))
-                .ok_or_else(|| card_failed("loading the model"))?
-                .map(|net| Network::Gfpgan(Box::new(net)))
-                .map_err(|e| AiError::unsupported(format!("This is not GFPGAN v1.4: {e}")))?,
-        };
-        Ok(LoadedBurn { net, device, denoise })
+        let stream = Lease::take();
+        let net = stream.executes(|| network(kind, &bytes, &device))?;
+        Ok(LoadedBurn { net, device, denoise, stream })
     }
 
     /// Rebuilds the General model at denoise `strength` (0 to 1) when it has its weak-denoise sibling and the strength
@@ -360,7 +407,9 @@ impl LoadedBurn {
         let blended = blend_weights(&denoise.strong, &denoise.weak, strength)
             .ok_or_else(|| AiError::unsupported("The weak-denoise weights are not the General model's network."))?;
         let device = &self.device;
-        let net = guarded(|| Net::from_safetensors(&blended, device))
+        let net = self
+            .stream
+            .executes(|| guarded(|| Net::from_safetensors(&blended, device)))
             .ok_or_else(|| card_failed("loading the model"))?
             .map_err(|e| AiError::unsupported(format!("The blended weights are not Real-ESRGAN General v3: {e}")))?;
         self.net = Network::Srvgg(net);
@@ -375,16 +424,19 @@ impl LoadedBurn {
             return Err(AiError::invalid("The picture's size and its pixels do not match."));
         }
         let device = &self.device;
-        guarded(|| match &self.net {
-            Network::Srvgg(net) => net.upscale_rgb(rgb, wu, hu, device),
-            Network::RealPlksr(net) => net.upscale_rgb(rgb, wu, hu, device),
-            Network::Rrdb(net) => net.upscale_rgb(rgb, wu, hu, device),
-            Network::Dat(net) => net.upscale_rgb(rgb, wu, hu, device),
-            Network::Gfpgan(net) if wu == FACE_SIDE && hu == FACE_SIDE => net.restore_rgb(rgb, device),
-            Network::Gfpgan(_) => None,
-        })
-        .flatten()
-        .ok_or_else(|| card_failed("upscaling"))
+        self.stream
+            .executes(|| {
+                guarded(|| match &self.net {
+                    Network::Srvgg(net) => net.upscale_rgb(rgb, wu, hu, device),
+                    Network::RealPlksr(net) => net.upscale_rgb(rgb, wu, hu, device),
+                    Network::Rrdb(net) => net.upscale_rgb(rgb, wu, hu, device),
+                    Network::Dat(net) => net.upscale_rgb(rgb, wu, hu, device),
+                    Network::Gfpgan(net) if wu == FACE_SIDE && hu == FACE_SIDE => net.restore_rgb(rgb, device),
+                    Network::Gfpgan(_) => None,
+                })
+            })
+            .flatten()
+            .ok_or_else(|| card_failed("upscaling"))
     }
 
     /// The network's scale (1 for the face restorer).
@@ -411,7 +463,7 @@ impl LoadedBurn {
     /// network against another runtime.
     pub fn face_forward_planar(&self, planar: Vec<f32>) -> Option<Vec<f32>> {
         match &self.net {
-            Network::Gfpgan(net) => guarded(|| net.forward_planar(planar, &self.device)).flatten(),
+            Network::Gfpgan(net) => self.stream.executes(|| guarded(|| net.forward_planar(planar, &self.device))).flatten(),
             _ => None,
         }
     }

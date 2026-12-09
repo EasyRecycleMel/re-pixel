@@ -4,9 +4,12 @@
 //! - `egui-fork`: every egui package in Cargo.lock comes from the fork and commit the framework is built with.
 //! - `layers`: the dependency layering of docs/architecture.md.
 //! - `icon [--frame] PICTURE [FILE]`: fits PICTURE (a PNG) into the macOS app-icon shape as
-//!   `assets/app-icon/repixel-1024.png` (or FILE); `--frame` when the picture's tile sits in a frame of one colour;
-//!   not part of `ci`.
+//!   `assets/app-icon/repixel-1024.png` (or FILE); `--frame` when the picture's tile sits in a frame of one colour.
+//!   Without FILE it then writes the Windows icon too, as `ico` does. Not part of `ci`.
+//! - `ico`: the Windows icon, `assets/app-icon/repixel.ico`, from `assets/app-icon/repixel-1024.png`. Not part of
+//!   `ci`, which checks that the committed one is up to date.
 
+mod ico;
 mod icon;
 mod layers;
 
@@ -21,7 +24,8 @@ fn main() -> ExitCode {
         Some("egui-fork") => egui_fork(&root_or_exit()),
         Some("layers") => layers(&root_or_exit()),
         Some("icon") => fit_icon(&root_or_exit()),
-        _ => Err("usage: cargo xtask <ci | egui-fork | layers | icon [--frame] PICTURE [FILE]>".to_owned()),
+        Some("ico") => windows_icon(&root_or_exit()),
+        _ => Err("usage: cargo xtask <ci | egui-fork | layers | icon [--frame] PICTURE [FILE] | ico>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -43,9 +47,20 @@ fn fit_icon(root: &Path) -> Result<(), String> {
     let (flags, paths): (Vec<_>, Vec<_>) = std::env::args_os().skip(2).partition(|a| a == "--frame");
     let mut paths = paths.into_iter().map(PathBuf::from);
     let picture = paths.next().ok_or("usage: cargo xtask icon [--frame] PICTURE [FILE]")?;
-    let out = paths.next().unwrap_or_else(|| root.join("assets/app-icon/repixel-1024.png"));
+    let file = paths.next();
+    let out = file.clone().unwrap_or_else(|| root.join("assets/app-icon/repixel-1024.png"));
     icon::write(&picture, &out, !flags.is_empty())?;
     println!("icon: wrote {}", out.display());
+    if file.is_none() {
+        windows_icon(root)?;
+    }
+    Ok(())
+}
+
+fn windows_icon(root: &Path) -> Result<(), String> {
+    let out = root.join("assets/app-icon/repixel.ico");
+    ico::write(&root.join("assets/app-icon/repixel-1024.png"), &out)?;
+    println!("ico: wrote {}", out.display());
     Ok(())
 }
 

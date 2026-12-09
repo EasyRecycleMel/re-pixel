@@ -1,6 +1,8 @@
 //! The RePixel desktop app. Thin: it builds the engine's services and hands over to the interface crate.
 
 #![forbid(unsafe_code)]
+// A release build on Windows opens only its window, without a console window behind it.
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

@@ -17,6 +17,10 @@ workspace = true
 # left off: it brings an embedded database with a cloud-sync client into a local-only app; RePixel gives each picture
 # one tile size instead, so a picture is measured once.
 burn = { version = "=0.22.1", default-features = false, features = ["std", "wgpu", "autotune", "fusion"] }
+# Burn's runtime underneath (the version burn 0.22.1 uses), only to give each loaded model a stream of its own: the
+# shared engine runs each tile on a new thread, and cubecl gives each thread a stream with its own memory pool.
+# `persistence` (an embedded database) stays off.
+cubecl-environment = { version = "=0.11.4", default-features = false, features = ["std"] }
 craft = { workspace = true, features = ["image-codecs"] }
 craft-ai-core = { workspace = true }
 craft-ai-engine = { workspace = true }

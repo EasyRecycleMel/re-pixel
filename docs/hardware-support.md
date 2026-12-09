@@ -5,10 +5,19 @@
 route RePixel prefers on macOS. The processor route (Candle, with Apple's Accelerate, sharing tiles with Candle's own
 Metal kernels) remains for computers where no card answers. Both match an independent ONNX runtime within 1/255.
 Nothing else is verified: on Windows and Linux the graphics-card route is registered where a card answers but not
-preferred, and neither route has been run there.
+preferred. Windows installers (x64, ARM64) are built and test-installed on GitHub's runners
+([packaging/](../packaging/README.md)), which have no graphics card. On one Windows PC with a card (an NVIDIA RTX 3070,
+8 GB), every model but Fine detail has run in the CLI. Photo (both versions), Web photo, Text, Compression repair and
+Faces ran through Burn on Vulkan. General and Art ran on the processor through Candle, the route RePixel binds there. In
+the window, Photo and General with Faces have run ([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md),
+[2026-12-09](progress/2026-12-09-windows-every-model.md)). Fine detail is refused there before anything is downloaded.
+Nothing has run on Linux.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
-(a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it.
+(a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it. On
+Windows the two use different interfaces to the same card: the window draws through Direct3D 12 and the models on the
+card compute through Vulkan, because wgpu's Vulkan window closed whenever a model kept the card busy for more than a
+second.
 
 Desired targets, none verified:
 

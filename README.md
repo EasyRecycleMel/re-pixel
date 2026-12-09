@@ -65,7 +65,8 @@ Privacy & Security → Open Anyway.
 cargo run -p repixel                  # desktop app
 cargo run -p repixel-cli -- commands  # command-line companion
 cargo xtask ci                        # checks
-packaging/macos/package.sh            # Mac app and disk image, in target/dist/
+packaging/macos/package.sh            # Mac app and disk image, in dist/release/
+pwsh packaging/windows/package.ps1    # on Windows: installer and portable zip, in dist/release/
 ```
 
 Requirements and details: [docs/development.md](docs/development.md).

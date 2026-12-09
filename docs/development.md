@@ -16,10 +16,28 @@ cargo xtask ci                       # the whole gate
 cargo xtask egui-fork                # egui packages come from the framework's fork commit
 cargo xtask layers                   # crate layering
 cargo test -p repixel-engine         # one crate
-packaging/macos/package.sh           # release build as RePixel.app and a .dmg in target/dist/
+packaging/macos/package.sh           # release build as RePixel.app and a .dmg in dist/release/
+pwsh packaging/windows/package.ps1   # on Windows: the .msi and a portable .zip in dist/release/ (-Arch x64|arm64)
+cargo xtask ico                      # the Windows icon, assets/app-icon/repixel.ico, from the app icon
 ```
 
 The first build compiles the Craft framework and takes several minutes; later builds are incremental.
+
+## Windows and Linux
+
+- The code is the same on every system; packaging is per system, in [packaging/](../packaging/README.md).
+- **On Windows:** Rust with the MSVC toolchain, and Visual Studio's C++ build tools with the Windows SDK (some
+  dependencies have C code, and its resource compiler puts the icon inside `repixel.exe`). The installer also needs
+  WiX 5: `dotnet tool install --global wix --version 5.0.2`. Release builds open no console window; debug builds keep
+  one for their messages.
+- **From a Mac:** `rustup target add x86_64-pc-windows-msvc` and `cargo clippy --target x86_64-pc-windows-msvc
+  -p repixel-upscale-diffusion` (and the other crates below the AI client) check the Windows build of those crates.
+  The rest needs Microsoft's C headers for one dependency (`ring`, through the AI client's downloads), so it is
+  checked on GitHub's Windows runners.
+- **CI:** [ci.yml](../.github/workflows/ci.yml) runs `cargo xtask ci` on Linux, Windows and macOS.
+  [package-windows.yml](../.github/workflows/package-windows.yml) builds the Windows installers, test-installs them,
+  and keeps them as downloads of the run. It runs on pull requests that touch Windows packaging, on `v*` tags, or by
+  hand (Actions › Windows installers › Run workflow).
 
 ## Settings
 

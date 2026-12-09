@@ -13,12 +13,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn gpu() -> bool {
-    let answers = graphics_card_answers();
-    if !answers {
-        eprintln!("skipped: no graphics card answers on this computer");
+/// The card tests take turns: the memory tests read the card memory Burn holds for the whole process, which another
+/// test's tiles would add to while they run.
+static CARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The graphics card, held until the test ends, or `None` (with a reason) on a computer where no card answers.
+fn gpu() -> Option<std::sync::MutexGuard<'static, ()>> {
+    // A card test that fails leaves the lock poisoned; the next one still runs.
+    let card = CARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if graphics_card_answers() {
+        return Some(card);
     }
-    answers
+    eprintln!("skipped: no graphics card answers on this computer");
+    None
 }
 
 /// A small network of the right shape: 4 features, 1 hidden convolution, scale 4.
@@ -71,9 +78,7 @@ fn max_diff(a: &[u8], b: &[u8]) -> u8 {
 
 #[test]
 fn the_runner_passes_the_shared_engine_conformance_suite() {
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let dir = tempfile::tempdir().unwrap();
     let weights = synthetic_weights(dir.path());
     let capability = CapabilityId::parse("image.upscale").unwrap();
@@ -86,9 +91,7 @@ fn the_runner_passes_the_shared_engine_conformance_suite() {
 
 #[test]
 fn synthetic_weights_give_what_candle_gives() {
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let dir = tempfile::tempdir().unwrap();
     let weights = synthetic_weights(dir.path());
     let (w, h) = (20, 14);
@@ -98,15 +101,65 @@ fn synthetic_weights_give_what_candle_gives() {
     assert!(max_diff(&ours, &candle) <= 1, "the same network on two engines");
 }
 
+/// The shared engine runs each request (a tile) on a new thread. Tiles of one size, each on a thread of its own, must
+/// reuse the card memory the first tiles took: with a cubecl stream per thread, every tile kept its own pool, and an
+/// 8 GB card ran out after a dozen tiles. Needs a card; CI's runners have none, so it is checked where one answers.
+#[test]
+fn tiles_on_new_threads_reuse_the_cards_memory() {
+    let Some(_card) = gpu() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let weights = synthetic_weights(dir.path());
+    let model = Arc::new(std::sync::Mutex::new(LoadedBurn::load(&weights).unwrap()));
+    let (w, h) = (192, 160);
+    let rgb = Arc::new(picture(w, h));
+    let tiles_on_new_threads = |count: usize| {
+        for _ in 0..count {
+            let (model, rgb) = (model.clone(), rgb.clone());
+            std::thread::spawn(move || model.lock().unwrap().upscale_rgb(&rgb, w, h).unwrap()).join().unwrap();
+        }
+    };
+    let reserved = || burn::prelude::Device::default().memory_pool_usage().expect("Burn's GPU backend reports its pools").bytes_reserved;
+    // The first tiles choose kernels (autotune) and fill the pool.
+    tiles_on_new_threads(2);
+    let warm = reserved();
+    tiles_on_new_threads(6);
+    let after = reserved();
+    eprintln!("card memory Burn holds: {warm} bytes after 2 tiles, {after} after 8");
+    assert!(after <= warm, "each tile on a new thread took more card memory: {warm} bytes after 2 tiles, {after} after 8");
+}
+
+/// The shared engine unloads a model (idle, or to make room) and loads it again when a job needs it. Each model works
+/// on a stream of its own, and a stream keeps its memory pool after the model is gone, so a model loaded again must
+/// reuse a dropped model's stream rather than add one. Needs a card, as above.
+#[test]
+fn a_model_loaded_again_reuses_the_cards_memory() {
+    let Some(_card) = gpu() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let weights = Arc::new(synthetic_weights(dir.path()));
+    let (w, h) = (192, 160);
+    let rgb = Arc::new(picture(w, h));
+    let loads_on_new_threads = |count: usize| {
+        for _ in 0..count {
+            let (weights, rgb) = (weights.clone(), rgb.clone());
+            std::thread::spawn(move || LoadedBurn::load(&weights).unwrap().upscale_rgb(&rgb, w, h).unwrap()).join().unwrap();
+        }
+    };
+    let reserved = || burn::prelude::Device::default().memory_pool_usage().expect("Burn's GPU backend reports its pools").bytes_reserved;
+    loads_on_new_threads(2);
+    let warm = reserved();
+    loads_on_new_threads(4);
+    let after = reserved();
+    eprintln!("card memory Burn holds: {warm} bytes after 2 loads, {after} after 6");
+    assert!(after <= warm, "each load took more card memory: {warm} bytes after 2 loads, {after} after 6");
+}
+
 #[test]
 fn files_that_are_not_this_network_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let junk = dir.path().join("junk.safetensors");
     std::fs::write(&junk, b"not safetensors").unwrap();
     assert!(LoadedBurn::load(&junk).is_err());
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let mut map: HashMap<String, Tensor> = HashMap::new();
     map.insert("body.0.weight".into(), Tensor::zeros((4, 1, 3, 3), candle_core::DType::F32, &Device::Cpu).unwrap());
     map.insert("body.0.bias".into(), Tensor::zeros(4, candle_core::DType::F32, &Device::Cpu).unwrap());
@@ -134,9 +187,7 @@ fn real_weights() -> Option<(tempfile::TempDir, PathBuf)> {
 #[test]
 fn the_real_model_matches_the_candle_runner() {
     let Some((_dir, weights)) = real_weights() else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let (w, h) = (64, 48);
     let rgb = picture(w, h);
     let ours = LoadedBurn::load(&weights).unwrap().upscale_rgb(&rgb, w, h).unwrap();
@@ -149,9 +200,7 @@ fn the_real_model_matches_the_candle_runner() {
 #[test]
 fn real_tiles_reproduce_the_whole_picture() {
     let Some((_dir, weights)) = real_weights() else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let model = LoadedBurn::load(&weights).unwrap();
     let (w, h) = (100, 70);
     let rgb = picture(w, h);
@@ -198,9 +247,7 @@ fn real_plksr_matches_an_independent_onnx_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let Some(weights) = darktable_weights(dir.path()) else { return };
     let Some(onnx) = cached("darktable-realplksr/model_x4.onnx") else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     assert_eq!(Kind::of_file(&weights), Some(Kind::RealPlksr));
     // The export's input is fixed at 256 × 256. A photo-like picture: on pure noise this deep, normalised network
     // amplifies float rounding (GPU against processor) to a few levels in a few pixels, which says nothing about the
@@ -230,9 +277,7 @@ fn real_plksr_matches_an_independent_onnx_runtime() {
 #[test]
 fn the_web_photo_model_loads_and_enlarges() {
     let Some(weights) = cached("4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.safetensors") else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     assert_eq!(Kind::of_file(&weights), Some(Kind::RealPlksr));
     let model = LoadedBurn::load(&weights).unwrap();
     assert_eq!(model.scale(), 4);
@@ -246,9 +291,7 @@ fn the_web_photo_model_loads_and_enlarges() {
 fn dat_matches_an_independent_onnx_runtime() {
     let Some(weights) = cached("4xRealWebPhoto_v4_dat2/4xRealWebPhoto_v4_dat2.safetensors") else { return };
     let Some(onnx) = cached("4xRealWebPhoto_v4_dat2/4xRealWebPhoto_v4_dat2_fp32_opset17.onnx") else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     assert_eq!(Kind::of_file(&weights), Some(Kind::Dat));
     // Not a multiple of the windows' 32 pixels either way, so the padding and the shifted windows' mask are exercised.
     let (w, h) = (72u32, 56u32);
@@ -277,9 +320,7 @@ fn dat_matches_an_independent_onnx_runtime() {
 #[test]
 fn real_esrgan_x4plus_loads_and_enlarges_and_is_not_taken_for_another_network() {
     let Some(pth) = cached("RealESRGAN_x4plus-pth/RealESRGAN_x4plus.pth") else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     let dir = tempfile::tempdir().unwrap();
     let weights = dir.path().join("RealESRGAN_x4plus.safetensors");
     repixel_upscale_candle::face_pth_to_safetensors(&pth, &weights).unwrap();
@@ -329,9 +370,7 @@ fn gfpgan_matches_an_independent_onnx_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let Some(weights) = gfpgan_weights(dir.path()) else { return };
     let Some(onnx) = cached("gfpgan-v1.4-onnx/GFPGANv1.4.onnx") else { return };
-    if !gpu() {
-        return;
-    }
+    let Some(_card) = gpu() else { return };
     assert_eq!(Kind::of_file(&weights), Some(Kind::Gfpgan));
     let side = repixel_upscale_burn::FACE_SIDE;
     let rgb = scene(side as u32, side as u32);

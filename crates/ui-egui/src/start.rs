@@ -25,6 +25,7 @@ pub fn run<A: ShellApp + 'static>(spec: AppSpec, make: impl FnOnce(&Context) -> 
     let mut options = native_options(&spec);
     let exe = std::env::current_exe().ok();
     options.viewport = options.viewport.with_icon(window_icon(exe.as_deref()));
+    draw_through_direct3d_on_windows(&mut options);
     let title = spec.app_id.clone();
     eframe::run_native(
         &title,
@@ -42,6 +43,22 @@ pub fn run<A: ShellApp + 'static>(spec: AppSpec, make: impl FnOnce(&Context) -> 
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+/// On Windows the window draws through Direct3D 12 (OpenGL where a computer has no Direct3D 12 card), not Vulkan, the
+/// API the models compute with. wgpu's Vulkan swapchain on Windows waits at most a second for each frame's image and
+/// takes a longer wait for a broken device, so whenever a model kept the card busy for longer (a Photo tile is about
+/// 2.4 s on an RTX 3070) the window lost its device and closed (2026-12-09); Direct3D 12 skips the late frame instead.
+/// `WGPU_BACKEND` still chooses, as eframe's own setting does.
+fn draw_through_direct3d_on_windows(options: &mut eframe::NativeOptions) {
+    use eframe::egui_wgpu::WgpuSetup;
+    use eframe::wgpu::Backends;
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+    }
 }
 
 /// The window's icon: empty inside a macOS app bundle, where the bundle's icon is the one to show; the icon's

@@ -3,7 +3,7 @@
 #
 #   packaging/macos/package.sh
 #
-# makes, in target/dist/:
+# makes, in dist/release/ (or $DIST), where every system's packages go:
 #   RePixel.app                        the app itself (what goes in Applications)
 #   RePixel-<version>-<arch>.dmg       a disk image holding RePixel.app and a link to Applications
 #
@@ -24,7 +24,7 @@ identity="${REPIXEL_SIGN_IDENTITY:--}"
 pkgid="$(cargo pkgid -p repixel)"
 version="${pkgid##*[#@]}"
 arch="$(uname -m)"
-dist="$root/target/dist"
+dist="${DIST:-$root/dist/release}"
 app="$dist/$name.app"
 dmg="$dist/$name-$version-$arch.dmg"
 stage="$dist/dmg"

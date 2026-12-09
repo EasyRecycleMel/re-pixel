@@ -1,0 +1,80 @@
+name: Windows installers
+
+# Builds the Windows installer (.msi) and the portable .zip for x64 and ARM64 with packaging/windows/package.ps1,
+# test-installs each MSI and runs the installed repixel-cli, then keeps both as downloads of the run. Unsigned until
+# signing is set up. It uses the Craft suite's shared actions; the suite's shared release workflow runs the same
+# package.ps1 and can take this over once Linux packaging exists (docs/design/windows-linux.md).
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - packaging/windows/**
+      - apps/repixel/build.rs
+      - assets/app-icon/repixel.ico
+      - .github/workflows/package-windows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc, runner: windows-latest }
+          # GitHub's Arm runner builds natively (free for public repositories).
+          - { arch: arm64, target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: ${{ matrix.target }}
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package-windows-${{ matrix.arch }}
+          # The release build takes 30-40 minutes cold; keep it even when a later step fails.
+          cache-on-failure: "true"
+      - name: Install WiX
+        uses: storytold/craft-common-actions/actions/install-wix@main
+        with:
+          # A plain MSI: Windows' own progress bar, no WiX dialog screens.
+          install-extensions: "false"
+      - name: Build the installer and the portable zip
+        shell: pwsh
+        run: ./packaging/windows/package.ps1 -Arch ${{ matrix.arch }}
+      - name: Check the MSI for script hosts
+        uses: storytold/craft-common-actions/actions/msi-lint@main
+      - name: Install, run and uninstall
+        shell: pwsh
+        run: ./packaging/windows/test-install.ps1 -Msi (Get-Item dist/release/*.msi).FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repixel-windows-${{ matrix.arch }}
+          path: dist/release/*
+          if-no-files-found: error

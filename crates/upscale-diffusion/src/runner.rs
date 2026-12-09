@@ -13,8 +13,10 @@ use craft::image_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, 
 use craft_ai_core::{AiError, CapabilityId, CapabilitySpec, ErrorKind, InputRole, ModelId, ModelInfo, Output, Payload, Request};
 use craft_ai_engine::{LoadedModel, ModelRunner, RunContext};
 use craft_ai_features::GpuVendor;
+use cubecl_environment::stream::StreamId;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// The largest transformer file the runner opens (the published one is 7.9 GB).
 const MAX_TRANSFORMER_BYTES: u64 = 12 << 30;
@@ -44,15 +46,48 @@ impl From<Fault> for AiError {
     }
 }
 
+/// The stream the card check runs on, whichever thread asks. By default cubecl gives each thread a stream of its own,
+/// with memory pools it keeps after the thread ends, so Burn's work here runs on a stream that outlives threads: this
+/// one for the check, and each loaded model's own ([`Lease`]), as repixel-upscale-burn does.
+static PROBE_STREAM: LazyLock<StreamId> = LazyLock::new(StreamId::allocate);
+
+/// The streams of models that have been dropped. A stream keeps its memory pool after its model is gone, so the next
+/// model to load takes one of these before a new one is made: there are never more streams than models loaded at once.
+static FREE_STREAMS: Mutex<Vec<StreamId>> = Mutex::new(Vec::new());
+
+/// A stream lent to one loaded model for its lifetime, handed back when the model is dropped.
+struct Lease(StreamId);
+
+impl Lease {
+    fn take() -> Lease {
+        let free = FREE_STREAMS.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        Lease(free.unwrap_or_else(StreamId::allocate))
+    }
+
+    /// Runs `work` with this stream as the current one.
+    fn executes<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.0.executes(work)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        FREE_STREAMS.lock().unwrap_or_else(PoisonError::into_inner).push(self.0);
+    }
+}
+
 /// Whether Burn's graphics card answers one small calculation now. A computer without a usable card panics on the
 /// first operation rather than at start-up, so one is tried, guarded.
 pub fn graphics_card_answers() -> bool {
-    guarded(|| {
-        let device = BurnDevice::default();
-        let probe = BurnTensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
-        probe.sum().into_data().try_into_vec::<f32>().ok().and_then(|v| v.first().copied()) == Some(3.0)
-    })
-    .unwrap_or(false)
+    PROBE_STREAM
+        .executes(|| {
+            guarded(|| {
+                let device = BurnDevice::default();
+                let probe = BurnTensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
+                probe.sum().into_data().try_into_vec::<f32>().ok().and_then(|v| v.first().copied()) == Some(3.0)
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// What loading `transformer` (with its siblings) will hold: the 8-bit transformer, the VAE in two precisions and a
@@ -150,6 +185,11 @@ pub struct LoadedDiffusion {
     engine: TransformerEngine,
     vae: Vae,
     held: u64,
+    /// The cubecl stream all of this model's Burn work runs on (the VAE, and the transformer on Burn). The shared engine
+    /// runs each tile on a new thread, and cubecl's default stream is the thread's own, with memory pools kept after the
+    /// thread ends; one stream per model reuses one pool and keeps the model's work apart from anything else on the card.
+    /// The last field, so the networks are dropped before the stream is handed back.
+    stream: Lease,
 }
 
 /// A weights problem, in words a person can act on.
@@ -202,19 +242,23 @@ impl LoadedDiffusion {
         if !graphics_card_answers() {
             return Err(no_card());
         }
-        let burn = BurnDevice::default();
-        let network = match &candle {
-            Some(candle) => Network::Candle(Box::new(
-                guarded(|| Transformer::load(&mut transformer_weights, &config, candle, quantize)).ok_or_else(|| card_failed("loading the model"))??,
-            )),
-            None => Network::Burn(Box::new(
-                guarded(|| BurnTransformer::load(&mut transformer_weights, &config, &burn, quantize)).ok_or_else(|| card_failed("loading the model"))??,
-            )),
-        };
-        let half = burn.supports_dtype(FloatDType::F16);
-        let vae = guarded(|| Vae::load(&mut vae_weights, &burn, half)).ok_or_else(|| card_failed("loading the model"))?.map_err(|e| not_this_model(&e))?;
+        let stream = Lease::take();
+        let (network, vae) = stream.executes(|| -> Result<(Network, Vae), AiError> {
+            let burn = BurnDevice::default();
+            let network = match &candle {
+                Some(candle) => Network::Candle(Box::new(
+                    guarded(|| Transformer::load(&mut transformer_weights, &config, candle, quantize)).ok_or_else(|| card_failed("loading the model"))??,
+                )),
+                None => Network::Burn(Box::new(
+                    guarded(|| BurnTransformer::load(&mut transformer_weights, &config, &burn, quantize)).ok_or_else(|| card_failed("loading the model"))??,
+                )),
+            };
+            let half = burn.supports_dtype(FloatDType::F16);
+            let vae = guarded(|| Vae::load(&mut vae_weights, &burn, half)).ok_or_else(|| card_failed("loading the model"))?.map_err(|e| not_this_model(&e))?;
+            Ok((network, vae))
+        })?;
         let held = memory_for(transformer).unwrap_or(0);
-        Ok(LoadedDiffusion { config, transformer: network, engine, vae, held })
+        Ok(LoadedDiffusion { config, transformer: network, engine, vae, held, stream })
     }
 
     /// The engine the transformer runs on.
@@ -235,6 +279,10 @@ impl LoadedDiffusion {
     }
 
     fn upscale(&self, rgb: &[u8], side: u32, creativity: u32, stop: &dyn Fn() -> bool, progress: &dyn Fn(u8)) -> Result<Vec<u8>, AiError> {
+        self.stream.executes(|| self.upscale_on_its_stream(rgb, side, creativity, stop, progress))
+    }
+
+    fn upscale_on_its_stream(&self, rgb: &[u8], side: u32, creativity: u32, stop: &dyn Fn() -> bool, progress: &dyn Fn(u8)) -> Result<Vec<u8>, AiError> {
         let tile = self.config.tile();
         let s = side as usize;
         if s == 0 || rgb.len() != s * s * 3 {

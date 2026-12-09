@@ -1,7 +1,20 @@
 # Windows and Linux (plan)
 
-Status: proposed, 2026-12-07; decision 6 taken the same day. No step of the port is done. The owner wants this
-before video ([video.md](video.md)): people ask for more than the Mac disk image.
+Status: proposed, 2026-12-07; decision 6 taken the same day, decisions 1, 2, 3 and 5 on 2026-12-08. The owner wants
+this before video ([video.md](video.md)): people ask for more than the Mac disk image.
+
+**Where it stands (2026-12-08).** Steps 1–4 are built for Windows on the branch `windows-port`, waiting for their
+first run on GitHub's Windows runners:
+- **Step 1:** from the Mac, the crates below the AI client pass clippy for Windows. The rest needs Microsoft's C
+  headers for one dependency (`ring`), so it is checked in CI.
+- **Step 2:** [ci.yml](../../.github/workflows/ci.yml).
+- **Step 3:** memory on every system, Fine detail refused off the Mac before the download, no console window, and
+  the icon and version inside `repixel.exe`. Device names that say which card are not done.
+- **Step 4:** [packaging/windows/](../../packaging/README.md) and
+  [package-windows.yml](../../.github/workflows/package-windows.yml), which test-installs each MSI. The checks in a
+  virtual machine and on a real PC are not done.
+
+Linux packaging, measuring cards and a release are not done.
 
 The goal: Windows and Linux builds that work the same way as the Mac one.
 - **Windows:** an installer (`.msi`) and a portable `.zip`, for ordinary PCs (x64) and ARM laptops.
@@ -141,7 +154,7 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
    - Device names that say which card and which interface ("graphics card (Vulkan)").
    - No console window.
    - The `.exe` icon and version, and `cargo xtask icon` writing the `.ico`.
-4. **Windows installer.** `packaging/env.sh`, `packaging/windows/package.ps1`, `repixel.wxs`; the MSI and the zip.
+4. **Windows installer.** `packaging/windows/package.ps1`, `repixel.wxs`, `test-install.ps1`; the MSI and the zip.
    - Checked by hand in a Windows 11 virtual machine on the Mac (ARM: the window, menus, dialogs, install, upgrade,
      uninstall).
    - Then on a real x64 PC: download General, enhance, export.
@@ -176,20 +189,18 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
 
 ## Decisions for the repository owner
 
-1. **Order.** Recommended:
-   - steps 1–3 for both systems together (the same code);
-   - then the Windows installer, since people ask for it;
-   - then Linux.
-2. **Windows signing.** Unsigned first (SmartScreen's Run anyway), or pay for Artifact Signing (about $9.99 a
-   month, USA and Canada) or a certificate (about $150–300 a year). Recommended: unsigned first, signing once people
-   use it.
-3. **Installer.** Two choices:
-   - **For whom.** For this user only, with no administrator prompt (recommended), or for everyone on the PC.
-   - **Dialogs.** A plain MSI shows only Windows' own progress bar and ships nothing but RePixel's files. WiX's
-     dialog extension adds its own code (MS-RL, not on the Craft list) to the installer. Recommended: plain first.
+1. **Order.** Decided on 2026-12-08: steps 1–3 with the Windows installer first, Linux checked along the way; Linux
+   packages after.
+2. **Windows signing.** Decided on 2026-12-08: unsigned first (SmartScreen's Run anyway); signing once people use
+   it. The options are Artifact Signing (about $9.99 a month, USA and Canada) or a certificate (about $150–300 a
+   year).
+3. **Installer.** Decided on 2026-12-08:
+   - **For whom:** this user only, with no administrator prompt.
+   - **Dialogs:** a plain MSI, showing only Windows' own progress bar and shipping nothing but RePixel's files. WiX's
+     dialog extension would add its own code (MS-RL, not on the Craft list) to the installer.
 4. **Linux formats.** Recommended: `.deb`, `.rpm` and `.tar.gz` first; AppImage and Flatpak later.
-5. **Windows on ARM.** Recommended: build it too (GitHub's ARM runners are free for public repositories), marked as
-   not measured.
+5. **Windows on ARM.** Decided on 2026-12-08: built too (GitHub's ARM runners are free for public repositories),
+   marked as not measured.
 6. **Fine detail on PCs.** Decided on 2026-12-07:
    - the transformer runs on Burn on Windows and Linux, from the same 8-bit file;
    - Macs keep Candle;
