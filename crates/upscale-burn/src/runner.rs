@@ -34,9 +34,19 @@ fn card_failed(what: &str) -> AiError {
     AiError::new(ErrorKind::Provider, format!("The graphics card stopped while {what}. Try again, or use the processor."))
 }
 
+/// Puts every thread's GPU work on one cubecl stream, so the process keeps one memory pool. The shared engine runs each
+/// request (a tile) on a new thread, and by default cubecl gives each thread a stream of its own with its own pools,
+/// which are kept after the thread ends: each tile left 0.5–0.7 GB behind until an 8 GB card ran out (2026-12-08, an
+/// RTX 3070). The setting is process-wide and harmless to repeat, but must come before the first kernel, so every route
+/// into Burn starts with [`graphics_card_answers`].
+fn one_stream() {
+    cubecl_environment::stream::set_policy(cubecl_environment::stream::StreamPolicy::Single);
+}
+
 /// Whether a graphics card answers one small calculation now. A computer without a usable card panics on the first
 /// operation rather than at start-up, so one is tried, guarded.
 pub fn graphics_card_answers() -> bool {
+    one_stream();
     guarded(|| {
         let device = Device::default();
         let probe = Tensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);

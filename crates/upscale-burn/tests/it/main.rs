@@ -98,6 +98,35 @@ fn synthetic_weights_give_what_candle_gives() {
     assert!(max_diff(&ours, &candle) <= 1, "the same network on two engines");
 }
 
+/// The shared engine runs each request (a tile) on a new thread. Tiles of one size, each on a thread of its own, must
+/// reuse the card memory the first tiles took: with a cubecl stream per thread, every tile kept its own pool, and an
+/// 8 GB card ran out after a dozen tiles. Needs a card; CI's runners have none, so it is checked where one answers.
+#[test]
+fn tiles_on_new_threads_reuse_the_cards_memory() {
+    if !gpu() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let weights = synthetic_weights(dir.path());
+    let model = Arc::new(std::sync::Mutex::new(LoadedBurn::load(&weights).unwrap()));
+    let (w, h) = (192, 160);
+    let rgb = Arc::new(picture(w, h));
+    let tiles_on_new_threads = |count: usize| {
+        for _ in 0..count {
+            let (model, rgb) = (model.clone(), rgb.clone());
+            std::thread::spawn(move || model.lock().unwrap().upscale_rgb(&rgb, w, h).unwrap()).join().unwrap();
+        }
+    };
+    let reserved = || burn::prelude::Device::default().memory_pool_usage().expect("Burn's GPU backend reports its pools").bytes_reserved;
+    // The first tiles choose kernels (autotune) and fill the pool.
+    tiles_on_new_threads(2);
+    let warm = reserved();
+    tiles_on_new_threads(6);
+    let after = reserved();
+    eprintln!("card memory Burn holds: {warm} bytes after 2 tiles, {after} after 8");
+    assert!(after <= warm, "each tile on a new thread took more card memory: {warm} bytes after 2 tiles, {after} after 8");
+}
+
 #[test]
 fn files_that_are_not_this_network_are_refused() {
     let dir = tempfile::tempdir().unwrap();

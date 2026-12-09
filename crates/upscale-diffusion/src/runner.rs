@@ -44,9 +44,18 @@ impl From<Fault> for AiError {
     }
 }
 
+/// Puts every thread's GPU work on one cubecl stream, as repixel-upscale-burn does: the shared engine runs each tile on
+/// a new thread, and by default cubecl gives each thread a stream with its own memory pools, kept after the thread
+/// ends. Process-wide and harmless to repeat; it must come before the first kernel, so every route into Burn here
+/// starts with [`graphics_card_answers`].
+fn one_stream() {
+    cubecl_environment::stream::set_policy(cubecl_environment::stream::StreamPolicy::Single);
+}
+
 /// Whether Burn's graphics card answers one small calculation now. A computer without a usable card panics on the
 /// first operation rather than at start-up, so one is tried, guarded.
 pub fn graphics_card_answers() -> bool {
+    one_stream();
     guarded(|| {
         let device = BurnDevice::default();
         let probe = BurnTensor::<1>::from_data(TensorData::new(vec![1.0f32, 2.0], [2]), &device);
