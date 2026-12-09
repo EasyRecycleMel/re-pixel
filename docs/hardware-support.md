@@ -7,9 +7,11 @@ Metal kernels) remains for computers where no card answers. Both match an indepe
 Nothing else is verified: on Windows and Linux the graphics-card route is registered where a card answers but not
 preferred. Windows installers (x64, ARM64) are built and test-installed on GitHub's runners
 ([packaging/](../packaging/README.md)), which have no graphics card. On one Windows PC with a card (an NVIDIA RTX 3070,
-8 GB), Photo and Web photo have run through Burn on Vulkan, in the window and the CLI
-([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md)); nothing else has run on Windows, and nothing on
-Linux.
+8 GB), every model but Fine detail has run in the CLI. Photo (both versions), Web photo, Text, Compression repair and
+Faces ran through Burn on Vulkan. General and Art ran on the processor through Candle, the route RePixel binds there. In
+the window, Photo and General with Faces have run ([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md),
+[2026-12-09](progress/2026-12-09-windows-every-model.md)). Fine detail is refused there before anything is downloaded.
+Nothing has run on Linux.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
 (a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it. On
