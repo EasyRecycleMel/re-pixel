@@ -1,0 +1,31 @@
+name: CI
+
+# RePixel's full check, `cargo xtask ci` (fmt, clippy, every test, the egui fork and the layering), on Linux, Windows
+# and macOS, through the Craft suite's shared gate. GitHub's runners have no graphics card of their own: tests that
+# need one skip where none answers.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04","windows-latest","macos-15"]'
+      command: cargo xtask ci
+      # What the Craft framework's window, fonts and graphics need to build and run on Linux (as LightCraft's CI).
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libdbus-1-dev
+      timeout-minutes: 120
