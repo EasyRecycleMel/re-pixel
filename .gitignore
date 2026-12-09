@@ -18,9 +18,13 @@ __pycache__/
 /models/cache
 # Clean-room observation notes stay local (craft-contrib standards/clean-room.md).
 /plan/
-# Pictures for trying the app by hand stay local: stock photos and photos of people are not allowed as assets or
-# fixtures (craft-contrib standards/clean-room.md, sections 3, 4 and 6).
-/samples/
+# The shared sample pictures are committed (samples/README.md); any other picture put in samples/ for trying the app by
+# hand stays local, since stock photos and pictures whose licence cannot be shown are not allowed in the repository
+# (craft-contrib standards/clean-room.md, sections 3 and 4).
+/samples/*
+!/samples/README.md
+!/samples/sample-original.jpg
+!/samples/sample-compressed.jpg
 # Agent tool files.
 .claude/
 .cursor/
