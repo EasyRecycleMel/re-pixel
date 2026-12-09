@@ -58,6 +58,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: package-windows-${{ matrix.arch }}
+          # The release build takes 30-40 minutes cold; keep it even when a later step fails.
+          cache-on-failure: "true"
       - name: Install WiX
         uses: storytold/craft-common-actions/actions/install-wix@main
         with:
