@@ -132,7 +132,7 @@ fn room_in(what: Downloadable, models: Option<&Path>) -> Result<Option<crate::Ro
     let fetched = |f: &&ModelFile| !(converted && f.filename == repixel_upscale_diffusion::TRANSFORMER_FILE) && !there(f);
     let writes = files(what)?.iter().filter(fetched).map(|f| f.size_bytes).sum::<u64>() + if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
     let free = models.and_then(crate::room::free_disk);
-    Ok(Some(crate::room::fine_detail_room(&crate::room::Computer::this_one(), free, writes)))
+    Ok(Some(crate::room::fine_detail_room(&crate::room::Computer::this_one(models), free, writes)))
 }
 
 /// The upscale model whose download fetches the file at `path` as its main file (the same size and SHA-256), if any.
@@ -193,6 +193,25 @@ impl Inference {
     /// others.
     pub fn download_room(&self, what: Downloadable) -> Result<Option<crate::Room>, InferenceError> {
         room_in(what, Some(&self.models))
+    }
+
+    /// Accepts, at the person's own risk, installing and running the fine-detail model on this PC's graphics card
+    /// although how much memory it has of its own could not be read ([`crate::UnreadCard`]). It is recorded beside the
+    /// model's files for this card by name, so another card is asked about again. Refused where there is nothing to
+    /// accept: on a Mac or Linux, where no card answered, and where the card's memory was read (too little is refused
+    /// outright).
+    pub fn accept_unread_card(&self) -> Result<(), InferenceError> {
+        let computer = crate::room::Computer::this_one(Some(&self.models));
+        let Some(name) = computer.unread_card() else {
+            let why = match &computer.card {
+                _ if computer.system != crate::room::System::Windows => "it is asked only on a Windows PC".to_owned(),
+                Some(crate::Card { name, .. }) => format!("how much memory {name} has of its own was read"),
+                None => "no graphics card answered".to_owned(),
+            };
+            return Err(InferenceError::Install(format!("there is no unread graphics card to accept: {why}")));
+        };
+        crate::card::set_accepted_card(&self.models, Some(name))
+            .map_err(|e| InferenceError::Install(format!("the acceptance could not be recorded: {}", e.kind())))
     }
 
     /// Whether `what` is the fine-detail model and RePixel's 8-bit file is already in place and correct.

@@ -92,6 +92,10 @@ most of its time choosing kernels (autotune, about 17 s here), as the General mo
 
 ## Fine detail on a PC (2026-12-09, RTX 3070 8 GB)
 
+Where a card's memory cannot be read, Fine detail is refused unless the person confirms the card has 8 GB and
+accepts the risk; a card read as smaller is refused outright
+([progress](progress/2026-12-09-fine-detail-unread-card.md)). No such card has been tried.
+
 Windows 10, NVIDIA RTX 3070 with 8 GB of its own memory (driver 566.03), 64 GB of memory; release build. The
 transformer, in RePixel's 8-bit file, runs on Burn over Vulkan with its activations in 32-bit floats (WGSL has no
 bf16), and takes turns with the VAE on the card: it waits in the PC's memory while the VAE works

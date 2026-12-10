@@ -176,12 +176,17 @@ pub enum Command {
     #[serde(rename = "models.install")]
     ModelsInstall { path: PathBuf },
     /// Downloads a model from its publisher and installs it, in the background. The face model's terms must be
-    /// accepted (`accept_terms`); `models.terms` shows every model's.
+    /// accepted (`accept_terms`); `models.terms` shows every model's. On a Windows PC whose graphics card's memory
+    /// cannot be read, the fine-detail model is refused unless the person says the card has enough and accepts the
+    /// risk (`accept_unread_card`, only where `models.terms` reports `unread_card: "may_accept"`); it is remembered
+    /// for that card.
     #[serde(rename = "models.download")]
     ModelsDownload {
         model: DownloadModel,
         #[serde(default)]
         accept_terms: bool,
+        #[serde(default)]
+        accept_unread_card: bool,
     },
     /// Reports what downloading a model fetches and on what terms.
     #[serde(rename = "models.terms")]
@@ -496,7 +501,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "models.download",
-        summary: "Download a model (general, web_photo, art, text, compression or faces) from its publisher and install it, in the background; the face model's terms must be accepted",
+        summary: "Download a model (general, web_photo, art, text, compression or faces) from its publisher and install it, in the background; the face model's terms must be accepted, and on a PC whose graphics card's memory cannot be read the fine-detail model's risk (accept_unread_card)",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "faces", "accept_terms": true}"#),
         needs_selection: false,
@@ -681,6 +686,9 @@ pub struct Needs {
     /// That card's own memory, where it can be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card_memory_here: Option<u64>,
+    /// On a PC whose graphics card's memory cannot be read: whether the person may accept the risk, or already has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_card: Option<UnreadCard>,
     /// Why it cannot be installed here, when it cannot; the download is refused with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
@@ -690,6 +698,16 @@ pub struct Needs {
     /// What preparing the model adds to its first run after each start, in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_seconds: Option<f32>,
+}
+
+/// A PC whose graphics card's memory cannot be read, so nothing shows it has the fine-detail model's 8 GB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadCard {
+    /// Refused for that alone: the download may accept it at the person's own risk (`accept_unread_card`).
+    MayAccept,
+    /// Accepted: the model installs and runs on this card at the person's own risk.
+    Accepted,
 }
 
 /// One file a download fetches, and the terms its publisher states.
@@ -777,7 +795,7 @@ mod tests {
             Command::ExportRun { id: Some(ImageId::new(1)), spec: ExportSpec::default(), folder: None },
             Command::ModelsStatus,
             Command::ModelsInstall { path: PathBuf::from("/models/m.pth") },
-            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true },
+            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true, accept_unread_card: false },
             Command::ModelsTerms { model: DownloadModel::Faces },
             Command::ModelsSetPhotoVersion { version: PhotoVersion::Faster },
             Command::ViewSetComparison { mode: ComparisonMode::Split },

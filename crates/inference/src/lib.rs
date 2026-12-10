@@ -31,7 +31,7 @@ pub use feature::{
 };
 pub use feature::{FINE_DETAIL_LABEL, FINE_DETAIL_Q8_BYTES, FINE_DETAIL_REVISION, fine_detail_feature};
 pub use repixel_core::UpscaleModel;
-pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room};
+pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room, UnreadCard};
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;
@@ -282,7 +282,7 @@ impl Inference {
     /// Whether `model` can run now, as the shared client resolves its tool. Fine detail is unavailable where this
     /// computer does not meet its requirements, whatever the shared store holds ([`room`]).
     pub fn status(&self, model: UpscaleModel) -> UpscaleStatus {
-        if let Some(reason) = refused_here(model) {
+        if let Some(reason) = refused_here(model, &self.models) {
             return UpscaleStatus::Unavailable { reason };
         }
         match self.client.status(self.role(model)) {
@@ -368,7 +368,7 @@ impl Inference {
         let q8 = std::path::absolute(folder.join(QUANTIZED_FILE)).map_err(|e| install(e.kind().to_string()))?;
         let converted = download::check(&q8, &feature::fine_detail_q8_file()).is_ok();
         let writes = if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
-        room::fine_detail_fits(&room::Computer::this_one(), room::free_disk(&folder), writes).map_err(install)?;
+        room::fine_detail_fits(&room::Computer::this_one(Some(&self.models)), room::free_disk(&folder), writes).map_err(install)?;
         if !repixel_upscale_diffusion::graphics_card_answers() {
             let card = if cfg!(target_os = "macos") { "a Mac's graphics card" } else { "a graphics card" };
             return Err(install(format!("Fine detail needs {card}, and none answered")));
@@ -762,7 +762,7 @@ impl Inference {
         denoise: Option<f32>,
         creativity: Option<u32>,
     ) -> Result<TileJob, InferenceError> {
-        if let Some(reason) = refused_here(model) {
+        if let Some(reason) = refused_here(model, &self.models) {
             return Err(InferenceError::Run(reason));
         }
         if u64::from(w) * u64::from(h) > self.tiling(model).max_pixels {
@@ -787,9 +787,9 @@ impl Inference {
 }
 
 /// Why `model` cannot run on this computer whatever is installed: Fine detail where this computer does not meet its
-/// requirements ([`room`]).
-fn refused_here(model: UpscaleModel) -> Option<String> {
-    if model == UpscaleModel::FineDetail { room::fine_detail_offered(&room::Computer::this_one()).err() } else { None }
+/// requirements ([`room`]), with what was accepted in the models folder `models`.
+fn refused_here(model: UpscaleModel, models: &Path) -> Option<String> {
+    if model == UpscaleModel::FineDetail { room::fine_detail_offered(&room::Computer::this_one(Some(models))).err() } else { None }
 }
 
 /// A route's label as people see the model: its name without where it runs (", graphics card", ", processor"),

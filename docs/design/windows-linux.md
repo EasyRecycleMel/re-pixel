@@ -138,8 +138,13 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
   does not depend on the card's maker. Read through `winreg` (MIT), without `unsafe`.
   - 8 GB cards record 8 GB; anything from 7.5 GB counts, in case a driver leaves out what it keeps for itself.
   - Windows shows a 16 GB PC a little less (some memory is kept for the hardware), so 15 GB or more counts as 16.
-  - A card whose memory cannot be read is refused, with a sentence saying so: nothing else shows it is enough. The
-    PC's own memory, unread, refuses nothing, as on a Mac.
+  - A card whose memory cannot be read is refused at first, with a sentence saying so and that it needs 8 GB:
+    nothing else shows it is enough. The person may then say the card has 8 GB and accept the risk: a box in the
+    download window, `--accept-unread-card` in the CLI, `accept_unread_card` on `models.download`. It is remembered
+    for that card by name, in a file beside the model's files, so another card is asked about again. It is offered
+    only where it is all that is missing; a card whose memory is read and is too small is refused with no such
+    choice ([progress](../progress/2026-12-09-fine-detail-unread-card.md)). The PC's own memory, unread, refuses
+    nothing, as on a Mac.
   - Only NVIDIA's registry entry has been read on a real PC. AMD and Intel drivers write the same value, but no such
     card has been tried.
 

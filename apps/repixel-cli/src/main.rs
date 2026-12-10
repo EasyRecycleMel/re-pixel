@@ -15,7 +15,7 @@ use repixel_core::{
     CropRatio, ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, MAX_RATIO_SIDE, Orientation, PhotoVersion, Region, ScaleRequest,
     SourceDetail, Straighten, UpscaleModel,
 };
-use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
+use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services, UnreadCard};
 use repixel_inference::Inference;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -158,6 +158,10 @@ enum ModelsCmd {
         /// Accept the model's terms (shown by `repixel-cli models terms`).
         #[arg(long)]
         accept_terms: bool,
+        /// Fine detail on a Windows PC whose graphics card's memory cannot be read: you say the card has at least
+        /// 8 GB of its own, and install and run Fine detail on it at your own risk. Remembered for that card.
+        #[arg(long)]
+        accept_unread_card: bool,
     },
     /// What downloading a model fetches (files, sizes, sites) and on what terms.
     Terms {
@@ -309,12 +313,12 @@ fn main() -> ExitCode {
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
         Cmd::Models { command: ModelsCmd::Install { file } } => vec![Ok(Command::ModelsInstall { path: file })],
         Cmd::Models { command: ModelsCmd::Terms { model } } => vec![Ok(Command::ModelsTerms { model: model.into() })],
-        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: false } } => {
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: false, accept_unread_card } } => {
             // The terms first, then the refusal that says how to accept them.
-            vec![Ok(Command::ModelsTerms { model: model.into() }), Ok(Command::ModelsDownload { model: model.into(), accept_terms: false })]
+            vec![Ok(Command::ModelsTerms { model: model.into() }), Ok(Command::ModelsDownload { model: model.into(), accept_terms: false, accept_unread_card })]
         }
-        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: true } } => {
-            vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true })]
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: true, accept_unread_card } } => {
+            vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true, accept_unread_card })]
         }
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
         Cmd::Upscale {
@@ -704,8 +708,12 @@ fn describe_needs(needs: &repixel_engine::Needs) -> Vec<String> {
                 card_memory >> 30,
                 needs.memory >> 30
             )];
-            if needs.refusal.is_none() {
-                lines.push("this PC meets these requirements".to_owned());
+            match (needs.unread_card, &needs.card) {
+                (Some(UnreadCard::Accepted), Some(name)) => {
+                    lines.push(format!("you accepted running Fine detail on {name} at your own risk, as its memory cannot be read"));
+                }
+                _ if needs.refusal.is_none() => lines.push("this PC meets these requirements".to_owned()),
+                _ => {}
             }
             lines
         }
@@ -724,6 +732,12 @@ fn describe_needs(needs: &repixel_engine::Needs) -> Vec<String> {
     }
     if let Some(refusal) = &needs.refusal {
         lines.push(format!("cannot be installed here: {refusal}"));
+    }
+    if needs.unread_card == Some(UnreadCard::MayAccept) {
+        lines.push(format!(
+            "if the card has at least {} GB of its own memory, install and run it at your own risk with: repixel-cli models download fine-detail --accept-unread-card",
+            needs.card_memory.unwrap_or_default() >> 30
+        ));
     }
     lines
 }

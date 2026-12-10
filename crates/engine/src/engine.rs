@@ -1,6 +1,6 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, DownloadModel, FileTerms, Needs, Outcome, SaveTo, Skipped};
+use crate::commands::{Availability, Command, DownloadModel, FileTerms, Needs, Outcome, SaveTo, Skipped, UnreadCard};
 use crate::error::EngineError;
 use crate::events::Event;
 use crate::jobs::{EnhanceTask, Runners, Task, Timing, Update, Work, Worker};
@@ -247,7 +247,7 @@ impl Engine {
             Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
             Command::ModelsInstall { path } => self.install(&path),
-            Command::ModelsDownload { model, accept_terms } => self.download(model, accept_terms),
+            Command::ModelsDownload { model, accept_terms, accept_unread_card } => self.download(model, accept_terms, accept_unread_card),
             Command::ModelsTerms { model } => self.terms(model),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
             Command::ModelsSetPhotoVersion { version } => {
@@ -568,6 +568,10 @@ impl Engine {
             memory_here: room.memory_here,
             card_memory: room.card_memory,
             card_memory_here: room.card_here.as_ref().and_then(|c| c.memory),
+            unread_card: room.unread_card.map(|u| match u {
+                repixel_inference::UnreadCard::MayAccept => UnreadCard::MayAccept,
+                repixel_inference::UnreadCard::Accepted => UnreadCard::Accepted,
+            }),
             card: room.card_here.map(|c| c.name),
             refusal: room.refusal,
             seconds_per_tile: typical.map(|t| t.tile),
@@ -627,8 +631,17 @@ impl Engine {
 
     /// Queues `model`'s download; one whose terms must be accepted (the face model's) is refused until they are. A
     /// download of the same model already waiting or running is returned instead of a second one.
-    fn download(&mut self, model: DownloadModel, accepted: bool) -> Result<Outcome, EngineError> {
+    fn download(&mut self, model: DownloadModel, accepted: bool, unread_card: bool) -> Result<Outcome, EngineError> {
         let inference = self.services.inference.clone().ok_or(EngineError::Unavailable { command: "models.download", reason: NO_AI })?;
+        // The risk of an unread graphics card is the fine-detail model's alone, and is accepted (and remembered for
+        // this card) before anything downloads; where there is nothing to accept it says why and nothing starts.
+        if unread_card {
+            if model != DownloadModel::FineDetail {
+                return Err(EngineError::NotReady("accept_unread_card applies only to the fine-detail model.".to_owned()));
+            }
+            inference.accept_unread_card().map_err(|e| EngineError::NotReady(e.to_string()))?;
+            self.events.push(Event::ModelsChanged);
+        }
         let terms = repixel_inference::download_terms(model.what()).map_err(|e| EngineError::NotReady(e.to_string()))?;
         if terms.needs_acceptance() && !accepted {
             return Err(EngineError::NotReady(
@@ -1587,7 +1600,10 @@ mod tests {
         assert!(
             matches!(e.execute(Command::ModelsTerms { model: DownloadModel::Faces }), Ok(Outcome::Terms { files, .. }) if files.iter().any(|f| f.accept_required))
         );
-        assert!(matches!(e.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true }), Err(EngineError::Unavailable { .. })));
+        assert!(matches!(
+            e.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true, accept_unread_card: false }),
+            Err(EngineError::Unavailable { .. })
+        ));
     }
 
     #[test]

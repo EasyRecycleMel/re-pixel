@@ -1,6 +1,8 @@
 //! Whether this computer has room for a large model: its memory, its graphics card's own memory on a PC, and free disk
 //! for the files an install writes. What cannot be read is not guessed: an unknown memory or disk figure refuses
-//! nothing, and a PC whose graphics card's memory cannot be read is refused, since nothing else shows it is enough.
+//! nothing, and a PC whose graphics card's memory cannot be read is refused, since nothing else shows it is enough,
+//! unless the person says the card has enough and accepts the risk ([`UnreadCard`]). A card whose memory is read and is
+//! too small is refused outright.
 
 use std::path::Path;
 
@@ -55,14 +57,29 @@ pub(crate) struct Computer {
     pub memory: Option<u64>,
     /// On a PC, the graphics card the model would run on; `None` where none answers (and off Windows, unread).
     pub card: Option<Card>,
+    /// Whether the person accepted running Fine detail on that card at their own risk, its memory unread.
+    pub card_accepted: bool,
 }
 
 impl Computer {
-    /// This computer. On Windows its graphics card is opened the first time, and read once.
-    pub(crate) fn this_one() -> Self {
+    /// This computer, with what was accepted in the models folder `models` where known. On Windows its graphics card
+    /// is opened the first time, and read once.
+    pub(crate) fn this_one(models: Option<&Path>) -> Self {
         let system = System::HERE;
         let card = if system == System::Windows { card::this_card() } else { None };
-        Computer { system, memory: total_memory(), card }
+        let card_accepted = match (&card, models) {
+            (Some(Card { name, memory: None }), Some(models)) => card::accepted_card(models).as_deref() == Some(name.as_str()),
+            _ => false,
+        };
+        Computer { system, memory: total_memory(), card, card_accepted }
+    }
+
+    /// The name of this PC's graphics card when its memory could not be read.
+    pub(crate) fn unread_card(&self) -> Option<&str> {
+        match &self.card {
+            Some(Card { name, memory: None }) if self.system == System::Windows => Some(name),
+            _ => None,
+        }
     }
 }
 
@@ -102,33 +119,41 @@ pub(crate) fn fine_detail_fits(computer: &Computer, free: Option<u64>, writes: u
 }
 
 /// Whether Fine detail is offered on `computer` at all: on any Mac; on a Windows PC whose graphics card has at least
-/// [`FINE_DETAIL_MIN_CARD_MEMORY`] of its own and whose memory is at least [`FINE_DETAIL_MIN_MEMORY`]; nowhere else.
-/// Installing and running both ask, so a tool found in the shared store (one carried over from another computer, say)
-/// does not run where it is not offered either.
+/// [`FINE_DETAIL_MIN_CARD_MEMORY`] of its own (or whose card's memory could not be read, once the person accepted it at
+/// their own risk) and whose memory is at least [`FINE_DETAIL_MIN_MEMORY`]; nowhere else. Installing and running both
+/// ask, so a tool found in the shared store (one carried over from another computer, say) does not run where it is not
+/// offered either.
 pub(crate) fn fine_detail_offered(computer: &Computer) -> Result<(), String> {
     match computer.system {
         System::Mac => Ok(()),
         System::Other => Err(NOT_TESTED.to_owned()),
         System::Windows => {
+            // What is known to fall short first: no acceptance lifts it.
             let mut short = Vec::new();
             match &computer.card {
                 None => short.push("no graphics card answered".to_owned()),
-                Some(Card { name, memory: None }) => short.push(format!("how much memory {name} has of its own could not be read")),
                 Some(Card { name, memory: Some(m) }) if *m < CARD_MEMORY_SEEN => short.push(format!("{name} has {}", gb_memory(*m))),
                 Some(_) => {}
             }
             if let Some(m) = computer.memory.filter(|m| *m < PC_MEMORY_SEEN) {
                 short.push(format!("this PC has {} of memory", gb_memory(m)));
             }
-            if short.is_empty() {
-                return Ok(());
+            if !short.is_empty() {
+                return Err(format!(
+                    "Fine detail needs a graphics card with at least {} GB of its own memory and a PC with at least {} GB of memory; {}.",
+                    FINE_DETAIL_MIN_CARD_MEMORY >> 30,
+                    FINE_DETAIL_MIN_MEMORY >> 30,
+                    short.join(", and ")
+                ));
             }
-            Err(format!(
-                "Fine detail needs a graphics card with at least {} GB of its own memory and a PC with at least {} GB of memory; {}.",
-                FINE_DETAIL_MIN_CARD_MEMORY >> 30,
-                FINE_DETAIL_MIN_MEMORY >> 30,
-                short.join(", and ")
-            ))
+            match computer.unread_card() {
+                Some(name) if !computer.card_accepted => Err(format!(
+                    "RePixel cannot read how much memory {name} has of its own (VRAM), and Fine detail needs at least {} GB of it. If \
+                     the card has that much, Fine detail can be installed and run anyway, at your own risk.",
+                    FINE_DETAIL_MIN_CARD_MEMORY >> 30
+                )),
+                _ => Ok(()),
+            }
         }
     }
 }
@@ -154,13 +179,39 @@ pub struct Room {
     pub card_memory: Option<u64>,
     /// On a PC, the graphics card the model would run on, where one answered.
     pub card_here: Option<Card>,
+    /// On a PC whose graphics card's memory could not be read: whether the person may accept that at their own risk
+    /// (the only thing that stops the install), or already has.
+    pub unread_card: Option<UnreadCard>,
     /// Why it cannot be installed here, when it cannot.
     pub refusal: Option<String>,
+}
+
+/// A PC whose graphics card's memory could not be read, so nothing shows the card has enough for Fine detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadCard {
+    /// Refused for that alone: the person may say the card has at least [`FINE_DETAIL_MIN_CARD_MEMORY`] of its own and
+    /// install and run Fine detail anyway, at their own risk ([`crate::Inference::accept_unread_card`]).
+    MayAccept,
+    /// The person accepted it: Fine detail installs and runs on this card at their own risk.
+    Accepted,
 }
 
 /// The fine-detail model's [`Room`] on `computer` for an install that writes `writes` bytes.
 pub(crate) fn fine_detail_room(computer: &Computer, free: Option<u64>, writes: u64) -> Room {
     let pc = computer.system == System::Windows;
+    let mut refusal = fine_detail_fits(computer, free, writes).err();
+    let unread_card = match computer.unread_card() {
+        None => None,
+        Some(_) if computer.card_accepted => Some(UnreadCard::Accepted),
+        // Offered only where accepting is all the install needs; otherwise what else stops it is said first.
+        Some(_) => match fine_detail_fits(&Computer { card_accepted: true, ..computer.clone() }, free, writes) {
+            Ok(()) => Some(UnreadCard::MayAccept),
+            Err(other) => {
+                refusal = Some(other);
+                None
+            }
+        },
+    };
     Room {
         disk: writes.saturating_add(DISK_MARGIN),
         disk_free: free,
@@ -168,7 +219,8 @@ pub(crate) fn fine_detail_room(computer: &Computer, free: Option<u64>, writes: u
         memory_here: computer.memory,
         card_memory: pc.then_some(FINE_DETAIL_MIN_CARD_MEMORY),
         card_here: computer.card.clone().filter(|_| pc),
-        refusal: fine_detail_fits(computer, free, writes).err(),
+        unread_card,
+        refusal,
     }
 }
 
@@ -177,12 +229,12 @@ mod tests {
     use super::*;
 
     fn mac(memory: Option<u64>) -> Computer {
-        Computer { system: System::Mac, memory, card: None }
+        Computer { system: System::Mac, memory, card: None, card_accepted: false }
     }
 
     fn pc(memory: Option<u64>, card: Option<(&str, Option<u64>)>) -> Computer {
         let card = card.map(|(name, memory)| Card { name: name.to_owned(), memory });
-        Computer { system: System::Windows, memory, card }
+        Computer { system: System::Windows, memory, card, card_accepted: false }
     }
 
     #[test]
@@ -192,7 +244,7 @@ mod tests {
         assert!(fine_detail_fits(&mac(Some(FINE_DETAIL_MIN_MEMORY / 2)), Some(u64::MAX), 0).is_err(), "an 8 GB Mac");
         assert!(fine_detail_fits(&mac(enough), Some(12_000_000_000), 12_000_000_000).is_err(), "no margin left");
         assert!(fine_detail_fits(&mac(None), None, u64::MAX).is_ok(), "what cannot be read refuses nothing");
-        let linux = Computer { system: System::Other, memory: enough, card: None };
+        let linux = Computer { system: System::Other, memory: enough, card: None, card_accepted: false };
         assert!(fine_detail_room(&linux, Some(u64::MAX), 0).refusal.is_some(), "off the Mac and Windows, before any download");
         let short = fine_detail_room(&mac(enough), Some(12_000_000_000), 12_000_000_000);
         assert!(short.refusal.is_some() && short.disk > 12_000_000_000, "the room reports the refusal and the margin it needs");
@@ -212,9 +264,29 @@ mod tests {
         let both = fine_detail_offered(&pc(Some(8 << 30), card(4))).err().unwrap_or_default();
         assert!(both.contains("this PC") && both.contains("Some GPU"), "{both}");
         assert!(fine_detail_offered(&pc(seen_16, None)).is_err(), "no card");
-        assert!(fine_detail_offered(&pc(seen_16, Some(("Some GPU", None)))).is_err(), "a card whose memory cannot be read");
         let room = fine_detail_room(&pc(seen_16, card(8)), Some(1), 12_000_000_000);
         assert!(room.refusal.is_some() && room.card_memory.is_some() && room.card_here.is_some(), "the disk is still checked, and the card shown");
+        assert!(room.unread_card.is_none(), "a card whose memory is read is never offered at the person's own risk");
+        assert!(fine_detail_room(&pc(seen_16, card(6)), Some(u64::MAX), 0).unread_card.is_none(), "too small, read: refused outright");
+    }
+
+    #[test]
+    fn a_card_whose_memory_cannot_be_read_is_refused_unless_the_person_accepts_it() {
+        let seen_16 = Some((16 << 30) - (300 << 20));
+        let unread = pc(seen_16, Some(("Some GPU", None)));
+        let room = fine_detail_room(&unread, Some(u64::MAX), 0);
+        let refusal = room.refusal.unwrap_or_default();
+        assert!(refusal.contains("Some GPU") && refusal.contains(&format!("{} GB", FINE_DETAIL_MIN_CARD_MEMORY >> 30)), "says what it needs: {refusal}");
+        assert_eq!(room.unread_card, Some(UnreadCard::MayAccept));
+        let accepted = Computer { card_accepted: true, ..unread.clone() };
+        assert!(fine_detail_offered(&accepted).is_ok(), "accepted, it runs");
+        let room = fine_detail_room(&accepted, Some(u64::MAX), 0);
+        assert!(room.refusal.is_none() && room.unread_card == Some(UnreadCard::Accepted));
+        // Where something else stops it, that is said and accepting is not offered: it would not be enough.
+        let small_pc = fine_detail_room(&pc(Some(8 << 30), Some(("Some GPU", None))), Some(u64::MAX), 0);
+        assert!(small_pc.refusal.is_some_and(|r| r.contains("this PC")) && small_pc.unread_card.is_none());
+        let no_disk = fine_detail_room(&unread, Some(1), 12_000_000_000);
+        assert!(no_disk.refusal.is_some_and(|r| r.contains("free")) && no_disk.unread_card.is_none());
     }
 
     #[test]

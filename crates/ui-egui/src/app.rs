@@ -35,7 +35,7 @@ use craft::window::policy;
 use craft::window::restore::Store;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use repixel_core::{ComparisonMode, ScaleRequest, UpscaleModel};
-use repixel_engine::{Availability, Command, DownloadModel, Engine, EngineError, Event, JobKind, Outcome, Services};
+use repixel_engine::{Availability, Command, DownloadModel, Engine, EngineError, Event, JobKind, Outcome, Services, UnreadCard};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -125,14 +125,16 @@ const ANNOUNCE_LONGER_THAN: f32 = 30.0;
 /// The least time between two progress announcements, in seconds.
 const ANNOUNCE_EVERY: f32 = 20.0;
 
-/// A download window: the model, its files' terms and what installing it needs as the engine reports them, and
-/// whether the person accepted the terms.
+/// A download window: the model, its files' terms and what installing it needs as the engine reports them, whether
+/// the person accepted the terms and, on a PC whose graphics card's memory cannot be read, whether they accepted that
+/// risk.
 pub(crate) struct DownloadWindow {
     model: DownloadModel,
     files: Vec<repixel_engine::FileTerms>,
     bytes: u64,
     needs: Option<repixel_engine::Needs>,
     accepted: bool,
+    risk_accepted: bool,
 }
 
 /// The export window's choices: a copy of the export settings, saved only when the person exports.
@@ -315,17 +317,18 @@ impl RePixelApp {
     pub(crate) fn open_download(&mut self, model: DownloadModel) {
         match self.engine_query(Command::ModelsTerms { model }) {
             Ok(Outcome::Terms { files, bytes, needs }) if needs.is_some() || files.iter().any(|f| f.accept_required) => {
-                self.download_window = Some(DownloadWindow { model, files, bytes, needs, accepted: false });
+                self.download_window = Some(DownloadWindow { model, files, bytes, needs, accepted: false, risk_accepted: false });
             }
-            Ok(_) => self.start_download(model, false),
+            Ok(_) => self.start_download(model, false, false),
             Err(e) => self.last_error = Some(e),
         }
     }
 
-    /// Starts `model`'s download (`accepted`: its terms were accepted in the window). When it is done the model is the
-    /// one in use: the upscaler chosen, or face restoration on.
-    fn start_download(&mut self, model: DownloadModel, accepted: bool) {
-        match self.engine.execute(Command::ModelsDownload { model, accept_terms: accepted }) {
+    /// Starts `model`'s download (`accepted`: its terms were accepted in the window; `risk`: the risk of a graphics
+    /// card whose memory cannot be read was). When it is done the model is the one in use: the upscaler chosen, or
+    /// face restoration on.
+    fn start_download(&mut self, model: DownloadModel, accepted: bool, risk: bool) {
+        match self.engine.execute(Command::ModelsDownload { model, accept_terms: accepted, accept_unread_card: risk }) {
             Ok(Outcome::Started { job }) => {
                 self.downloads_after.push((job.id, model));
                 self.last_error = None;
@@ -816,7 +819,9 @@ impl RePixelApp {
 
     /// The download window: what it fetches and from where, each file's terms, what installing it needs of this
     /// computer and how long the model takes (the fine-detail model's), the box that accepts terms that must be
-    /// accepted, and Download (off until they are accepted, and while this computer cannot take the model).
+    /// accepted, and Download (off until they are accepted, and while this computer cannot take the model). Where the
+    /// only thing missing is that the graphics card's memory cannot be read, a box accepts that risk and turns
+    /// Download on; a card known to be too small has no such box.
     fn show_download_window(&mut self, ui: &mut Ui) {
         use craft::ui::sections::{DialogRole, FooterButton};
         let tr = self.tr.clone();
@@ -830,8 +835,15 @@ impl RePixelApp {
         };
         let must_accept = window.files.iter().any(|f| f.accept_required);
         let refusal = window.needs.as_ref().and_then(|n| n.refusal.clone());
-        let ready = (window.accepted || !must_accept) && refusal.is_none();
-        let why_not = refusal.clone().unwrap_or_else(|| tr.t("Accept the terms first"));
+        let card_memory = window.needs.as_ref().and_then(|n| n.card_memory);
+        let may_accept = window.needs.as_ref().is_some_and(|n| n.unread_card == Some(UnreadCard::MayAccept));
+        let risk = may_accept && window.risk_accepted;
+        let ready = (window.accepted || !must_accept) && (refusal.is_none() || risk);
+        let why_not = match refusal.clone() {
+            Some(_) if may_accept => tr.t("Confirm the graphics card's memory first"),
+            Some(refusal) => refusal,
+            None => tr.t("Accept the terms first"),
+        };
         let buttons = [
             FooterButton::new(tr.t("Download"), DialogRole::Accept).enabled(ready).disabled_reason(why_not),
             FooterButton::new(tr.t("Cancel"), DialogRole::Cancel),
@@ -859,6 +871,15 @@ impl RePixelApp {
                 if let Some(refusal) = &needs.refusal {
                     let _ = Text::new(refusal.clone()).role(TypeRole::BodyStrong).show(ui);
                 }
+                if let (true, Some(card_memory)) = (may_accept, card_memory) {
+                    let label = format!(
+                        "{} {} GB {}",
+                        tr.t("My graphics card has at least"),
+                        card_memory >> 30,
+                        tr.t("of its own memory; install and run Fine detail on it at my own risk")
+                    );
+                    let _ = Checkbox::new(Bind::bound(&mut window.risk_accepted)).label(label).show(ui);
+                }
             }
             if must_accept {
                 ui.add_space(ui.spacing().item_spacing.y);
@@ -870,7 +891,7 @@ impl RePixelApp {
             self.download_window = None;
         }
         if download {
-            self.start_download(model, must_accept);
+            self.start_download(model, must_accept, risk);
         }
     }
 
@@ -930,13 +951,20 @@ fn needs_lines(tr: &Tr, needs: &repixel_engine::Needs) -> Vec<String> {
                 card.push_str(&format!("; {name} {} {} GB", tr.t("has"), whole_gb(here)));
             }
             card.push('.');
+            if let (Some(UnreadCard::Accepted), Some(name)) = (needs.unread_card, &needs.card) {
+                card.push_str(&format!(
+                    " {} {name} {}",
+                    tr.t("RePixel cannot read how much memory"),
+                    tr.t("has of its own; you accepted running Fine detail on it at your own risk.")
+                ));
+            }
             let mut memory = format!("{} {} GB {}", tr.t("It also needs at least"), needs.memory >> 30, tr.t("of memory in the PC"));
             if let Some(here) = needs.memory_here {
                 memory.push_str(&format!("; {} {} GB", tr.t("this PC has"), whole_gb(here)));
             }
             memory.push('.');
             lines.extend([card, memory]);
-            if needs.refusal.is_none() {
+            if needs.refusal.is_none() && needs.unread_card.is_none() {
                 lines.push(tr.t("This PC meets these requirements."));
             }
         }

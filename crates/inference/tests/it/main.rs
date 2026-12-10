@@ -203,6 +203,27 @@ fn where_fine_detail_is_refused_it_does_not_run_for_the_reason_its_download_give
 }
 
 #[test]
+fn a_graphics_card_is_accepted_at_the_persons_risk_only_where_its_memory_cannot_be_read() {
+    use repixel_inference::UnreadCard;
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let fine_detail = repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail);
+    let Some(before) = inference.download_room(fine_detail).unwrap() else { panic!("Fine detail always says what it needs") };
+    let accepted = inference.accept_unread_card();
+    let after = inference.download_room(fine_detail).unwrap();
+    if before.unread_card == Some(UnreadCard::MayAccept) {
+        assert!(accepted.is_ok(), "{accepted:?}");
+        let after = after.unwrap_or_else(|| panic!("Fine detail always says what it needs"));
+        assert!(after.unread_card == Some(UnreadCard::Accepted) && after.refusal.is_none(), "{after:?}");
+        assert!(inference.status(UpscaleModel::FineDetail) != UpscaleStatus::Unavailable { reason: before.refusal.unwrap_or_default() });
+    } else {
+        // A Mac, Linux, no card, or a card whose memory was read (a small one is refused outright): nothing changes.
+        assert!(accepted.is_err(), "nothing to accept here, yet it was accepted");
+        assert_eq!(after, Some(before));
+    }
+}
+
+#[test]
 fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
     use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
     let Some(source) = cached("kandinsky-imagesr-2.0/kandinsky-imagesr-2.0-transformer.safetensors") else { return };
