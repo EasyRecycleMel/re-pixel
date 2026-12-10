@@ -19,13 +19,13 @@ Windows the two use different interfaces to the same card: the window draws thro
 card compute through Vulkan, because wgpu's Vulkan window closed whenever a model kept the card busy for more than a
 second.
 
-Desired targets, none verified:
+Desired targets:
 
 | Platform | Inference goal | Upstream engine facts (2026-11-24) |
 |---|---|---|
 | macOS Apple Silicon | Metal | **verified**: Burn on wgpu with Metal shaders (preferred); Candle Metal with the CPU (fallback) |
-| Windows / Linux NVIDIA | CUDA or wgpu | RePixel's Burn route builds for wgpu (Vulkan/DX12) but is not measured there; no CUDA build in any Craft engine |
-| Windows / Linux AMD, Intel | wgpu | as above |
+| Windows / Linux NVIDIA | CUDA or wgpu | Windows, one RTX 3070 (2026-12-09): Photo, Web photo, Text, Compression repair and Faces ran through Burn on Vulkan; General and Art run on the processor there; not benchmarked. Linux: not run. No CUDA build in any Craft engine |
+| Windows / Linux AMD, Intel | wgpu | RePixel's Burn route builds for wgpu (Vulkan/DX12) but has not run there |
 | Any | CPU baseline | Candle CPU (RePixel's runner, alone when there is no GPU; verified on macOS only); rten (SIMD), Burn ndarray |
 | FreeBSD | CPU | not built |
 

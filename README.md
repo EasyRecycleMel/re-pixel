@@ -59,6 +59,12 @@ On a Mac with Apple silicon, download the `.dmg` from [Releases](https://github.
 open it and drag RePixel to Applications. The first time you open it, macOS asks you to allow it in System Settings →
 Privacy & Security → Open Anyway.
 
+On Windows (a preview since 0.2.0), download the `.msi` for your PC from the same page: `x64` for most PCs, `arm64`
+for Windows on ARM. It installs for you alone, without an administrator prompt; the `-portable.zip` runs without
+installing. The installer is not signed yet, so the first time Windows says it protected your PC: choose More info →
+Run anyway. Every model but Fine detail runs there; Fine detail is Mac-only for now. The preview has run on one PC
+with an NVIDIA RTX 3070; the ARM build has not run on ARM hardware yet.
+
 ## Build
 
 ```bash
