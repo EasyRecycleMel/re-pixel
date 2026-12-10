@@ -11,16 +11,19 @@ use craft_ai_engine::RunContext;
 use craft_ai_engine::testing::check_runner_paced;
 use repixel_upscale_diffusion::{
     CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, TransformerEngine, Turns, VAE_FILE, bicubic,
-    graphics_card_answers, quantize_transformer,
+    graphics_card, graphics_card_answers, quantize_transformer,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Whether a graphics card Fine detail runs on answers: a hardware one. A software card, which runs on the processor
+/// (GitHub's Linux and Windows runners have one), is skipped: the app does not run Fine detail on it either (on a PC it
+/// is refused as "no graphics card answered"), and on GitHub's Windows runner it failed under these tests' kernels.
 fn gpu() -> bool {
-    let answers = graphics_card_answers();
+    let answers = graphics_card().is_some() && graphics_card_answers();
     if !answers {
-        eprintln!("skipped: no graphics card answered");
+        eprintln!("skipped: no hardware graphics card answered");
     }
     answers
 }
@@ -231,16 +234,14 @@ fn the_runner_passes_the_shared_engine_conformance_suite() {
     let dir = tempfile::tempdir().unwrap();
     let weights = synthetic(dir.path());
     let bad = Request::new(CapabilityId::parse("image.upscale").unwrap());
-    // The first run measures kernels (autotune) and compiles shaders. On a software card, such as GitHub's Linux
-    // runners have, that took more than the 50 s that 50 ms between the suite's thousand polls allowed; 500 ms allows
-    // about 8 minutes, and adds at most half a second a job on a real card.
+    // The first run measures kernels (autotune) and compiles shaders: 50 ms between the suite's polls allows 50 s.
     check_runner_paced(
         Arc::new(DiffusionRunner::new().unwrap()),
         &weights,
         &request(16, None),
         &bad,
         ErrorKind::InvalidRequest,
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_millis(50),
     )
     .unwrap();
 }
