@@ -903,6 +903,11 @@ impl RePixelApp {
     }
 }
 
+/// Memory as it is sold, in whole gigabytes to the nearest: Windows shows a 16 GB PC a little less.
+fn whole_gb(bytes: u64) -> u64 {
+    bytes.saturating_add(512 << 20) >> 30
+}
+
 /// What installing a large model needs, what this computer has, and how long the model takes, in sentences.
 fn needs_lines(tr: &Tr, needs: &repixel_engine::Needs) -> Vec<String> {
     let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
@@ -916,15 +921,37 @@ fn needs_lines(tr: &Tr, needs: &repixel_engine::Needs) -> Vec<String> {
         disk.push_str(&format!("; {} {}", gb(free), tr.t("is free now")));
     }
     disk.push('.');
-    let mut memory = format!("{} {} GB {}", tr.t("It runs on the graphics card and needs"), needs.memory >> 30, tr.t("of memory"));
-    if let Some(here) = needs.memory_here {
-        memory.push_str(&format!("; {} {} GB", tr.t("this computer has"), here >> 30));
+    let mut lines = vec![disk];
+    match needs.card_memory {
+        // A PC: the card's own memory and the PC's, which holds the model while the card works on another part.
+        Some(card_memory) => {
+            let mut card = format!("{} {} GB {}", tr.t("It runs on a graphics card with at least"), card_memory >> 30, tr.t("of its own memory"));
+            if let (Some(name), Some(here)) = (&needs.card, needs.card_memory_here) {
+                card.push_str(&format!("; {name} {} {} GB", tr.t("has"), whole_gb(here)));
+            }
+            card.push('.');
+            let mut memory = format!("{} {} GB {}", tr.t("It also needs at least"), needs.memory >> 30, tr.t("of memory in the PC"));
+            if let Some(here) = needs.memory_here {
+                memory.push_str(&format!("; {} {} GB", tr.t("this PC has"), whole_gb(here)));
+            }
+            memory.push('.');
+            lines.extend([card, memory]);
+            if needs.refusal.is_none() {
+                lines.push(tr.t("This PC meets these requirements."));
+            }
+        }
+        None => {
+            let mut memory = format!("{} {} GB {}", tr.t("It runs on the graphics card and needs"), needs.memory >> 30, tr.t("of memory"));
+            if let Some(here) = needs.memory_here {
+                memory.push_str(&format!("; {} {} GB", tr.t("this computer has"), here >> 30));
+            }
+            memory.push('.');
+            lines.push(memory);
+        }
     }
-    memory.push('.');
-    let mut lines = vec![disk, memory];
     if let Some(tile) = needs.seconds_per_tile {
-        let mut time =
-            format!("{} {} {}", tr.t("Each 1024-pixel square of the result takes about"), crate::panels::duration_text(tr, tile), tr.t("on an Apple M4"));
+        let on = if cfg!(target_os = "macos") { tr.t("on an Apple M4") } else { tr.t("on an RTX 3070") };
+        let mut time = format!("{} {} {on}", tr.t("Each 1024-pixel square of the result takes about"), crate::panels::duration_text(tr, tile));
         if let Some(setup) = needs.setup_seconds {
             time.push_str(&format!(
                 ", {} {} {}",

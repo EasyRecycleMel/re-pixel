@@ -132,7 +132,7 @@ fn room_in(what: Downloadable, models: Option<&Path>) -> Result<Option<crate::Ro
     let fetched = |f: &&ModelFile| !(converted && f.filename == repixel_upscale_diffusion::TRANSFORMER_FILE) && !there(f);
     let writes = files(what)?.iter().filter(fetched).map(|f| f.size_bytes).sum::<u64>() + if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
     let free = models.and_then(crate::room::free_disk);
-    Ok(Some(crate::room::fine_detail_room(crate::room::ON_A_MAC, crate::room::total_memory(), free, writes)))
+    Ok(Some(crate::room::fine_detail_room(&crate::room::Computer::this_one(), free, writes)))
 }
 
 /// The upscale model whose download fetches the file at `path` as its main file (the same size and SHA-256), if any.
@@ -189,7 +189,8 @@ pub(crate) fn check(path: &Path, file: &ModelFile) -> Result<(), InferenceError>
 
 impl Inference {
     /// What installing `what` needs of this computer, for a model that needs more than room for its files: the
-    /// fine-detail model's free disk while it converts, and its memory. `None` for the others.
+    /// fine-detail model's free disk while it converts, its memory and, on a PC, its graphics card's. `None` for the
+    /// others.
     pub fn download_room(&self, what: Downloadable) -> Result<Option<crate::Room>, InferenceError> {
         room_in(what, Some(&self.models))
     }

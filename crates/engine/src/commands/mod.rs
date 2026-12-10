@@ -214,7 +214,8 @@ pub enum DownloadModel {
     Compression,
     /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
     Faces,
-    /// The fine-detail model (Kandinsky ImageSR 2.0, MIT; about 8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB).
+    /// The fine-detail model (Kandinsky ImageSR 2.0, MIT; about 8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB, or a
+    /// Windows PC with 16 GB and a graphics card with 8 GB of its own).
     FineDetail,
 }
 
@@ -385,7 +386,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.set_model",
-        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB)",
+        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB or a Windows PC with 16 GB and an 8 GB graphics card)",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "general" | "photo" | "web_photo" | "art" | "text" | "fine_detail"}"#),
         needs_selection: false,
@@ -671,10 +672,19 @@ pub struct Needs {
     /// This computer's memory, where it can be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_here: Option<u64>,
+    /// On a PC, the memory of its own the graphics card needs, in bytes; a Mac's card shares the computer's memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_memory: Option<u64>,
+    /// On a PC, the graphics card the model would run on, where one answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// That card's own memory, where it can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_memory_here: Option<u64>,
     /// Why it cannot be installed here, when it cannot; the download is refused with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
-    /// What a tile of the result typically takes on an Apple M4, in seconds.
+    /// What a tile of the result typically takes, in seconds: on an Apple M4 on a Mac, on an RTX 3070 on a PC.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds_per_tile: Option<f32>,
     /// What preparing the model adds to its first run after each start, in seconds.

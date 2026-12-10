@@ -39,7 +39,7 @@ mod weights;
 pub use config::{DEFAULT_CREATIVITY, MAX_CREATIVITY, SCALES, timestep};
 pub use quantize::{Q8_FORMAT, quantize_transformer};
 pub use resize::bicubic;
-pub use runner::{DiffusionRunner, LoadedDiffusion, TransformerEngine, Turns, graphics_card_answers};
+pub use runner::{DiffusionRunner, GraphicsCard, LoadedDiffusion, TransformerEngine, Turns, graphics_card, graphics_card_answers};
 pub use weights::WeightsError;
 
 use std::sync::Arc;

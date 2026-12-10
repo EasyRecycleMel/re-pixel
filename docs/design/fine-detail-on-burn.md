@@ -105,5 +105,6 @@ per tile measured on this Mac on 2026-12-06.
 
 - Not run on Linux, or on AMD or Intel cards. On Windows it has run in tests on an RTX 3070 only
   ([2026-12-09-fine-detail-8gb-card-stage-3-round-1.md](../progress/2026-12-09-fine-detail-8gb-card-stage-3-round-1.md)).
-- Not offered off the Mac yet: the model list and `models status` still say Fine detail needs a Mac.
+- Offered on Windows since 2026-12-09 on PCs with a graphics card with 8 GB of its own and 16 GB of memory
+  ([2026-12-09-fine-detail-on-pcs.md](../progress/2026-12-09-fine-detail-on-pcs.md)); still refused on Linux.
 - Burn's kernel measurements (autotune) are not kept between runs, so each session's first tile pays for them again.

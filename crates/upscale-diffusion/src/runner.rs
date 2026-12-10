@@ -93,6 +93,40 @@ pub fn graphics_card_answers() -> bool {
         .unwrap_or(false)
 }
 
+/// The graphics card this model's Burn work runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsCard {
+    /// The card as it names itself ("NVIDIA GeForce RTX 3070").
+    pub name: String,
+    /// Its PCI vendor and device ids, where its graphics route reports them.
+    pub pci: Option<(u32, u32)>,
+}
+
+/// The graphics card Burn's work runs on here, or `None` where no card answers (no card, or only a software one).
+/// Opens the card, as [`graphics_card_answers`] does.
+pub fn graphics_card() -> Option<GraphicsCard> {
+    PROBE_STREAM
+        .executes(|| {
+            guarded(|| {
+                let identity = BurnDevice::default().identity()?;
+                let vendor = identity.physical.as_ref()?.vendor.map(|v| v.id());
+                // cubecl names a wgpu card's measurements by its PCI ids; the vendor must agree with the one it reports.
+                let pci = pci_ids(&identity.fingerprint).filter(|(v, _)| vendor == Some(*v));
+                Some(GraphicsCard { name: identity.name, pci })
+            })
+        })
+        .flatten()
+}
+
+/// The PCI vendor and device ids in cubecl's fingerprint of a wgpu card, `spirv_{vendor}_{device}` in decimal.
+fn pci_ids(fingerprint: &str) -> Option<(u32, u32)> {
+    let mut ids = fingerprint.strip_prefix("spirv_")?.split('_').map(str::parse::<u32>);
+    match (ids.next(), ids.next(), ids.next()) {
+        (Some(Ok(vendor)), Some(Ok(device)), None) => Some((vendor, device)),
+        _ => None,
+    }
+}
+
 /// What loading `transformer` (with its siblings) will hold of the graphics card while it works on a tile.
 ///
 /// Staying on the card ([`Turns::Off`]): the 8-bit transformer, the VAE in two precisions and a tile's working memory,
@@ -209,8 +243,8 @@ impl ModelRunner for DiffusionRunner {
     }
 
     fn accelerators(&self) -> &[GpuVendor] {
-        // Offered on Apple silicon only for now: RePixel refuses Fine detail elsewhere (repixel-inference), though off
-        // the Mac the transformer runs on Burn's graphics card route.
+        // Apple silicon on a Mac. Elsewhere none is named, as for RePixel's other Burn runners: wgpu runs on whichever
+        // card answers, and RePixel checks that card's own memory before it offers Fine detail (repixel-inference).
         if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
     }
 

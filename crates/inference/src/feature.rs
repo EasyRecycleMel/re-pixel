@@ -493,7 +493,11 @@ pub fn fine_detail_feature() -> Result<Feature, String> {
                 repixel_upscale_diffusion::MODEL_ID,
                 FINE_DETAIL_LABEL,
                 false,
-                "Needs a Mac with Apple silicon and at least 16 GB of memory. The transformer is converted to 8 bits when it is installed.",
+                if cfg!(target_os = "macos") {
+                    "Needs a Mac with Apple silicon and at least 16 GB of memory. The transformer is converted to 8 bits when it is installed."
+                } else {
+                    "Needs a graphics card with at least 8 GB of its own memory and a PC with at least 16 GB of memory. The transformer is converted to 8 bits when it is installed."
+                },
             )],
             components: Vec::new(),
         }],

@@ -51,10 +51,12 @@ pub struct Engine {
     timings: HashMap<UpscaleModel, Timing>,
 }
 
-/// What the fine-detail model takes on a base Apple M4 before anything is measured here, in seconds: a tile, sustained
-/// (docs/design/kandinsky-imagesr.md, step 1), and what the first tile after the app starts adds (step 2).
-const FINE_DETAIL_TILE_SECONDS: f32 = 40.0;
-const FINE_DETAIL_SETUP_SECONDS: f32 = 60.0;
+/// What the fine-detail model takes before anything is measured here, in seconds: a tile, sustained, and what the first
+/// tile after the app starts adds. On a Mac as a base Apple M4 takes them (docs/design/kandinsky-imagesr.md, steps 1
+/// and 2); on a PC as an RTX 3070 takes them, the model taking turns on its card: 44–47 s a tile, and 124 s for the
+/// first, loading included (docs/progress/2026-12-09-fine-detail-on-pcs.md).
+const FINE_DETAIL_TILE_SECONDS: f32 = if cfg!(target_os = "macos") { 40.0 } else { 45.0 };
+const FINE_DETAIL_SETUP_SECONDS: f32 = if cfg!(target_os = "macos") { 60.0 } else { 80.0 };
 
 impl Engine {
     /// An engine with an empty queue and default settings.
@@ -564,6 +566,9 @@ impl Engine {
             disk_free: room.disk_free,
             memory: room.memory,
             memory_here: room.memory_here,
+            card_memory: room.card_memory,
+            card_memory_here: room.card_here.as_ref().and_then(|c| c.memory),
+            card: room.card_here.map(|c| c.name),
             refusal: room.refusal,
             seconds_per_tile: typical.map(|t| t.tile),
             setup_seconds: typical.map(|t| t.setup),

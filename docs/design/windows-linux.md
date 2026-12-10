@@ -16,12 +16,17 @@ first run on GitHub's Windows runners:
 
 Linux packaging, measuring cards and a release are not done.
 
+**Fine detail on Windows (2026-12-09).** Offered on a Windows PC whose graphics card has at least 8 GB of its own
+memory and which has at least 16 GB of memory; refused on other PCs with a sentence saying what is missing, and on
+Linux, where it has not been tested. Tested on one card, an NVIDIA RTX 3070 (8 GB)
+([progress note](../progress/2026-12-09-fine-detail-on-pcs.md)).
+
 The goal: Windows and Linux builds that work the same way as the Mac one.
 - **Windows:** an installer (`.msi`) and a portable `.zip`, for ordinary PCs (x64) and ARM laptops.
 - **Linux:** `.deb`, `.rpm` and `.tar.gz` packages.
 - **Models:** General, Web photo and Faces run on the graphics card where one answers, otherwise on the processor.
-  Fine detail runs on Burn there ([fine-detail-on-burn.md](fine-detail-on-burn.md)). It is offered once it has run
-  on real PCs; until then both platforms say so before anyone downloads it.
+  Fine detail runs on Burn there ([fine-detail-on-burn.md](fine-detail-on-burn.md)). It is offered on Windows PCs
+  that meet its requirements, said before anyone downloads it; on Linux once it has been tested there.
 
 ## What already works
 
@@ -47,8 +52,8 @@ VectorCraft use the same window, drawing, menus and file dialogs. Most of the ap
 | Where | What | Off a Mac today |
 |---|---|---|
 | [room.rs](../../crates/inference/src/room.rs) | reads the computer's memory with `sysctl` | unknown, so nothing is refused |
-| [inference lib.rs](../../crates/inference/src/lib.rs) `install_fine_detail_from` | Fine detail needs Metal | refused at install, after the person chose it |
-| `prefers_gpu`, `devices_for` | the graphics card is preferred, and called "Metal GPU" | the processor is preferred; the card is called "graphics card" |
+| [inference lib.rs](../../crates/inference/src/lib.rs) `install_fine_detail_from` | Fine detail needs Metal | Windows: a card with 8 GB of its own and 16 GB of memory ([room.rs](../../crates/inference/src/room.rs), [card.rs](../../crates/inference/src/card.rs)); Linux: refused before the download |
+| `prefers_gpu`, `devices_for` | the graphics card is preferred, and called "Metal GPU" | the processor is preferred; the card is called "graphics card", Fine detail's too |
 | the runners' `gpu_vendors` | Apple only | none listed |
 | [packaging/macos/package.sh](../../packaging/macos/package.sh) | the only installer | no Windows or Linux package |
 | [apps/repixel](../../apps/repixel/src/main.rs) | no Windows settings | a console window opens behind the app; the `.exe` has no icon or version |
@@ -111,7 +116,7 @@ the documents say so.
 |---|---|---|
 | General | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; processor otherwise |
 | Web photo, Faces | Burn on Metal (measured) | Burn on Vulkan or DirectX 12 once measured; no processor route, so they need a card |
-| Fine detail | Candle on Metal, 16 GB | Burn on Vulkan or DirectX 12, the same 8-bit file, once measured on real cards; until then **Mac only**, said in the model list and by `repixel-cli models status` before any download |
+| Fine detail | Candle on Metal, 16 GB | Windows: Burn on Vulkan, the same 8-bit file, the transformer taking turns with the VAE on the card; a card with at least 8 GB of its own and 16 GB of memory, said in the download window and by `repixel-cli models download` before anything downloads; measured on an RTX 3070 only. Linux: refused until tested |
 
 On the Mac, Burn's speed comes from its `metal` feature, native shaders instead of WGSL: 17 → 2 µs per pixel.
 The pinned Burn has a `vulkan` feature that does the same for Vulkan. Step 6 measures both on NVIDIA, AMD and Intel
@@ -127,6 +132,16 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
   to the card for its step only, taking turns with the VAE, so a card with 8 GB of its own is enough: an RTX 3070
   held at most 5.2 GB after the first tile ([stage 2](../progress/2026-12-09-fine-detail-8gb-card-stage-2.md)).
   Smaller cards are told so before the download.
+- **What is checked on a PC.** The card is the one Burn's work runs on. Its own memory is the figure its display
+  driver records in the registry (`HardwareInformation.qwMemorySize`, 64-bit; the 32-bit figure and WMI's
+  `AdapterRAM` stop at 4 GB), in the driver entry whose hardware id names the card's PCI vendor and device ids, so it
+  does not depend on the card's maker. Read through `winreg` (MIT), without `unsafe`.
+  - 8 GB cards record 8 GB; anything from 7.5 GB counts, in case a driver leaves out what it keeps for itself.
+  - Windows shows a 16 GB PC a little less (some memory is kept for the hardware), so 15 GB or more counts as 16.
+  - A card whose memory cannot be read is refused, with a sentence saying so: nothing else shows it is enough. The
+    PC's own memory, unread, refuses nothing, as on a Mac.
+  - Only NVIDIA's registry entry has been read on a real PC. AMD and Intel drivers write the same value, but no such
+    card has been tried.
 
 ## CI and releases
 
@@ -167,7 +182,8 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
 6. **Graphics cards.** General, Web photo and Faces measured on NVIDIA, AMD and Intel cards, with and without Burn's
    `vulkan` feature. The processor route measured without Accelerate. The card made RePixel's choice where it
    measured well; the numbers go into [hardware-support.md](../hardware-support.md). Fine detail's Burn version on
-   the same cards, then offered where it runs. This needs testers with those cards: the CI runners have none.
+   the same cards: offered on Windows since 2026-12-09 on cards with 8 GB of their own, measured on an RTX 3070
+   only. This needs testers with those cards: the CI runners have none.
 7. **First release.** A dry run of the shared release workflow makes the installers. The owner attaches them with
    the DMG.
    - README: a Download section for each system, with SmartScreen's Run anyway step.

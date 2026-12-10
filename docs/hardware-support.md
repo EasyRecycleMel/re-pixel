@@ -7,11 +7,14 @@ Metal kernels) remains for computers where no card answers. Both match an indepe
 Nothing else is verified: on Windows and Linux the graphics-card route is registered where a card answers but not
 preferred. Windows installers (x64, ARM64) are built and test-installed on GitHub's runners
 ([packaging/](../packaging/README.md)), which have no graphics card. On one Windows PC with a card (an NVIDIA RTX 3070,
-8 GB), every model but Fine detail has run in the CLI. Photo (both versions), Web photo, Text, Compression repair and
-Faces ran through Burn on Vulkan. General and Art ran on the processor through Candle, the route RePixel binds there. In
-the window, Photo and General with Faces have run ([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md),
-[2026-12-09](progress/2026-12-09-windows-every-model.md)). Fine detail is refused there before anything is downloaded.
-Nothing has run on Linux.
+8 GB), every model has run in the CLI. Photo (both versions), Web photo, Text, Compression repair, Faces and Fine
+detail ran through Burn on Vulkan. General and Art ran on the processor through Candle, the route RePixel binds there.
+In the window, Photo, General with Faces and Fine detail have run
+([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md),
+[2026-12-09](progress/2026-12-09-windows-every-model.md), [2026-12-09](progress/2026-12-09-fine-detail-on-pcs.md)).
+Fine detail is offered on Windows PCs with a graphics card with at least 8 GB of its own memory and at least 16 GB of
+memory ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb)). Nothing has run on Linux, where Fine detail is refused
+before anything is downloaded.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
 (a Craft AI engine). A GPU that wgpu can draw on is not proof that an engine can run a given network on it. On
@@ -24,7 +27,7 @@ Desired targets, none verified:
 | Platform | Inference goal | Upstream engine facts (2026-11-24) |
 |---|---|---|
 | macOS Apple Silicon | Metal | **verified**: Burn on wgpu with Metal shaders (preferred); Candle Metal with the CPU (fallback) |
-| Windows / Linux NVIDIA | CUDA or wgpu | RePixel's Burn route builds for wgpu (Vulkan/DX12) but is not measured there; no CUDA build in any Craft engine |
+| Windows / Linux NVIDIA | CUDA or wgpu | RePixel's Burn route runs on Vulkan on Windows (an RTX 3070, every model on the card, Fine detail included; measured for Fine detail below); no CUDA build in any Craft engine |
 | Windows / Linux AMD, Intel | wgpu | as above |
 | Any | CPU baseline | Candle CPU (RePixel's runner, alone when there is no GPU; verified on macOS only); rten (SIMD), Burn ndarray |
 | FreeBSD | CPU | not built |
@@ -86,6 +89,37 @@ build:
 The network does about six times the arithmetic of the General model per pixel (28 blocks of 64 features with a
 17×17 kernel, against 32 small layers), and runs about eight times slower. The first picture of each size spends
 most of its time choosing kernels (autotune, about 17 s here), as the General model does, but longer.
+
+## Fine detail on a PC (2026-12-09, RTX 3070 8 GB)
+
+Windows 10, NVIDIA RTX 3070 with 8 GB of its own memory (driver 566.03), 64 GB of memory; release build. The
+transformer, in RePixel's 8-bit file, runs on Burn over Vulkan with its activations in 32-bit floats (WGSL has no
+bf16), and takes turns with the VAE on the card: it waits in the PC's memory while the VAE works
+([design/windows-linux.md](design/windows-linux.md#graphics-cards-off-the-mac)).
+
+| | Window, 2× on the sample (1067 × 1600) | CLI, 4× on a 512-px crop of it |
+|---|---|---|
+| Tiles | 16, all finished | 9, all finished |
+| First tile (the model loaded and its kernels chosen) | 124 s | 124 s |
+| Each further tile | 44–47 s | 46–48 s |
+| The process's card memory, first tile | 7.14 GB dedicated, 0.54 GB shared at peak | 7.02 GB dedicated, 0.37 GB shared |
+| The same, every further tile | at most 5.45 GB dedicated; 0.17–0.20 GB shared | at most 5.28 GB; 0.06 GB shared |
+| The whole card (`nvidia-smi`), peak | 7.8 of 8 GB | 7.8 of 8 GB |
+| The PC's memory in use (working set) | at most 5.1 GB | at most 4.8 GB |
+
+- **8 GB is close to the limit on the first tile.** With the Windows desktop and other programs holding about 0.8 GB
+  of the card, the first tile took the card above 7.5 GB twice, for about 1.5 s in all, leaving 0.4 GB free at the
+  least. Games, video editors and other programs that use the card should be closed first. After the first tile the
+  card has 2–2.5 GB to spare.
+- **Stop**, pressed during four tiles in a row, ended each before it finished: the card went idle 10–15 s after each
+  tile began, against 45 s for a whole tile, and the window stayed open.
+- **Installing** (`repixel-cli models download fine-detail`, about 26 MB/s): 8.1 GB fetched in about 5 minutes,
+  converted to the 4.2 GB 8-bit file in 91 s, then loaded once and the original deleted; 6.9 minutes in all. The
+  folder held 12.3 GB at most, within the 12.9 GB the download asks to be free.
+- **Windows counts the card's memory in the process's private bytes**, so Task Manager shows the program using about
+  10–12 GB while it runs; what it uses of the PC's memory is the working set above.
+- Tested on this one card only. AMD and Intel cards with 8 GB should run it through the same Vulkan route; none has
+  been tried.
 
 ## Faces (2026-11-25, Apple M4, `GFPGANv1.4`, float32)
 

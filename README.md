@@ -43,8 +43,17 @@ Early development. What works today:
   (`repixel-cli upscale` and `run` do the same without a window).
 - **Fine detail**, a generative model (Kandinsky ImageSR 2.0; 1×, 2× or 4×) that draws detail the picture never had,
   with its strength, New detail, from Faithful to Inventive. It is slow and large: an 8.1 GB download (about 13 GB
-  free while it installs, 4.2 GB kept), 16 GB of memory at least, and about 40 seconds per 1024-pixel square of the
-  result on an Apple M4. Keep New detail low for text, faces and documents.
+  free while it installs, 4.2 GB kept). Keep New detail low for text, faces and documents. What it needs:
+  - **On a Mac:** Apple silicon and at least 16 GB of memory. About 40 seconds per 1024-pixel square of the result on
+    an Apple M4.
+  - **On a Windows PC:** a graphics card with at least 8 GB of its own memory, and at least 16 GB of memory in the PC.
+    Tested only on an NVIDIA RTX 3070 (8 GB): about 45 seconds per 1024-pixel square of the result, and about
+    2 minutes for the first after RePixel starts. An 8 GB card is close to its limit on that first square, so close
+    games and other heavy apps first.
+  - **On Linux:** not offered yet; it has not been tested there.
+
+  The download window and `repixel-cli models download fine-detail` say whether this computer meets these before
+  anything downloads, and what is missing if it does not.
 
 RePixel ships no model. The General and Web photo models download from their publishers in one click (the panel's
 Download button, or `repixel-cli models download general|web-photo`), and the face model after its terms are
