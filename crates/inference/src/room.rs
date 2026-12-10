@@ -35,9 +35,7 @@ fn gb(bytes: u64) -> String {
 /// Whether the fine-detail model fits: on a Mac (`mac`), `memory` at least [`FINE_DETAIL_MIN_MEMORY`], and `free`
 /// disk at least `writes` plus a margin. A sentence a person can act on when it does not.
 pub(crate) fn fine_detail_fits(mac: bool, memory: Option<u64>, free: Option<u64>, writes: u64) -> Result<(), String> {
-    if !mac {
-        return Err(MAC_ONLY.to_owned());
-    }
+    fine_detail_offered(mac)?;
     if let Some(memory) = memory.filter(|m| *m < FINE_DETAIL_MIN_MEMORY) {
         return Err(format!("Fine detail needs a Mac with at least {} GB of memory; this one has {}.", FINE_DETAIL_MIN_MEMORY >> 30, gb_memory(memory)));
     }
@@ -46,6 +44,12 @@ pub(crate) fn fine_detail_fits(mac: bool, memory: Option<u64>, free: Option<u64>
         return Err(format!("Installing Fine detail needs about {} free on the disk that holds the models; {} is free.", gb(needed), gb(free)));
     }
     Ok(())
+}
+
+/// Whether Fine detail is offered on this computer at all: on a Mac (`mac`) only. Installing and running both ask, so
+/// a tool found in the shared store (one carried over from a Mac, say) does not run elsewhere either.
+pub(crate) fn fine_detail_offered(mac: bool) -> Result<(), String> {
+    if mac { Ok(()) } else { Err(MAC_ONLY.to_owned()) }
 }
 
 /// Memory as Macs are sold: binary gigabytes, whole.

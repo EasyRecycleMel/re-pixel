@@ -39,7 +39,7 @@ const ATTENTION_SCORE_BYTES: usize = 64 << 20;
 
 /// The activations' type between steps: BF16, as in the publisher's pipeline, where `device` computes in it; f32
 /// elsewhere.
-fn activations(device: &Device) -> FloatDType {
+pub(crate) fn activations(device: &Device) -> FloatDType {
     if device.supports_dtype(FloatDType::BF16) { FloatDType::BF16 } else { FloatDType::F32 }
 }
 

@@ -198,7 +198,9 @@ Built on 2026-12-06 as `repixel-upscale-diffusion` (L1). It is not offered in th
   - damaged and hostile weight files;
   - the bicubic enlargement against PyTorch's, within 1e-5;
   - when the model's files are in `models/cache/`, four 256-px crops against the publisher's: at least 42 dB, 46–50
-    measured.
+    measured. Where the transformer computes in f32 because the card has no bf16 (Burn off the Mac), a separate bar of
+    40 dB; an RTX 3070 measured 40.7–43.8
+    ([2026-12-09-fine-detail-8gb-card-stage-3-round-1.md](../progress/2026-12-09-fine-detail-8gb-card-stage-3-round-1.md)).
 - **Speed and memory, for context.** The publisher's transformer took about 25 s a tile on PyTorch's MPS; Candle's
   8-bit one takes about 22 s. RePixel's runner peaked at 8.5 GB over four tiles.
 

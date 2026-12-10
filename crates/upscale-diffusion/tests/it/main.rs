@@ -18,11 +18,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn gpu() -> bool {
-    let answers = cfg!(target_os = "macos") && graphics_card_answers();
+    let answers = graphics_card_answers();
     if !answers {
-        eprintln!("skipped: no graphics card this model runs on");
+        eprintln!("skipped: no graphics card answered");
     }
     answers
+}
+
+/// Whether Candle reaches the graphics card: through Metal, on a Mac only.
+fn candle() -> bool {
+    let mac = cfg!(target_os = "macos");
+    if !mac {
+        eprintln!("skipped: Candle reaches a graphics card only on a Mac");
+    }
+    mac
 }
 
 /// The test picture, from integer arithmetic only, so the reference script draws the same pixels: a gradient with
@@ -272,7 +281,7 @@ fn a_tile_and_strength_always_give_the_same_result_and_the_strength_changes_it()
 
 #[test]
 fn burn_and_candle_draw_the_same_tile() {
-    if !gpu() {
+    if !gpu() || !candle() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -307,6 +316,8 @@ fn taking_turns_with_the_vae_draws_the_same_tiles() {
     let stays = LoadedDiffusion::load_taking_turns(&weights, true, TransformerEngine::Burn, Turns::Off).unwrap();
     let turns = LoadedDiffusion::load_taking_turns(&weights, true, TransformerEngine::Burn, Turns::On).unwrap();
     assert_eq!((stays.turns(), turns.turns()), (Turns::Off, Turns::On));
+    // Taking turns, the card never holds the transformer and the VAE's working memory together.
+    assert!(turns.memory_bytes() < stays.memory_bytes(), "taking turns reports less of the card held");
     // Tile after tile, the waiting weights go to the card again for each step.
     for (side, level) in [(16, 4), (32, 8), (16, 4)] {
         let tile = scene(side);
@@ -448,10 +459,18 @@ fn crop(rgb: &[u8], left: usize, top: usize, side: usize) -> Vec<u8> {
     (top..top + side).flat_map(|y| rgb[(y * 1024 + left) * 3..(y * 1024 + left + side) * 3].to_vec()).collect()
 }
 
-/// The least PSNR against the publisher's pipeline (BF16 transformer, f32 VAE) this runner may give, in dB. On an M4
-/// the crops measure 47–50 dB; the publisher's own two precisions (f32 or BF16 VAE) are 41–46 dB apart on whole
-/// tiles, and an encoder in f16 alone falls to about 36 dB, so a layer done wrong cannot pass.
+/// The least PSNR against the publisher's pipeline (BF16 transformer, f32 VAE) this runner may give, in dB, where the
+/// transformer rounds to BF16 as the publisher's does (Candle, and Burn on a Mac). On an M4 the crops measure
+/// 47–50 dB; the publisher's own two precisions (f32 or BF16 VAE) are 41–46 dB apart on whole tiles, and an encoder in
+/// f16 alone falls to about 36 dB, so a layer done wrong cannot pass.
 const MIN_PSNR: f64 = 42.0;
+
+/// The least PSNR where the transformer computes in f32 because the card has no bf16 (Burn's WGSL shaders, off the
+/// Mac). A separate bar for a different route, not [`MIN_PSNR`] lowered: the publisher's pipeline rounds to BF16 and
+/// this route cannot, so its tiles land about as far from the publisher's as the publisher's own two precision
+/// settings are from each other, 40.7–46.1 dB (docs/design/kandinsky-imagesr.md). An RTX 3070 measures 40.7–43.8 dB
+/// on the crops; an encoder in f16 alone, at about 36 dB, still fails.
+const MIN_PSNR_F32: f64 = 40.0;
 
 #[test]
 fn the_real_model_matches_the_publishers_pipeline() {
@@ -460,17 +479,20 @@ fn the_real_model_matches_the_publishers_pipeline() {
         return;
     }
     let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/reference");
-    // One engine at a time: each holds about 9 GB.
-    for engine in [TransformerEngine::Candle, TransformerEngine::Burn] {
+    // One engine at a time: each holds about 9 GB. Candle reaches a graphics card only on a Mac.
+    let engines: &[TransformerEngine] =
+        if cfg!(target_os = "macos") { &[TransformerEngine::Candle, TransformerEngine::Burn] } else { &[TransformerEngine::Burn] };
+    for &engine in engines {
         let model = LoadedDiffusion::load_on(&weights, true, engine).unwrap();
+        let bar = if model.computes_in_bf16() { MIN_PSNR } else { MIN_PSNR_F32 };
         for (scale, level) in [(4, 4), (2, 4), (1, 4), (4, 8)] {
             let side = 1024 / scale;
             let ours = crop(&model.upscale_rgb(&scene(side), side, level).unwrap(), 128, 128, 256);
             let theirs = decode(&std::fs::read(reference.join(format!("x{scale}-c{level}.png"))).unwrap()).unwrap();
             let theirs = theirs.convert(ChannelLayout::Rgb, craft::image_codecs::SampleType::U8).into_data();
             let db = psnr(&ours, &theirs);
-            eprintln!("{engine:?}: x{scale} at strength {level}: {db:.2} dB from the publisher's pipeline");
-            assert!(db >= MIN_PSNR, "{engine:?}: x{scale} at strength {level}: {db:.2} dB");
+            eprintln!("{engine:?}: x{scale} at strength {level}: {db:.2} dB from the publisher's pipeline (at least {bar} dB)");
+            assert!(db >= bar, "{engine:?}: x{scale} at strength {level}: {db:.2} dB");
         }
     }
 }

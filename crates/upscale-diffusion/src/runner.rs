@@ -3,7 +3,7 @@
 use crate::config::{self, Config, DEFAULT_CREATIVITY, MAX_CREATIVITY};
 use crate::resize::bicubic;
 use crate::transformer::Transformer;
-use crate::transformer_burn::{BurnTransformer, HostTransformer};
+use crate::transformer_burn::{BurnTransformer, HostTransformer, activations};
 use crate::vae::Vae;
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
@@ -25,6 +25,9 @@ const MAX_VAE_BYTES: u64 = 1 << 30;
 /// Working memory per output pixel of a tile, beyond the weights: the decoder's widest layers at full size, a few
 /// alive at once (about 4 GB for a 1024-px tile, which with the 8-bit weights gives the 9 GB measured on an M4).
 const WORKING_BYTES_PER_PIXEL: u64 = 4096;
+/// Working memory per output pixel during the transformer's step on Burn, beyond its weights: the activations in f32
+/// and one attention head's scores at a time (about 0.5 GB for a 1024-px tile).
+const STEP_BYTES_PER_PIXEL: u64 = 512;
 
 /// Runs `work`, turning a panic inside Burn, Candle or the GPU layer into `None`. `AssertUnwindSafe` holds because a
 /// caller that gets `None` drops everything the closure touched and reports an error.
@@ -90,16 +93,24 @@ pub fn graphics_card_answers() -> bool {
         .unwrap_or(false)
 }
 
-/// What loading `transformer` (with its siblings) will hold: the 8-bit transformer, the VAE in two precisions and a
-/// tile's working memory.
-fn memory_for(transformer: &Path) -> Option<u64> {
+/// What loading `transformer` (with its siblings) will hold of the graphics card while it works on a tile.
+///
+/// Staying on the card ([`Turns::Off`]): the 8-bit transformer, the VAE in two precisions and a tile's working memory,
+/// all at once. Taking turns ([`Turns::On`]): the VAE, and then either the VAE's working memory or the transformer with
+/// its step's working memory, never both. Between tiles such a card holds only the VAE, while the transformer waits in
+/// the processor's memory.
+fn memory_for(transformer: &Path, turns: Turns) -> Option<u64> {
     let t = std::fs::metadata(transformer).ok()?.len();
     let v = std::fs::metadata(transformer.with_file_name(VAE_FILE)).ok()?.len();
     let tile = Config::read(&transformer.with_file_name(CONFIG_FILE)).ok()?.tile() as u64;
     // Q8_0 keeps 34 bytes per 32 values, against 64 in BF16 (RePixel's file is 8-bit already); the VAE's BF16 file
     // becomes an f32 encoder and an f16 decoder.
     let held = if Weights::open(transformer).ok()?.holds(Dtype::U8) { t } else { t / 64 * 34 };
-    Some(held + v * 3 + tile * tile * WORKING_BYTES_PER_PIXEL)
+    let (vae, working) = (v * 3, tile * tile * WORKING_BYTES_PER_PIXEL);
+    Some(match turns {
+        Turns::Off => held + vae + working,
+        Turns::On => vae + working.max(held + tile * tile * STEP_BYTES_PER_PIXEL),
+    })
 }
 
 /// The engine that runs the transformer. The VAE runs on Burn either way.
@@ -198,7 +209,8 @@ impl ModelRunner for DiffusionRunner {
     }
 
     fn accelerators(&self) -> &[GpuVendor] {
-        // Measured on Apple silicon only; the transformer needs Candle's Metal kernels.
+        // Offered on Apple silicon only for now: RePixel refuses Fine detail elsewhere (repixel-inference), though off
+        // the Mac the transformer runs on Burn's graphics card route.
         if cfg!(target_os = "macos") { &[GpuVendor::Apple] } else { &[] }
     }
 
@@ -207,7 +219,7 @@ impl ModelRunner for DiffusionRunner {
     }
 
     fn memory_needed(&self, weights: &Path) -> Option<u64> {
-        memory_for(weights)
+        memory_for(weights, Turns::for_this_computer())
     }
 }
 
@@ -218,6 +230,8 @@ pub struct LoadedDiffusion {
     engine: TransformerEngine,
     vae: Vae,
     held: u64,
+    /// The transformer's activations are BF16 ([`LoadedDiffusion::computes_in_bf16`]).
+    bf16: bool,
     /// The cubecl stream all of this model's Burn work runs on (the VAE, and the transformer on Burn). The shared engine
     /// runs each tile on a new thread, and cubecl's default stream is the thread's own, with memory pools kept after the
     /// thread ends; one stream per model reuses one pool and keeps the model's work apart from anything else on the card.
@@ -271,8 +285,9 @@ impl LoadedDiffusion {
         // Every header is checked before anything reaches a graphics card.
         let mut transformer_weights = Weights::open(transformer).map_err(|e| not_this_model(&e))?;
         let mut vae_weights = Weights::open(&vae_path).map_err(|e| not_this_model(&e))?;
-        if !cfg!(target_os = "macos") {
-            return Err(AiError::unsupported("This model runs only on a Mac's graphics card for now."));
+        // Off the Mac the transformer runs on Burn: Candle reaches a graphics card here through Metal only.
+        if engine == TransformerEngine::Candle && !cfg!(target_os = "macos") {
+            return Err(AiError::unsupported("Candle reaches only a Mac's graphics card; elsewhere this model runs on Burn."));
         }
         let no_card = || AiError::unsupported("No graphics card answered, so this model cannot run here.");
         let candle = match engine {
@@ -283,8 +298,9 @@ impl LoadedDiffusion {
             return Err(no_card());
         }
         let stream = Lease::take();
-        let (network, vae) = stream.executes(|| -> Result<(Network, Vae), AiError> {
+        let (network, vae, bf16) = stream.executes(|| -> Result<(Network, Vae, bool), AiError> {
             let burn = BurnDevice::default();
+            let bf16 = candle.is_some() || activations(&burn) == FloatDType::BF16;
             let network = match &candle {
                 Some(candle) => Network::Candle(Box::new(
                     guarded(|| Transformer::load(&mut transformer_weights, &config, candle, quantize)).ok_or_else(|| card_failed("loading the model"))??,
@@ -296,10 +312,11 @@ impl LoadedDiffusion {
             };
             let half = burn.supports_dtype(FloatDType::F16);
             let vae = guarded(|| Vae::load(&mut vae_weights, &burn, half)).ok_or_else(|| card_failed("loading the model"))?.map_err(|e| not_this_model(&e))?;
-            Ok((network, vae))
+            Ok((network, vae, bf16))
         })?;
-        let held = memory_for(transformer).unwrap_or(0);
-        Ok(LoadedDiffusion { config, transformer: network, engine, vae, held, stream })
+        let turns = if matches!(network, Network::Waiting(_)) { Turns::On } else { Turns::Off };
+        let held = memory_for(transformer, turns).unwrap_or(0);
+        Ok(LoadedDiffusion { config, transformer: network, engine, vae, held, bf16, stream })
     }
 
     /// The engine the transformer runs on.
@@ -310,6 +327,13 @@ impl LoadedDiffusion {
     /// Whether the transformer takes turns with the VAE on the card.
     pub fn turns(&self) -> Turns {
         if matches!(self.transformer, Network::Waiting(_)) { Turns::On } else { Turns::Off }
+    }
+
+    /// Whether the transformer's activations are BF16, rounded where the publisher's pipeline rounds: on Candle, and on
+    /// Burn where the card computes in bf16 (a Mac). Elsewhere they are f32, since WGSL has no bf16, and the tiles land
+    /// further from the publisher's: about as far as its own two precision settings are from each other.
+    pub fn computes_in_bf16(&self) -> bool {
+        self.bf16
     }
 
     /// The output tile's side in pixels (1024 for the published model). A request's tile is this side divided by the

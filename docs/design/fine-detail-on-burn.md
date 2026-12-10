@@ -103,7 +103,7 @@ per tile measured on this Mac on 2026-12-06.
 
 ## Not done
 
-- Not run on Windows or Linux, or on any card but the M4's. The same code runs there through Vulkan or DirectX 12,
-  but nothing about its speed or memory there is known.
+- Not run on Linux, or on AMD or Intel cards. On Windows it has run in tests on an RTX 3070 only
+  ([2026-12-09-fine-detail-8gb-card-stage-3-round-1.md](../progress/2026-12-09-fine-detail-8gb-card-stage-3-round-1.md)).
 - Not offered off the Mac yet: the model list and `models status` still say Fine detail needs a Mac.
 - Burn's kernel measurements (autotune) are not kept between runs, so each session's first tile pays for them again.

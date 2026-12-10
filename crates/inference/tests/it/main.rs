@@ -186,6 +186,22 @@ fn files_that_are_not_the_fine_detail_model_are_not_installed() {
 }
 
 #[test]
+fn off_the_mac_fine_detail_does_not_run_for_the_reason_its_download_is_refused() {
+    if cfg!(target_os = "macos") {
+        eprintln!("skipped: Fine detail is offered on a Mac");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail)).unwrap();
+    let refusal = room.and_then(|r| r.refusal).expect("the download is refused off the Mac");
+    // The runner itself loads off the Mac (on Burn), so the app asks before a run as before a download.
+    assert_eq!(inference.status(UpscaleModel::FineDetail), UpscaleStatus::Unavailable { reason: refusal.clone() });
+    let started = inference.start_tile_for(UpscaleModel::FineDetail, vec![0; 256 * 256 * 3], 256, 256);
+    assert_eq!(started.err().map(|e| e.to_string()), Some(refusal));
+}
+
+#[test]
 fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
     use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
     let Some(source) = cached("kandinsky-imagesr-2.0/kandinsky-imagesr-2.0-transformer.safetensors") else { return };

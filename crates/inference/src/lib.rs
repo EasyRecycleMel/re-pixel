@@ -277,8 +277,12 @@ impl Inference {
         }
     }
 
-    /// Whether `model` can run now, as the shared client resolves its tool.
+    /// Whether `model` can run now, as the shared client resolves its tool. Fine detail is unavailable off the Mac
+    /// whatever the shared store holds ([`room`]).
     pub fn status(&self, model: UpscaleModel) -> UpscaleStatus {
+        if let Some(reason) = refused_here(model) {
+            return UpscaleStatus::Unavailable { reason };
+        }
         match self.client.status(self.role(model)) {
             RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
@@ -339,12 +343,9 @@ impl Inference {
         Ok(Downloaded { model: REPAIR_LABEL.to_owned(), bound: enabled.bound })
     }
 
-    /// Whether the fine-detail model can run now, as the shared client resolves its tool.
+    /// Whether the fine-detail model can run now: [`Inference::status`] for it.
     pub fn fine_detail_status(&self) -> UpscaleStatus {
-        match self.client.status(&self.fine_detail) {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
-            RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
-        }
+        self.status(UpscaleModel::FineDetail)
     }
 
     /// Installs the fine-detail model from a copy of the publisher's transformer file at `transformer`, with its
@@ -758,6 +759,9 @@ impl Inference {
         denoise: Option<f32>,
         creativity: Option<u32>,
     ) -> Result<TileJob, InferenceError> {
+        if let Some(reason) = refused_here(model) {
+            return Err(InferenceError::Run(reason));
+        }
         if u64::from(w) * u64::from(h) > self.tiling(model).max_pixels {
             return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
         }
@@ -777,6 +781,11 @@ impl Inference {
         let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
         Ok(TileJob::new(job))
     }
+}
+
+/// Why `model` cannot run on this computer whatever is installed: Fine detail off the Mac ([`room`]).
+fn refused_here(model: UpscaleModel) -> Option<String> {
+    if model == UpscaleModel::FineDetail { room::fine_detail_offered(room::ON_A_MAC).err() } else { None }
 }
 
 /// A route's label as people see the model: its name without where it runs (", graphics card", ", processor"),
