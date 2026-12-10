@@ -123,8 +123,10 @@ Candle on a Mac ([fine-detail-on-burn.md](fine-detail-on-burn.md)).
 - **On the Mac:** the same picture, about 10–25% slower per tile. So Macs keep Candle.
 - **On PCs:** Burn needs nothing from NVIDIA and works on AMD and Intel cards too. The other route, Candle's CUDA,
   works on NVIDIA cards only and needs NVIDIA's runtime libraries.
-- **Memory:** the 8-bit file stays as it is, so a card needs to hold about 8 GB. Smaller cards are told so before
-  the download.
+- **Memory:** the 8-bit file stays as it is. The transformer waits in the processor's memory (about 4.4 GB) and goes
+  to the card for its step only, taking turns with the VAE, so a card with 8 GB of its own is enough: an RTX 3070
+  held at most 5.2 GB after the first tile ([stage 2](../progress/2026-12-09-fine-detail-8gb-card-stage-2.md)).
+  Smaller cards are told so before the download.
 
 ## CI and releases
 

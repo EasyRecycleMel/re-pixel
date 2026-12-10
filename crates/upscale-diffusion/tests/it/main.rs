@@ -10,7 +10,7 @@ use craft_ai_engine::LoadedModel;
 use craft_ai_engine::RunContext;
 use craft_ai_engine::testing::check_runner_paced;
 use repixel_upscale_diffusion::{
-    CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, TransformerEngine, VAE_FILE, bicubic,
+    CONFIG_FILE, CREATIVITY_PARAM, DiffusionRunner, LoadedDiffusion, QUANTIZED_FILE, TRANSFORMER_FILE, TransformerEngine, Turns, VAE_FILE, bicubic,
     graphics_card_answers, quantize_transformer,
 };
 use std::collections::HashMap;
@@ -294,6 +294,23 @@ fn burn_and_candle_draw_the_same_tile() {
             eprintln!("{side}-px tile at strength {level} (quantize {quantize}): engines {engines:.1} dB apart, strengths {strengths:.1} dB");
             assert!(engines > strengths + 25.0, "{side}-px tile at strength {level}: the engines are {engines:.1} dB apart");
         }
+    }
+}
+
+#[test]
+fn taking_turns_with_the_vae_draws_the_same_tiles() {
+    if !gpu() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let weights = synthetic(dir.path());
+    let stays = LoadedDiffusion::load_taking_turns(&weights, true, TransformerEngine::Burn, Turns::Off).unwrap();
+    let turns = LoadedDiffusion::load_taking_turns(&weights, true, TransformerEngine::Burn, Turns::On).unwrap();
+    assert_eq!((stays.turns(), turns.turns()), (Turns::Off, Turns::On));
+    // Tile after tile, the waiting weights go to the card again for each step.
+    for (side, level) in [(16, 4), (32, 8), (16, 4)] {
+        let tile = scene(side);
+        assert_eq!(turns.upscale_rgb(&tile, side, level).unwrap(), stays.upscale_rgb(&tile, side, level).unwrap(), "{side}-px tile at strength {level}");
     }
 }
 

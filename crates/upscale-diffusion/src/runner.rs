@@ -3,7 +3,7 @@
 use crate::config::{self, Config, DEFAULT_CREATIVITY, MAX_CREATIVITY};
 use crate::resize::bicubic;
 use crate::transformer::Transformer;
-use crate::transformer_burn::BurnTransformer;
+use crate::transformer_burn::{BurnTransformer, HostTransformer};
 use crate::vae::Vae;
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
@@ -125,10 +125,33 @@ impl TransformerEngine {
     }
 }
 
+/// Whether the transformer on Burn takes turns with the VAE on the graphics card.
+///
+/// Loaded, the 8-bit transformer holds about 4.9 GB of a card, and the VAE needs about 3 GB more to encode or decode
+/// a 1024-px tile, so a card with 8 GB of its own holds either but not both (measured on an RTX 3070).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turns {
+    /// The transformer stays on the card with the VAE. Where the card shares the system's memory (a Mac), waiting in
+    /// the processor's memory would save nothing.
+    Off,
+    /// The transformer's weights wait in the processor's memory and go to the card for its step only, so the VAE has
+    /// the card to itself while it encodes and decodes. Each tile copies the weights to the card once more (4.2 GB).
+    On,
+}
+
+impl Turns {
+    /// Off on a Mac, on elsewhere: a graphics card there has memory of its own.
+    pub fn for_this_computer() -> Turns {
+        if cfg!(target_os = "macos") { Turns::Off } else { Turns::On }
+    }
+}
+
 /// The transformer on its engine.
 enum Network {
     Candle(Box<Transformer>),
     Burn(Box<BurnTransformer>),
+    /// On Burn, taking turns ([`Turns::On`]): in the processor's memory between steps.
+    Waiting(Box<HostTransformer>),
 }
 
 impl Network {
@@ -136,6 +159,16 @@ impl Network {
         match self {
             Network::Candle(t) => t.velocity(latent, row, stop, progress),
             Network::Burn(t) => t.velocity(latent, row, stop, progress),
+            Network::Waiting(host) => {
+                let device = BurnDevice::default();
+                let network = host.upload(&device);
+                let velocity = network.velocity(latent, row, stop, progress);
+                // Off the card again, and its pages given back, before the VAE decodes.
+                drop(network);
+                let _ = device.sync();
+                device.memory_cleanup();
+                velocity
+            }
         }
     }
 }
@@ -220,8 +253,15 @@ impl LoadedDiffusion {
         Self::load_on(transformer, quantize, TransformerEngine::from_env())
     }
 
-    /// As [`LoadedDiffusion::load_with`], with the transformer on `engine`.
+    /// As [`LoadedDiffusion::load_with`], with the transformer on `engine`, taking turns with the VAE as
+    /// [`Turns::for_this_computer`] says.
     pub fn load_on(transformer: &Path, quantize: bool, engine: TransformerEngine) -> Result<Self, AiError> {
+        Self::load_taking_turns(transformer, quantize, engine, Turns::for_this_computer())
+    }
+
+    /// As [`LoadedDiffusion::load_on`], with `turns` saying whether the transformer on Burn takes turns with the VAE
+    /// on the card. On Candle (Metal, whose card shares the system's memory) the transformer always stays.
+    pub fn load_taking_turns(transformer: &Path, quantize: bool, engine: TransformerEngine, turns: Turns) -> Result<Self, AiError> {
         let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).map_err(|e| not_this_model(&e))?;
         let vae_path = transformer.with_file_name(VAE_FILE);
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(|_| AiError::unsupported(format!("{} is missing beside the model.", file_name(p))));
@@ -249,6 +289,7 @@ impl LoadedDiffusion {
                 Some(candle) => Network::Candle(Box::new(
                     guarded(|| Transformer::load(&mut transformer_weights, &config, candle, quantize)).ok_or_else(|| card_failed("loading the model"))??,
                 )),
+                None if turns == Turns::On => Network::Waiting(Box::new(HostTransformer::read(&mut transformer_weights, &config, quantize)?)),
                 None => Network::Burn(Box::new(
                     guarded(|| BurnTransformer::load(&mut transformer_weights, &config, &burn, quantize)).ok_or_else(|| card_failed("loading the model"))??,
                 )),
@@ -264,6 +305,11 @@ impl LoadedDiffusion {
     /// The engine the transformer runs on.
     pub fn engine(&self) -> TransformerEngine {
         self.engine
+    }
+
+    /// Whether the transformer takes turns with the VAE on the card.
+    pub fn turns(&self) -> Turns {
+        if matches!(self.transformer, Network::Waiting(_)) { Turns::On } else { Turns::Off }
     }
 
     /// The output tile's side in pixels (1024 for the published model). A request's tile is this side divided by the

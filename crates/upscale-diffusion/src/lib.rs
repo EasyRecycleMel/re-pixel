@@ -11,8 +11,9 @@
 //!   ([`quantize_transformer`], 4.2 GB) or quantized as the publisher's BF16 file (7.9 GB) is read. The VAE runs on
 //!   Burn (native Metal shaders), the encoder in f32 and the decoder in f16. Graphics card only, on a Mac.
 //! - Off the Mac the transformer runs on Burn instead ([`TransformerEngine::Burn`]), from the same 8-bit weights, for
-//!   graphics cards Candle cannot use; Macs keep Candle, which is a little faster there. The model is still refused
-//!   off the Mac until it has run on real PCs. `REPIXEL_FINE_DETAIL_ENGINE=burn` or `candle` picks an engine, for
+//!   graphics cards Candle cannot use; Macs keep Candle, which is a little faster there. Off the Mac the transformer
+//!   takes turns with the VAE on the card ([`Turns`]), so a card with 8 GB of its own is enough. The model is still
+//!   refused off the Mac until it has run on real PCs. `REPIXEL_FINE_DETAIL_ENGINE=burn` or `candle` picks an engine, for
 //!   comparing them.
 //! - Every call into Burn and Candle is guarded: a GPU failure is an error a person can read, not a crash. Cancel is
 //!   checked between the transformer's blocks and the VAE's stages.
@@ -37,7 +38,7 @@ mod weights;
 pub use config::{DEFAULT_CREATIVITY, MAX_CREATIVITY, SCALES, timestep};
 pub use quantize::{Q8_FORMAT, quantize_transformer};
 pub use resize::bicubic;
-pub use runner::{DiffusionRunner, LoadedDiffusion, TransformerEngine, graphics_card_answers};
+pub use runner::{DiffusionRunner, LoadedDiffusion, TransformerEngine, Turns, graphics_card_answers};
 pub use weights::WeightsError;
 
 use std::sync::Arc;
