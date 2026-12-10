@@ -176,12 +176,17 @@ pub enum Command {
     #[serde(rename = "models.install")]
     ModelsInstall { path: PathBuf },
     /// Downloads a model from its publisher and installs it, in the background. The face model's terms must be
-    /// accepted (`accept_terms`); `models.terms` shows every model's.
+    /// accepted (`accept_terms`); `models.terms` shows every model's. On a Windows PC whose graphics card's memory
+    /// cannot be read, the fine-detail model is refused unless the person says the card has enough and accepts the
+    /// risk (`accept_unread_card`, only where `models.terms` reports `unread_card: "may_accept"`); it is remembered
+    /// for that card.
     #[serde(rename = "models.download")]
     ModelsDownload {
         model: DownloadModel,
         #[serde(default)]
         accept_terms: bool,
+        #[serde(default)]
+        accept_unread_card: bool,
     },
     /// Reports what downloading a model fetches and on what terms.
     #[serde(rename = "models.terms")]
@@ -214,7 +219,8 @@ pub enum DownloadModel {
     Compression,
     /// The face restorer (GFPGAN v1.4) with its face finder (YuNet).
     Faces,
-    /// The fine-detail model (Kandinsky ImageSR 2.0, MIT; about 8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB).
+    /// The fine-detail model (Kandinsky ImageSR 2.0, MIT; about 8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB, or a
+    /// Windows PC with 16 GB and a graphics card with 8 GB of its own).
     FineDetail,
 }
 
@@ -385,7 +391,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.set_model",
-        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB)",
+        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB or a Windows PC with 16 GB and an 8 GB graphics card)",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "general" | "photo" | "web_photo" | "art" | "text" | "fine_detail"}"#),
         needs_selection: false,
@@ -495,7 +501,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "models.download",
-        summary: "Download a model (general, web_photo, art, text, compression or faces) from its publisher and install it, in the background; the face model's terms must be accepted",
+        summary: "Download a model (general, web_photo, art, text, compression or faces) from its publisher and install it, in the background; the face model's terms must be accepted, and on a PC whose graphics card's memory cannot be read the fine-detail model's risk (accept_unread_card)",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "faces", "accept_terms": true}"#),
         needs_selection: false,
@@ -671,15 +677,37 @@ pub struct Needs {
     /// This computer's memory, where it can be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_here: Option<u64>,
+    /// On a PC, the memory of its own the graphics card needs, in bytes; a Mac's card shares the computer's memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_memory: Option<u64>,
+    /// On a PC, the graphics card the model would run on, where one answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// That card's own memory, where it can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_memory_here: Option<u64>,
+    /// On a PC whose graphics card's memory cannot be read: whether the person may accept the risk, or already has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_card: Option<UnreadCard>,
     /// Why it cannot be installed here, when it cannot; the download is refused with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
-    /// What a tile of the result typically takes on an Apple M4, in seconds.
+    /// What a tile of the result typically takes, in seconds: on an Apple M4 on a Mac, on an RTX 3070 on a PC.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds_per_tile: Option<f32>,
     /// What preparing the model adds to its first run after each start, in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_seconds: Option<f32>,
+}
+
+/// A PC whose graphics card's memory cannot be read, so nothing shows it has the fine-detail model's 8 GB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadCard {
+    /// Refused for that alone: the download may accept it at the person's own risk (`accept_unread_card`).
+    MayAccept,
+    /// Accepted: the model installs and runs on this card at the person's own risk.
+    Accepted,
 }
 
 /// One file a download fetches, and the terms its publisher states.
@@ -767,7 +795,7 @@ mod tests {
             Command::ExportRun { id: Some(ImageId::new(1)), spec: ExportSpec::default(), folder: None },
             Command::ModelsStatus,
             Command::ModelsInstall { path: PathBuf::from("/models/m.pth") },
-            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true },
+            Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true, accept_unread_card: false },
             Command::ModelsTerms { model: DownloadModel::Faces },
             Command::ModelsSetPhotoVersion { version: PhotoVersion::Faster },
             Command::ViewSetComparison { mode: ComparisonMode::Split },

@@ -23,7 +23,8 @@ could run on NVIDIA, AMD and Intel cards alike.
 ## What was built
 
 `crates/upscale-diffusion/src/transformer_burn.rs` is the same network on Burn. It follows the Candle version
-(`transformer.rs`) step by step, and rounds to BF16 where that version does:
+(`transformer.rs`) step by step, and rounds to BF16 where that version does, on a card that computes in BF16 (a
+Mac's). Burn's shaders on Windows and Linux (WGSL) have no BF16, so there those steps stay in f32 (since 2026-12-09):
 
 - **8-bit weights.** The blocks' linear layers are Burn's block-scaled 8-bit tensors (signed values, one f16 scale
   per 32), made from the very Q8_0 bytes Candle uses. There's no new file: the same 4.2 GB file, or the
@@ -31,7 +32,8 @@ could run on NVIDIA, AMD and Intel cards alike.
   does.
 - **In f32:** layer norms, the RMS norms of queries and keys, the interleaved rotary positions, residuals and
   modulation.
-- **Attention:** Burn's own attention kernel, in BF16.
+- **Attention:** Burn's plain attention (scores, softmax, product), in BF16. Since 2026-12-09 it takes one head at a
+  time, which holds a twentieth of the scores.
 - **Patches:** cut and put back on the processor, which is exact.
 
 **The switch.** `TransformerEngine` in the code: Candle on a Mac, Burn elsewhere. The app and `repixel-cli` read
@@ -90,7 +92,9 @@ per tile measured on this Mac on 2026-12-06.
 - **On a Mac, Candle is a little faster:** about 10% per tile, and about 2¼ minutes less for the first tile of a
   session. Keeping Candle on Macs costs nothing, since both engines read the same file.
 - **On Windows and Linux, Burn is the route that needs nothing from NVIDIA** and works on AMD and Intel cards too.
-  Its speed there is unknown until it runs on real PCs; a card would need to hold about 8 GB as it stands.
+  On an RTX 3070 (8 GB), with the transformer taking turns with the VAE on the card, a tile takes about 45 s and
+  the card holds at most 5.2 GB after the first tile. Without BF16 there, the tiles are 40.7–43.8 dB from the
+  publisher's results, against 46–50 dB on the Mac ([2026-12-09-fine-detail-8gb-card-stage-2.md](../progress/2026-12-09-fine-detail-8gb-card-stage-2.md)).
 - **Possible later gains, not tried:**
   - attention and the 8-bit products in f16 rather than BF16 and f32: a few seconds a tile, measured in isolation,
     but further from the publisher's rounding;
@@ -99,7 +103,8 @@ per tile measured on this Mac on 2026-12-06.
 
 ## Not done
 
-- Not run on Windows or Linux, or on any card but the M4's. The same code runs there through Vulkan or DirectX 12,
-  but nothing about its speed or memory there is known.
-- Not offered off the Mac yet: the model list and `models status` still say Fine detail needs a Mac.
+- Not run on Linux, or on AMD or Intel cards. On Windows it has run in tests on an RTX 3070 only
+  ([2026-12-09-fine-detail-8gb-card-stage-3-round-1.md](../progress/2026-12-09-fine-detail-8gb-card-stage-3-round-1.md)).
+- Offered on Windows since 2026-12-09 on PCs with a graphics card with 8 GB of its own and 16 GB of memory
+  ([2026-12-09-fine-detail-on-pcs.md](../progress/2026-12-09-fine-detail-on-pcs.md)); still refused on Linux.
 - Burn's kernel measurements (autotune) are not kept between runs, so each session's first tile pays for them again.

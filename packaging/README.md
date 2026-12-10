@@ -32,5 +32,5 @@ there is a Developer ID certificate. Notarising is not done.
   `cargo xtask ico`.
 
 The installers are previews: built and test-installed on GitHub's Windows machines, and run on one PC with a
-graphics card, an NVIDIA RTX 3070, where every model but Fine detail ran
+graphics card, an NVIDIA RTX 3070, where every model ran, Fine detail included
 ([docs/hardware-support.md](../docs/hardware-support.md)). The ARM64 build has not run on ARM hardware yet.

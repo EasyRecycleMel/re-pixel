@@ -14,12 +14,14 @@
 // No panic path in production code: malformed input reports an error (Craft house rules).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod card;
 mod download;
 mod faces;
 mod feature;
 mod room;
 mod tile;
 
+pub use card::Card;
 pub use download::{Download, Downloadable, Downloaded, Terms, download_room, download_terms};
 pub use faces::FacesInstalled;
 pub use feature::{
@@ -29,7 +31,7 @@ pub use feature::{
 };
 pub use feature::{FINE_DETAIL_LABEL, FINE_DETAIL_Q8_BYTES, FINE_DETAIL_REVISION, fine_detail_feature};
 pub use repixel_core::UpscaleModel;
-pub use room::{FINE_DETAIL_MIN_MEMORY, Room};
+pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room, UnreadCard};
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;
@@ -277,8 +279,12 @@ impl Inference {
         }
     }
 
-    /// Whether `model` can run now, as the shared client resolves its tool.
+    /// Whether `model` can run now, as the shared client resolves its tool. Fine detail is unavailable where this
+    /// computer does not meet its requirements, whatever the shared store holds ([`room`]).
     pub fn status(&self, model: UpscaleModel) -> UpscaleStatus {
+        if let Some(reason) = refused_here(model, &self.models) {
+            return UpscaleStatus::Unavailable { reason };
+        }
         match self.client.status(self.role(model)) {
             RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
             RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
@@ -339,12 +345,9 @@ impl Inference {
         Ok(Downloaded { model: REPAIR_LABEL.to_owned(), bound: enabled.bound })
     }
 
-    /// Whether the fine-detail model can run now, as the shared client resolves its tool.
+    /// Whether the fine-detail model can run now: [`Inference::status`] for it.
     pub fn fine_detail_status(&self) -> UpscaleStatus {
-        match self.client.status(&self.fine_detail) {
-            RoleStatus::Ready(ready) => UpscaleStatus::Ready { connection: model_name(ready.connection_label), model: model_name(ready.model_label) },
-            RoleStatus::Unavailable { reason } => UpscaleStatus::Unavailable { reason },
-        }
+        self.status(UpscaleModel::FineDetail)
     }
 
     /// Installs the fine-detail model from a copy of the publisher's transformer file at `transformer`, with its
@@ -365,9 +368,10 @@ impl Inference {
         let q8 = std::path::absolute(folder.join(QUANTIZED_FILE)).map_err(|e| install(e.kind().to_string()))?;
         let converted = download::check(&q8, &feature::fine_detail_q8_file()).is_ok();
         let writes = if converted { 0 } else { FINE_DETAIL_Q8_BYTES };
-        room::fine_detail_fits(room::ON_A_MAC, room::total_memory(), room::free_disk(&folder), writes).map_err(install)?;
+        room::fine_detail_fits(&room::Computer::this_one(Some(&self.models)), room::free_disk(&folder), writes).map_err(install)?;
         if !repixel_upscale_diffusion::graphics_card_answers() {
-            return Err(install("Fine detail needs a Mac's graphics card, and none answered".to_owned()));
+            let card = if cfg!(target_os = "macos") { "a Mac's graphics card" } else { "a graphics card" };
+            return Err(install(format!("Fine detail needs {card}, and none answered")));
         }
         let published = download::files(Downloadable::Upscaler(UpscaleModel::FineDetail))?;
         for file in published.iter().filter(|f| f.filename != TRANSFORMER_FILE) {
@@ -454,7 +458,7 @@ impl Inference {
         match route.provider.as_str() {
             p if p == repixel_upscale_burn::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
             p if p == repixel_upscale_candle::ENGINE => Some(repixel_upscale_candle::devices_label(&repixel_upscale_candle::devices())),
-            p if p == repixel_upscale_diffusion::ENGINE => Some("Metal GPU".to_owned()),
+            p if p == repixel_upscale_diffusion::ENGINE => Some(if cfg!(target_os = "macos") { "Metal GPU" } else { "graphics card" }.to_owned()),
             _ => None,
         }
     }
@@ -758,6 +762,9 @@ impl Inference {
         denoise: Option<f32>,
         creativity: Option<u32>,
     ) -> Result<TileJob, InferenceError> {
+        if let Some(reason) = refused_here(model, &self.models) {
+            return Err(InferenceError::Run(reason));
+        }
         if u64::from(w) * u64::from(h) > self.tiling(model).max_pixels {
             return Err(InferenceError::Run("the tile is larger than the model takes".to_owned()));
         }
@@ -777,6 +784,12 @@ impl Inference {
         let job = self.client.start(&plan, &ConsentLedger::default()).map_err(|e| InferenceError::Run(e.to_string()))?;
         Ok(TileJob::new(job))
     }
+}
+
+/// Why `model` cannot run on this computer whatever is installed: Fine detail where this computer does not meet its
+/// requirements ([`room`]), with what was accepted in the models folder `models`.
+fn refused_here(model: UpscaleModel, models: &Path) -> Option<String> {
+    if model == UpscaleModel::FineDetail { room::fine_detail_offered(&room::Computer::this_one(Some(models))).err() } else { None }
 }
 
 /// A route's label as people see the model: its name without where it runs (", graphics card", ", processor"),

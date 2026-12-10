@@ -15,7 +15,7 @@ use repixel_core::{
     CropRatio, ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality, MAX_RATIO_SIDE, Orientation, PhotoVersion, Region, ScaleRequest,
     SourceDetail, Straighten, UpscaleModel,
 };
-use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services};
+use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services, UnreadCard};
 use repixel_inference::Inference;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -79,7 +79,8 @@ enum Cmd {
         /// noisy or compressed; needs a graphics card), web-photo (downscaled, recompressed web photos; needs a
         /// graphics card), art (drawings, anime, cartoons), text (screenshots and scans, 2× per pass; needs a
         /// graphics card) or fine-detail (a generative model that draws new detail at 1×, 2× or 4×; the slowest by
-        /// far, about 40 s a 1024-px tile; a Mac with 16 GB of memory: `models download fine-detail`).
+        /// far, about 40 s a 1024-px tile on an M4 and 45 s on an RTX 3070; a Mac with 16 GB of memory, or a Windows
+        /// PC with 16 GB and a graphics card with 8 GB of its own: `models download fine-detail`).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
         /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Other models
@@ -157,6 +158,10 @@ enum ModelsCmd {
         /// Accept the model's terms (shown by `repixel-cli models terms`).
         #[arg(long)]
         accept_terms: bool,
+        /// Fine detail on a Windows PC whose graphics card's memory cannot be read: you say the card has at least
+        /// 8 GB of its own, and install and run Fine detail on it at your own risk. Remembered for that card.
+        #[arg(long)]
+        accept_unread_card: bool,
     },
     /// What downloading a model fetches (files, sizes, sites) and on what terms.
     Terms {
@@ -184,7 +189,8 @@ enum DownloadArg {
     /// The face restorer (GFPGAN v1.4) and its face finder (YuNet).
     Faces,
     /// The fine-detail model (Kandinsky ImageSR 2.0 by Kandinsky Lab, MIT; its VAE Apache-2.0): about 8.1 GB fetched,
-    /// converted to 4.2 GB kept; a Mac with Apple silicon and 16 GB of memory.
+    /// converted to 4.2 GB kept; a Mac with Apple silicon and 16 GB of memory, or a Windows PC with 16 GB of memory and
+    /// a graphics card with 8 GB of its own.
     FineDetail,
 }
 
@@ -307,12 +313,12 @@ fn main() -> ExitCode {
         Cmd::Models { command: ModelsCmd::Status } => vec![Ok(Command::ModelsStatus)],
         Cmd::Models { command: ModelsCmd::Install { file } } => vec![Ok(Command::ModelsInstall { path: file })],
         Cmd::Models { command: ModelsCmd::Terms { model } } => vec![Ok(Command::ModelsTerms { model: model.into() })],
-        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: false } } => {
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: false, accept_unread_card } } => {
             // The terms first, then the refusal that says how to accept them.
-            vec![Ok(Command::ModelsTerms { model: model.into() }), Ok(Command::ModelsDownload { model: model.into(), accept_terms: false })]
+            vec![Ok(Command::ModelsTerms { model: model.into() }), Ok(Command::ModelsDownload { model: model.into(), accept_terms: false, accept_unread_card })]
         }
-        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: true } } => {
-            vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true })]
+        Cmd::Models { command: ModelsCmd::Download { model, accept_terms: true, accept_unread_card } } => {
+            vec![Ok(Command::ModelsDownload { model: model.into(), accept_terms: true, accept_unread_card })]
         }
         Cmd::Inspect { files } => vec![Ok(Command::FileOpen { paths: files })],
         Cmd::Upscale {
@@ -613,7 +619,11 @@ fn text(outcome: &repixel_engine::Outcome) -> String {
             let plural = |n: u32, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
             let mut line = format!("{}: {} at {scale}x in {}", model.label().to_lowercase(), plural(*tiles, "tile"), plural(*passes, "pass"));
             if let (Some(total), Some(tile)) = (seconds, seconds_per_tile) {
-                let how = if *measured { "measured on this computer" } else { "typical on an Apple M4; measured after the first run" };
+                let how = match (*measured, cfg!(target_os = "macos")) {
+                    (true, _) => "measured on this computer",
+                    (false, true) => "typical on an Apple M4; measured after the first run",
+                    (false, false) => "typical on an RTX 3070; measured after the first run",
+                };
                 line.push_str(&format!("; about {} ({} a tile, {how}", duration(*total), duration(*tile)));
                 if *setup_seconds > 0.0 {
                     line.push_str(&format!(", and about {} to prepare the model first", duration(*setup_seconds)));
@@ -682,10 +692,39 @@ fn availability(a: &repixel_engine::Availability) -> String {
 fn describe_needs(needs: &repixel_engine::Needs) -> Vec<String> {
     let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
     let free = needs.disk_free.map_or_else(String::new, |f| format!(" ({} free)", gb(f)));
-    let here = needs.memory_here.map_or_else(String::new, |m| format!(" (this computer has {} GB)", m >> 30));
-    let mut lines = vec![format!("needs about {} free while installing{free}, and {} GB of memory{here}", gb(needs.disk), needs.memory >> 30)];
+    let mut lines = match needs.card_memory {
+        // A PC: the card's own memory and the PC's. Memory as it is sold, whole gigabytes to the nearest.
+        Some(card_memory) => {
+            let whole = |bytes: u64| bytes.saturating_add(512 << 20) >> 30;
+            let card = match (&needs.card, needs.card_memory_here) {
+                (Some(name), Some(m)) => format!(" ({name} has {} GB)", whole(m)),
+                (Some(name), None) => format!(" (how much {name} has could not be read)"),
+                (None, _) => " (no graphics card answered)".to_owned(),
+            };
+            let here = needs.memory_here.map_or_else(String::new, |m| format!(" (this PC has {} GB)", whole(m)));
+            let mut lines = vec![format!(
+                "needs about {} free while installing{free}, a graphics card with {} GB of its own memory{card}, and {} GB of memory{here}",
+                gb(needs.disk),
+                card_memory >> 30,
+                needs.memory >> 30
+            )];
+            match (needs.unread_card, &needs.card) {
+                (Some(UnreadCard::Accepted), Some(name)) => {
+                    lines.push(format!("you accepted running Fine detail on {name} at your own risk, as its memory cannot be read"));
+                }
+                _ if needs.refusal.is_none() => lines.push("this PC meets these requirements".to_owned()),
+                _ => {}
+            }
+            lines
+        }
+        None => {
+            let here = needs.memory_here.map_or_else(String::new, |m| format!(" (this computer has {} GB)", m >> 30));
+            vec![format!("needs about {} free while installing{free}, and {} GB of memory{here}", gb(needs.disk), needs.memory >> 30)]
+        }
+    };
     if let Some(tile) = needs.seconds_per_tile {
-        let mut line = format!("typically about {} a tile on an Apple M4", duration(tile));
+        let on = if cfg!(target_os = "macos") { "an Apple M4" } else { "an RTX 3070" };
+        let mut line = format!("typically about {} a tile on {on}", duration(tile));
         if let Some(setup) = needs.setup_seconds {
             line.push_str(&format!(", and about {} to prepare the model on its first run after each start", duration(setup)));
         }
@@ -693,6 +732,12 @@ fn describe_needs(needs: &repixel_engine::Needs) -> Vec<String> {
     }
     if let Some(refusal) = &needs.refusal {
         lines.push(format!("cannot be installed here: {refusal}"));
+    }
+    if needs.unread_card == Some(UnreadCard::MayAccept) {
+        lines.push(format!(
+            "if the card has at least {} GB of its own memory, install and run it at your own risk with: repixel-cli models download fine-detail --accept-unread-card",
+            needs.card_memory.unwrap_or_default() >> 30
+        ));
     }
     lines
 }

@@ -1,6 +1,6 @@
 //! The engine: state, services, the command dispatcher and the event queue.
 
-use crate::commands::{Availability, Command, DownloadModel, FileTerms, Needs, Outcome, SaveTo, Skipped};
+use crate::commands::{Availability, Command, DownloadModel, FileTerms, Needs, Outcome, SaveTo, Skipped, UnreadCard};
 use crate::error::EngineError;
 use crate::events::Event;
 use crate::jobs::{EnhanceTask, Runners, Task, Timing, Update, Work, Worker};
@@ -51,10 +51,12 @@ pub struct Engine {
     timings: HashMap<UpscaleModel, Timing>,
 }
 
-/// What the fine-detail model takes on a base Apple M4 before anything is measured here, in seconds: a tile, sustained
-/// (docs/design/kandinsky-imagesr.md, step 1), and what the first tile after the app starts adds (step 2).
-const FINE_DETAIL_TILE_SECONDS: f32 = 40.0;
-const FINE_DETAIL_SETUP_SECONDS: f32 = 60.0;
+/// What the fine-detail model takes before anything is measured here, in seconds: a tile, sustained, and what the first
+/// tile after the app starts adds. On a Mac as a base Apple M4 takes them (docs/design/kandinsky-imagesr.md, steps 1
+/// and 2); on a PC as an RTX 3070 takes them, the model taking turns on its card: 44–47 s a tile, and 124 s for the
+/// first, loading included (docs/progress/2026-12-09-fine-detail-on-pcs.md).
+const FINE_DETAIL_TILE_SECONDS: f32 = if cfg!(target_os = "macos") { 40.0 } else { 45.0 };
+const FINE_DETAIL_SETUP_SECONDS: f32 = if cfg!(target_os = "macos") { 60.0 } else { 80.0 };
 
 impl Engine {
     /// An engine with an empty queue and default settings.
@@ -245,7 +247,7 @@ impl Engine {
             Command::ExportRun { id, spec, folder } => self.export(id, spec, folder),
             Command::ModelsStatus => Ok(self.models_status()),
             Command::ModelsInstall { path } => self.install(&path),
-            Command::ModelsDownload { model, accept_terms } => self.download(model, accept_terms),
+            Command::ModelsDownload { model, accept_terms, accept_unread_card } => self.download(model, accept_terms, accept_unread_card),
             Command::ModelsTerms { model } => self.terms(model),
             Command::ViewSetComparison { mode } => self.set_comparison(mode),
             Command::ModelsSetPhotoVersion { version } => {
@@ -564,6 +566,13 @@ impl Engine {
             disk_free: room.disk_free,
             memory: room.memory,
             memory_here: room.memory_here,
+            card_memory: room.card_memory,
+            card_memory_here: room.card_here.as_ref().and_then(|c| c.memory),
+            unread_card: room.unread_card.map(|u| match u {
+                repixel_inference::UnreadCard::MayAccept => UnreadCard::MayAccept,
+                repixel_inference::UnreadCard::Accepted => UnreadCard::Accepted,
+            }),
+            card: room.card_here.map(|c| c.name),
             refusal: room.refusal,
             seconds_per_tile: typical.map(|t| t.tile),
             setup_seconds: typical.map(|t| t.setup),
@@ -622,8 +631,17 @@ impl Engine {
 
     /// Queues `model`'s download; one whose terms must be accepted (the face model's) is refused until they are. A
     /// download of the same model already waiting or running is returned instead of a second one.
-    fn download(&mut self, model: DownloadModel, accepted: bool) -> Result<Outcome, EngineError> {
+    fn download(&mut self, model: DownloadModel, accepted: bool, unread_card: bool) -> Result<Outcome, EngineError> {
         let inference = self.services.inference.clone().ok_or(EngineError::Unavailable { command: "models.download", reason: NO_AI })?;
+        // The risk of an unread graphics card is the fine-detail model's alone, and is accepted (and remembered for
+        // this card) before anything downloads; where there is nothing to accept it says why and nothing starts.
+        if unread_card {
+            if model != DownloadModel::FineDetail {
+                return Err(EngineError::NotReady("accept_unread_card applies only to the fine-detail model.".to_owned()));
+            }
+            inference.accept_unread_card().map_err(|e| EngineError::NotReady(e.to_string()))?;
+            self.events.push(Event::ModelsChanged);
+        }
         let terms = repixel_inference::download_terms(model.what()).map_err(|e| EngineError::NotReady(e.to_string()))?;
         if terms.needs_acceptance() && !accepted {
             return Err(EngineError::NotReady(
@@ -1582,7 +1600,10 @@ mod tests {
         assert!(
             matches!(e.execute(Command::ModelsTerms { model: DownloadModel::Faces }), Ok(Outcome::Terms { files, .. }) if files.iter().any(|f| f.accept_required))
         );
-        assert!(matches!(e.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true }), Err(EngineError::Unavailable { .. })));
+        assert!(matches!(
+            e.execute(Command::ModelsDownload { model: DownloadModel::Faces, accept_terms: true, accept_unread_card: false }),
+            Err(EngineError::Unavailable { .. })
+        ));
     }
 
     #[test]

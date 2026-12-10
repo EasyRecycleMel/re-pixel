@@ -43,8 +43,19 @@ Early development. What works today:
   (`repixel-cli upscale` and `run` do the same without a window).
 - **Fine detail**, a generative model (Kandinsky ImageSR 2.0; 1×, 2× or 4×) that draws detail the picture never had,
   with its strength, New detail, from Faithful to Inventive. It is slow and large: an 8.1 GB download (about 13 GB
-  free while it installs, 4.2 GB kept), 16 GB of memory at least, and about 40 seconds per 1024-pixel square of the
-  result on an Apple M4. Keep New detail low for text, faces and documents.
+  free while it installs, 4.2 GB kept). Keep New detail low for text, faces and documents. What it needs:
+  - **On a Mac:** Apple silicon and at least 16 GB of memory. About 40 seconds per 1024-pixel square of the result on
+    an Apple M4.
+  - **On a Windows PC:** a graphics card with at least 8 GB of its own memory, and at least 16 GB of memory in the PC.
+    Tested only on an NVIDIA RTX 3070 (8 GB): about 45 seconds per 1024-pixel square of the result, and about
+    2 minutes for the first after RePixel starts. An 8 GB card is close to its limit on that first square, so close
+    games and other heavy apps first. If RePixel cannot read how much memory the card has, it says so and how much
+    is needed. You can then confirm the card has that much and install Fine detail at your own risk (a box in the
+    download window, or `--accept-unread-card`). A card that is read and has less is refused.
+  - **On Linux:** not offered yet; it has not been tested there.
+
+  The download window and `repixel-cli models download fine-detail` say whether this computer meets these before
+  anything downloads, and what is missing if it does not.
 
 RePixel ships no model. The General and Web photo models download from their publishers in one click (the panel's
 Download button, or `repixel-cli models download general|web-photo`), and the face model after its terms are
@@ -62,8 +73,8 @@ Privacy & Security → Open Anyway.
 On Windows (a preview since 0.2.0), download the `.msi` for your PC from the same page: `x64` for most PCs, `arm64`
 for Windows on ARM. It installs for you alone, without an administrator prompt; the `-portable.zip` runs without
 installing. The installer is not signed yet, so the first time Windows says it protected your PC: choose More info →
-Run anyway. Every model but Fine detail runs there; Fine detail is Mac-only for now. The preview has run on one PC
-with an NVIDIA RTX 3070; the ARM build has not run on ARM hardware yet.
+Run anyway. Every model runs there, Fine detail on a graphics card with at least 8 GB of its own memory (above). The
+preview has run on one PC with an NVIDIA RTX 3070; the ARM build has not run on ARM hardware yet.
 
 ## Build
 

@@ -29,6 +29,11 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 
+# How much memory of its own a PC's graphics card has, as its display driver records it in the registry, for the
+# fine-detail model's check (MIT; the version craft-libs' craft-update already brings on Windows).
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "=0.55.0", default-features = false }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 craft-ai-client = { workspace = true }

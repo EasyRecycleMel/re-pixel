@@ -185,11 +185,64 @@ fn files_that_are_not_the_fine_detail_model_are_not_installed() {
     assert!(!dir.path().join("models").join(repixel_inference::WEIGHTS_FOLDER).join(QUANTIZED_FILE).exists(), "nothing was converted");
 }
 
+/// Where this computer does not meet Fine detail's requirements (Linux; a PC whose card or memory is too small), the
+/// model does not run either, for the reason its download gives.
+#[test]
+fn where_fine_detail_is_refused_it_does_not_run_for_the_reason_its_download_gives() {
+    let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail)).unwrap();
+    let Some((room, refusal)) = room.and_then(|r| r.refusal.clone().map(|refusal| (r, refusal))) else {
+        eprintln!("skipped: this computer meets Fine detail's requirements");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    // The runner itself loads wherever Burn finds a card, so the app asks before a run as before a download. Only
+    // what the install needs refuses the download alone: the free disk, and a Mac's memory (GitHub's Mac runners
+    // have 7 GB); the model cannot be installed there, so a run is not asked about them.
+    let status = inference.status(UpscaleModel::FineDetail);
+    if status != (UpscaleStatus::Unavailable { reason: refusal.clone() }) {
+        let short_of_disk = room.disk_free.is_some_and(|free| free < room.disk);
+        let a_small_mac = cfg!(target_os = "macos") && room.memory_here.is_some_and(|m| m < room.memory);
+        assert!(short_of_disk || a_small_mac, "the download is refused ({refusal}) for a reason a run is refused for too, yet: {status:?}");
+        return;
+    }
+    let started = inference.start_tile_for(UpscaleModel::FineDetail, vec![0; 256 * 256 * 3], 256, 256);
+    assert_eq!(started.err().map(|e| e.to_string()), Some(refusal));
+}
+
+#[test]
+fn a_graphics_card_is_accepted_at_the_persons_risk_only_where_its_memory_cannot_be_read() {
+    use repixel_inference::UnreadCard;
+    let dir = tempfile::tempdir().unwrap();
+    let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let fine_detail = repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail);
+    let Some(before) = inference.download_room(fine_detail).unwrap() else { panic!("Fine detail always says what it needs") };
+    let accepted = inference.accept_unread_card();
+    let after = inference.download_room(fine_detail).unwrap();
+    if before.unread_card == Some(UnreadCard::MayAccept) {
+        assert!(accepted.is_ok(), "{accepted:?}");
+        let after = after.unwrap_or_else(|| panic!("Fine detail always says what it needs"));
+        assert!(after.unread_card == Some(UnreadCard::Accepted) && after.refusal.is_none(), "{after:?}");
+        assert!(inference.status(UpscaleModel::FineDetail) != UpscaleStatus::Unavailable { reason: before.refusal.unwrap_or_default() });
+    } else {
+        // A Mac, Linux, no card, or a card whose memory was read (a small one is refused outright): nothing changes.
+        // The free disk is read live, and other tests write files meanwhile, so it alone is left out.
+        assert!(accepted.is_err(), "nothing to accept here, yet it was accepted");
+        let without_free_disk = |room: repixel_inference::Room| repixel_inference::Room { disk_free: None, ..room };
+        assert_eq!(after.map(without_free_disk), Some(without_free_disk(before)));
+    }
+}
+
 #[test]
 fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
     use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
     let Some(source) = cached("kandinsky-imagesr-2.0/kandinsky-imagesr-2.0-transformer.safetensors") else { return };
-    if !cfg!(target_os = "macos") || !repixel_upscale_diffusion::graphics_card_answers() {
+    let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail)).unwrap();
+    if let Some(refusal) = room.and_then(|r| r.refusal) {
+        eprintln!("skipped: {refusal}");
+        return;
+    }
+    if !repixel_upscale_diffusion::graphics_card_answers() {
         eprintln!("skipped: no graphics card this model runs on");
         return;
     }

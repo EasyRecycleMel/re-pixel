@@ -104,7 +104,8 @@ fn model_use(model: UpscaleModel) -> &'static str {
         UpscaleModel::WebPhoto => "Photos shrunk or recompressed for the web",
         UpscaleModel::Art => "Drawings, anime and cartoons",
         UpscaleModel::Text => "Screenshots, scans and text",
-        UpscaleModel::FineDetail => "Draws new detail; slow, needs 16 GB of memory",
+        UpscaleModel::FineDetail if cfg!(target_os = "macos") => "Draws new detail; slow, needs 16 GB of memory",
+        UpscaleModel::FineDetail => "Draws new detail; slow, needs an 8 GB graphics card and 16 GB of memory",
     }
 }
 
@@ -246,12 +247,19 @@ fn creativity_words(tr: &crate::tr::Tr, level: u8) -> String {
 }
 
 /// What enlarging the selected image with the fine-detail model will take, in a line: "About 3 min · 4 tiles at
-/// about 40 s (typical on an Apple M4) and 1 min to prepare the model". `None` without an estimate.
+/// about 40 s (typical on an Apple M4) and 1 min to prepare the model" (on a PC, typical on an RTX 3070). `None`
+/// without an estimate.
 fn estimate_line(tr: &crate::tr::Tr, outcome: &Outcome) -> Option<String> {
     let Outcome::Estimate { tiles, seconds_per_tile, measured, setup_seconds, seconds, .. } = outcome else { return None };
     let (total, tile) = ((*seconds)?, (*seconds_per_tile)?);
     let count = if *tiles == 1 { tr.t("1 tile") } else { format!("{tiles} {}", tr.t("tiles")) };
-    let how = if *measured { tr.t("measured on this computer") } else { tr.t("typical on an Apple M4") };
+    let how = if *measured {
+        tr.t("measured on this computer")
+    } else if cfg!(target_os = "macos") {
+        tr.t("typical on an Apple M4")
+    } else {
+        tr.t("typical on an RTX 3070")
+    };
     let mut line = format!("{} {} \u{b7} {count} {} {} ({how})", tr.t("About"), duration_text(tr, total), tr.t("at about"), duration_text(tr, tile));
     if *setup_seconds > 0.0 {
         line.push_str(&format!(" {} {} {}", tr.t("and"), duration_text(tr, *setup_seconds), tr.t("to prepare the model")));
