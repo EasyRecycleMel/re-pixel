@@ -218,8 +218,10 @@ fn a_graphics_card_is_accepted_at_the_persons_risk_only_where_its_memory_cannot_
         assert!(inference.status(UpscaleModel::FineDetail) != UpscaleStatus::Unavailable { reason: before.refusal.unwrap_or_default() });
     } else {
         // A Mac, Linux, no card, or a card whose memory was read (a small one is refused outright): nothing changes.
+        // The free disk is read live, and other tests write files meanwhile, so it alone is left out.
         assert!(accepted.is_err(), "nothing to accept here, yet it was accepted");
-        assert_eq!(after, Some(before));
+        let without_free_disk = |room: repixel_inference::Room| repixel_inference::Room { disk_free: None, ..room };
+        assert_eq!(after.map(without_free_disk), Some(without_free_disk(before)));
     }
 }
 
