@@ -190,14 +190,22 @@ fn files_that_are_not_the_fine_detail_model_are_not_installed() {
 #[test]
 fn where_fine_detail_is_refused_it_does_not_run_for_the_reason_its_download_gives() {
     let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail)).unwrap();
-    let Some(refusal) = room.and_then(|r| r.refusal) else {
+    let Some((room, refusal)) = room.and_then(|r| r.refusal.clone().map(|refusal| (r, refusal))) else {
         eprintln!("skipped: this computer meets Fine detail's requirements");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
     let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
-    // The runner itself loads wherever Burn finds a card, so the app asks before a run as before a download.
-    assert_eq!(inference.status(UpscaleModel::FineDetail), UpscaleStatus::Unavailable { reason: refusal.clone() });
+    // The runner itself loads wherever Burn finds a card, so the app asks before a run as before a download. Only
+    // what the install needs refuses the download alone: the free disk, and a Mac's memory (GitHub's Mac runners
+    // have 7 GB); the model cannot be installed there, so a run is not asked about them.
+    let status = inference.status(UpscaleModel::FineDetail);
+    if status != (UpscaleStatus::Unavailable { reason: refusal.clone() }) {
+        let short_of_disk = room.disk_free.is_some_and(|free| free < room.disk);
+        let a_small_mac = cfg!(target_os = "macos") && room.memory_here.is_some_and(|m| m < room.memory);
+        assert!(short_of_disk || a_small_mac, "the download is refused ({refusal}) for a reason a run is refused for too, yet: {status:?}");
+        return;
+    }
     let started = inference.start_tile_for(UpscaleModel::FineDetail, vec![0; 256 * 256 * 3], 256, 256);
     assert_eq!(started.err().map(|e| e.to_string()), Some(refusal));
 }

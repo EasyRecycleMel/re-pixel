@@ -231,14 +231,16 @@ fn the_runner_passes_the_shared_engine_conformance_suite() {
     let dir = tempfile::tempdir().unwrap();
     let weights = synthetic(dir.path());
     let bad = Request::new(CapabilityId::parse("image.upscale").unwrap());
-    // The first run measures kernels (autotune) and compiles shaders: 50 ms between the suite's polls allows 50 s.
+    // The first run measures kernels (autotune) and compiles shaders. On a software card, such as GitHub's Linux
+    // runners have, that took more than the 50 s that 50 ms between the suite's thousand polls allowed; 500 ms allows
+    // about 8 minutes, and adds at most half a second a job on a real card.
     check_runner_paced(
         Arc::new(DiffusionRunner::new().unwrap()),
         &weights,
         &request(16, None),
         &bad,
         ErrorKind::InvalidRequest,
-        std::time::Duration::from_millis(50),
+        std::time::Duration::from_millis(500),
     )
     .unwrap();
 }
