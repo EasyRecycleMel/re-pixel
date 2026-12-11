@@ -13,14 +13,16 @@ storytold/egui and storytold/winit forks), each MIT OR Apache-2.0, and other Rus
 licences.
 
 This repository bundles no third-party fonts, icons or model weights. Its third-party images are the sample
-pictures below and the README's owl example, made from a public-domain photo (ATTRIBUTION.md). Release
-packages will list here every font, icon and translation catalog they embed, with its licence file.
+pictures below and the README's screenshots, which show one of them (ATTRIBUTION.md). Release packages will
+list here every font, icon and translation catalog they embed, with its licence file.
 
 Sample pictures. samples/sample-original.jpg and samples/sample-compressed.jpg are made from "Bonanni
 portrait" by Jorge Jaramillo (https://commons.wikimedia.org/wiki/File:Bonanni_portrait.jpg), licensed under
 Creative Commons Attribution-ShareAlike 4.0 International (https://creativecommons.org/licenses/by-sa/4.0/).
 They were cut, shrunk, and one of them blurred and compressed; both are under the same licence. They are for
-trying the app and are not shipped with it.
+trying the app and are not shipped with it. The README's screenshots (docs/images/repixel-window.png,
+portrait-resampled.png and portrait-fine-detail.png) show samples/sample-compressed.jpg and RePixel's
+enlargement of it, and are under the same licence too.
 
 MPL-2.0 components. RePixel depends, unmodified, on these crates under the Mozilla Public License 2.0; their
 source is at the addresses given, and their licence files ship with them:

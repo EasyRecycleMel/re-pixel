@@ -6,18 +6,21 @@
 RePixel is an open-source desktop application for AI image upscaling, enhancement and restoration, written in
 Rust. It runs locally: no account, no subscription, no cloud requirement, and no Python or JavaScript at run time.
 
-![RePixel's window showing a small, grainy, compressed photo of a barn owl next to its 4× enlargement with the Photo model](docs/images/repixel-window.png)
+![RePixel's window showing a blurry, heavily compressed portrait next to its 4× enlargement with the Fine detail model, with sharp hair, skin and lace](docs/images/repixel-window.png)
 
-A 400 × 305 px photo with grain and heavy JPEG compression, enlarged 4× with the Photo model; the owl's face at the
-same size:
+A blurred 1067 × 1600 px portrait saved at the lowest JPEG quality, enlarged 4× with the Fine detail model (New
+detail 4 of 8); part of the face close up:
 
-| Ordinary resampling | RePixel (Photo) |
+| Ordinary resampling | RePixel (Fine detail) |
 |---|---|
-| ![The owl's face enlarged 4× by ordinary resampling: grainy, blocky and soft](docs/images/owl-resampled.png) | ![The owl's face enlarged 4× by RePixel's Photo model: clean, with sharp feathers and twigs](docs/images/owl-repixel.png) |
+| ![The portrait's hair and face enlarged by ordinary resampling: blurred and blocky](docs/images/portrait-resampled.png) | ![The same part enlarged 4× by RePixel's Fine detail model: sharp strands of hair, eyelashes and skin texture](docs/images/portrait-fine-detail.png) |
 
-<sub>Photo: American barn owl, Peter Pearsall/USFWS, public domain
-([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:USFWS_barn_owl_(25613160093).jpg)), shrunk to 400 px
-with grain and JPEG compression added for this example.</sub>
+Fine detail is generative: it draws the hair, skin and lace anew, so the result looks like the picture but has detail
+the picture never had.
+
+<sub>Photo: "Bonanni portrait" by Jorge Jaramillo (model Mariangela Bonanni Randazzo), CC BY-SA 4.0
+([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Bonanni_portrait.jpg)), cut, shrunk, blurred and
+compressed for this example (`samples/sample-compressed.jpg`). These screenshots are under the same licence.</sub>
 
 RePixel is built on the shared libraries of the Craft apps (the `craft` framework from
 [storytold/craft-libs](https://github.com/storytold/craft-libs) and the AI layer from

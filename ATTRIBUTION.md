@@ -25,13 +25,15 @@ jumping-spider icon of 2026-12-02. `assets/app-icon/repixel-mark-64.png`, the cu
 (`xtask/src/ico.rs`): the rounded tile cut out and shrunk to 16–256 px, with nothing else added.
 
 **README pictures.** `docs/images/repixel-logo.svg` is the app icon's cube without its tile, the same shapes as `assets/app-icon/repixel.svg`. `docs/images/repixel-window.png` is a
-capture of RePixel's own window; `docs/images/owl-resampled.png` and `docs/images/owl-repixel.png` are the same
-160 × 120 px crop of the owl's face enlarged 4×, by macOS `sips` resampling and by RePixel's Photo model
-(4xBHI_dat2_real, Philip Hofmann, CC-BY-4.0). The photo is "American Barn Owl Tyto furcata" by Peter Pearsall, U.S.
-Fish and Wildlife Service, 2016, a work of the U.S. federal government in the public domain, from Wikimedia Commons
-(https://commons.wikimedia.org/wiki/File:USFWS_barn_owl_(25613160093).jpg; the 500 px version Commons serves of the
-2048 × 1560 original, SHA-1 `6352bdcc…7e8e4a92`). For the example it was shrunk to 400 × 305 px, given Gaussian grain
-(σ about 10 of 255) and saved as JPEG at quality 50. The photo itself is not in the repository.
+capture of RePixel's own window (2026-12-10, on an Apple M4 Mac) enlarging `samples/sample-compressed.jpg` 4× with
+the Fine detail model (Kandinsky ImageSR 2.0, Kandinsky Lab, MIT; its VAE Apache-2.0), New detail 4 of 8. It shows
+that CC-BY-SA-4.0 photo and its enlargement, so the capture is CC-BY-SA-4.0 too, credited as the samples are above
+and in the README. `docs/images/portrait-resampled.png` and `docs/images/portrait-fine-detail.png` are the two
+halves of another capture of that window (2026-12-10), zoomed in on the same part of the face, each 990 × 1060 px
+with the panes' tags and buttons cut away: on the left the original as the viewer enlarges it (ordinary resampling),
+on the right the Fine detail result. They are CC-BY-SA-4.0 for the same reason. They replace the owl example
+(`owl-resampled.png`, `owl-repixel.png`, from a public-domain U.S. Fish and Wildlife Service photo), removed on
+2026-12-10.
 
 **Model weights** are never in the repository (`*.pth`, `*.onnx`, `*.safetensors` and `models/cache/` are ignored).
 For development, `models/cache/` may hold Real-ESRGAN's `realesr-general-x4v3.pth` (xinntao/Real-ESRGAN release
