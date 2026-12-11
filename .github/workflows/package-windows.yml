@@ -1,7 +1,9 @@
 name: Windows installers
 
 # Builds the Windows installer (.msi) and the portable .zip for x64 and ARM64 with packaging/windows/package.ps1,
-# test-installs each MSI and runs the installed repixel-cli, then keeps both as downloads of the run. Unsigned until
+# test-installs each MSI and runs the installed repixel-cli, then keeps both as downloads of the run. On a version tag
+# (v*) it also puts them in a draft GitHub release for that version, with the shared draft-release action; the Mac
+# disk image is built on a Mac and added to the draft by hand (packaging/README.md, Releasing). Unsigned until
 # signing is set up. It uses the Craft suite's shared actions; the suite's shared release workflow runs the same
 # package.ps1 and can take this over once Linux packaging exists (docs/design/windows-linux.md).
 
@@ -73,8 +75,48 @@ jobs:
       - name: Install, run and uninstall
         shell: pwsh
         run: ./packaging/windows/test-install.ps1 -Msi (Get-Item dist/release/*.msi).FullName
+      - name: Check the version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          if (-not (Test-Path "dist/release/RePixel-$version-windows-$env:ARCH.msi")) {
+            throw "The tag $env:TAG does not match the version in Cargo.toml: no RePixel-$version-windows-$env:ARCH.msi was built."
+          }
+      # Named release-* for the shared draft-release action, which collects the run's artifacts by that pattern.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repixel-windows-${{ matrix.arch }}
+          name: release-windows-${{ matrix.arch }}
           path: dist/release/*
           if-no-files-found: error
+
+  release:
+    name: Draft GitHub release
+    # Only for a version tag, and only once both installers are built and test-installed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - name: Read the version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      # Creates the draft (titled "RePixel v<version>", with GitHub's generated notes) or adds to it. It keeps assets
+      # already there, such as the Mac disk image, and never changes a published release.
+      - uses: storytold/craft-common-actions/actions/draft-release@main
+        with:
+          version: ${{ steps.version.outputs.version }}
+          app-title: RePixel
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          retain: "true"

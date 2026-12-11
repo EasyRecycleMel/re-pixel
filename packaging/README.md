@@ -34,3 +34,29 @@ there is a Developer ID certificate. Notarising is not done.
 The installers are previews: built and test-installed on GitHub's Windows machines, and run on one PC with a
 graphics card, an NVIDIA RTX 3070, where every model ran, Fine detail included
 ([docs/hardware-support.md](../docs/hardware-support.md)). The ARM64 build has not run on ARM hardware yet.
+
+## Releasing
+
+1. Set the new version in `[workspace.package]` in `Cargo.toml` (a build updates `Cargo.lock`), add a progress note,
+   and push to `main`.
+2. Tag that commit and push the tag:
+
+   ```bash
+   git tag v<version> && git push origin v<version>
+   ```
+
+   GitHub then builds both Windows installers and test-installs them
+   ([package-windows.yml](../.github/workflows/package-windows.yml)). It puts them in a draft release, "RePixel
+   v<version>", with GitHub's generated notes and `SHA256SUMS.txt` for the Windows files. This takes about 40 minutes.
+   If the tag does not match the version in `Cargo.toml`, the run fails before the draft.
+3. Meanwhile, build the disk image on the Mac: `packaging/macos/package.sh` writes
+   `dist/release/RePixel-<version>-arm64.dmg`.
+4. When the draft is there, add the disk image and your notes, and publish:
+
+   ```bash
+   gh release upload v<version> dist/release/RePixel-<version>-arm64.dmg && gh release edit v<version> --notes-file <notes> --draft=false
+   ```
+
+`SHA256SUMS.txt` covers the files GitHub built; the disk image is not in it. The run never changes a release that is
+already published. A draft that is still unpublished is updated when the run is repeated, and the disk image added to it
+is kept.
