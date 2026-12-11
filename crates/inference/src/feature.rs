@@ -162,7 +162,7 @@ pub const ART_SHA256: &str = "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d7136
 /// The file the runners load, converted from the checkpoint on install.
 pub const ART_WEIGHTS_FILE: &str = "realesr-animevideov3.safetensors";
 /// The art model's name for people.
-pub const ART_LABEL: &str = "Real-ESRGAN Anime v3 (4\u{d7})";
+pub const ART_LABEL: &str = repixel_upscale_candle::ART_LABEL;
 
 /// The photo model's file: Philip Hofmann's 4xBHI_dat2_real (DAT, a transformer), GitHub release `4xBHI_dat2_real` of
 /// Phhofm/models.
@@ -190,7 +190,7 @@ pub const TEXT_SHA256: &str = "1aeb4f5816fa2fd302a2c8aef49c3252cc14a5e22c4d9359f
 /// The file the runner loads, converted from the checkpoint on install.
 pub const TEXT_WEIGHTS_FILE: &str = "2x_Text2HD_v1_RealPLKSR.safetensors";
 /// The text model's name for people.
-pub const TEXT_LABEL: &str = "2x Text2HD RealPLKSR (2\u{d7}), by asterixcool";
+pub const TEXT_LABEL: &str = repixel_upscale_burn::TEXT_LABEL;
 
 /// An upscale tool of RePixel's: capability `image.upscale`, one source picture, `file` run by `routes`.
 fn upscale_tool(id: &str, title: &str, summary: &str, label: &str, workflow: &str, file: ModelFile, routes: Vec<NativeRoute>) -> Result<Feature, String> {
@@ -229,8 +229,8 @@ fn route(engine: &str, model: &str, label: &str, processor: bool, note: &str) ->
     }
 }
 
-/// The art tool: drawings, anime and cartoons, on the graphics card through Burn or the processor through Candle (the
-/// same runners as the General model, which read the network's size from the file).
+/// The art tool: drawings, anime and cartoons, on the graphics card through Burn or the processor through Candle (runners
+/// of the General model's network under the art model's own id, which read the network's size from the file).
 pub fn art_feature() -> Result<Feature, String> {
     let file = ModelFile {
         folder: WEIGHTS_FOLDER.to_owned(),
@@ -253,7 +253,10 @@ pub fn art_feature() -> Result<Feature, String> {
         ART_LABEL,
         "realesrgan-upscale",
         file,
-        vec![route(repixel_upscale_burn::ENGINE, MODEL_ID, ART_LABEL, false, note), route(repixel_upscale_candle::ENGINE, MODEL_ID, ART_LABEL, true, note)],
+        vec![
+            route(repixel_upscale_burn::ENGINE, repixel_upscale_candle::ART_MODEL_ID, ART_LABEL, false, note),
+            route(repixel_upscale_candle::ENGINE, repixel_upscale_candle::ART_MODEL_ID, ART_LABEL, true, note),
+        ],
     )
 }
 
@@ -344,7 +347,7 @@ pub fn text_feature() -> Result<Feature, String> {
         file,
         vec![route(
             repixel_upscale_burn::ENGINE,
-            repixel_upscale_burn::WEB_PHOTO_MODEL_ID,
+            repixel_upscale_burn::TEXT_MODEL_ID,
             TEXT_LABEL,
             false,
             "Needs a graphics card. The checkpoint is converted to safetensors when it is installed.",
@@ -360,7 +363,7 @@ pub const REPAIR_BYTES: u64 = 29_486_580;
 /// Its SHA-256, taken from the release file.
 pub const REPAIR_SHA256: &str = "bfc0b9a1163bf20eb18479e1f4faa0ece1b4d5ce59759be8b843d6ef32d1890f";
 /// The repair model's name for people.
-pub const REPAIR_LABEL: &str = "1xDeJPG RealPLKSR, by Philip Hofmann";
+pub const REPAIR_LABEL: &str = repixel_upscale_burn::REPAIR_LABEL;
 
 /// The compression-repair tool: one picture in, the same size out, JPEG artefacts removed; on the graphics card
 /// through Burn.
@@ -389,7 +392,7 @@ pub fn repair_feature() -> Result<Feature, String> {
         REPAIR_LABEL,
         "realplksr-upscale",
         file,
-        vec![route(repixel_upscale_burn::ENGINE, repixel_upscale_burn::WEB_PHOTO_MODEL_ID, REPAIR_LABEL, false, "Needs a graphics card.")],
+        vec![route(repixel_upscale_burn::ENGINE, repixel_upscale_burn::REPAIR_MODEL_ID, REPAIR_LABEL, false, "Needs a graphics card.")],
     )
 }
 

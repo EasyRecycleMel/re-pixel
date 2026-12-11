@@ -181,16 +181,28 @@ fn upscale_info(id: &str, label: &str) -> Result<ModelInfo, AiError> {
 }
 
 impl SrvggBurnRunner {
-    /// The runner: capability `image.upscale`, one `Source` picture in.
+    /// The General model's runner: capability `image.upscale`, one `Source` picture in.
     pub fn new() -> Result<Self, AiError> {
-        Ok(SrvggBurnRunner { info: upscale_info(MODEL_ID, MODEL_LABEL)? })
+        SrvggBurnRunner::named(MODEL_ID, MODEL_LABEL)
+    }
+
+    /// The runner of another model of the same network, under its own id and name, so each model is logged as
+    /// itself. The network's size is read from the weights file.
+    pub fn named(id: &str, label: &str) -> Result<Self, AiError> {
+        Ok(SrvggBurnRunner { info: upscale_info(id, label)? })
     }
 }
 
 impl PlksrBurnRunner {
     /// The web-photo model's runner: capability `image.upscale`, one `Source` picture in.
     pub fn new() -> Result<Self, AiError> {
-        Ok(PlksrBurnRunner { info: upscale_info(crate::WEB_PHOTO_MODEL_ID, crate::WEB_PHOTO_LABEL)? })
+        PlksrBurnRunner::named(crate::WEB_PHOTO_MODEL_ID, crate::WEB_PHOTO_LABEL)
+    }
+
+    /// The runner of another RealPLKSR model (the text and repair models), under its own id and name, so each model is
+    /// logged as itself. The scale is read from the weights file.
+    pub fn named(id: &str, label: &str) -> Result<Self, AiError> {
+        Ok(PlksrBurnRunner { info: upscale_info(id, label)? })
     }
 }
 

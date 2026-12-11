@@ -14,7 +14,14 @@ fn main() -> ExitCode {
     let open: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // The shared AI client is optional: without it `models.status` reports why, and images still open.
     let inference = match repixel_inference::Inference::standard() {
-        Ok(i) => Some(i),
+        Ok(i) => {
+            // Routes an earlier version registered under another model's id are carried over to their own. The old
+            // ones still run, so a failure only leaves the request log naming the other model.
+            if let Err(e) = i.carry_over_model_ids() {
+                eprintln!("repixel: {e}");
+            }
+            Some(i)
+        }
         Err(e) => {
             eprintln!("repixel: {e}");
             None

@@ -35,8 +35,9 @@ pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room, Unread
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;
-use craft_ai_client::{AiClient, EngineRegistry, ProviderFactory, ToolDesk};
-use craft_ai_core::{AppId, CapabilityId, ConsentLedger, InputRole, Payload, Request, Role, RoleId};
+use craft_ai_client::{AiClient, EngineRegistry, LocalEnabled, ProviderFactory, ToolDesk};
+use craft_ai_core::{AppId, Binding, CapabilityId, ConsentLedger, InputRole, Payload, Request, Role, RoleId};
+use craft_ai_features::Feature;
 use craft_ai_native::secrets::EnvStore;
 use craft_ai_native::shared::SharedStore;
 use std::path::{Path, PathBuf};
@@ -185,14 +186,19 @@ pub fn face_role() -> Result<Role, InferenceError> {
     Ok(Role { id, label: "Restore faces".to_owned(), capability, inputs: vec![InputRole::Source] })
 }
 
-/// The provider factory: everything the shared layer builds in, plus RePixel's Candle and Burn runners.
-fn factory() -> ProviderFactory {
-    let mut factory = ProviderFactory::standard();
+/// RePixel's Candle, Burn and diffusion runners, found by engine and model id.
+fn engines() -> EngineRegistry {
     let mut registry = EngineRegistry::new();
     for runner in repixel_upscale_candle::runners().into_iter().chain(repixel_upscale_burn::runners()).chain(repixel_upscale_diffusion::runners()) {
         registry.register_arc(runner);
     }
-    factory.register_engines(registry);
+    registry
+}
+
+/// The provider factory: everything the shared layer builds in, plus RePixel's runners.
+fn factory() -> ProviderFactory {
+    let mut factory = ProviderFactory::standard();
+    factory.register_engines(engines());
     factory
 }
 
@@ -339,9 +345,7 @@ impl Inference {
             return Err(install("this RealPLKSR model enlarges; compression repair keeps the size".to_owned()));
         }
         let feature = repair_feature().map_err(install)?;
-        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
-        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
-        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        let enabled = self.register(&self.repair, &feature, repixel_upscale_burn::ENGINE, &weights).map_err(install)?;
         Ok(Downloaded { model: REPAIR_LABEL.to_owned(), bound: enabled.bound })
     }
 
@@ -542,6 +546,60 @@ impl Inference {
         repixel_upscale_candle::RECEPTIVE_RADIUS
     }
 
+    /// Registers `feature`'s `engine` route, reading `weights`, for `role` through the shared tool desk. A choice that
+    /// names this route under another model id follows it to the id it has now, so it still resolves: version 0.2.1
+    /// and earlier registered the art, text and repair routes under the id of the model whose network they share.
+    fn register(&self, role: &Role, feature: &Feature, engine: &str, weights: &Path) -> Result<LocalEnabled, String> {
+        // A second client over the same store: the desk takes its client, and this one keeps serving.
+        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
+        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
+        let enabled = desk.enable_native_with(feature, engine, weights).map_err(|e| e.to_string())?;
+        let store = SharedStore::new(&self.store).load().map_err(|e| e.to_string())?;
+        let stale = |b: &Binding| b.role == role.id && b.connection == enabled.connection && b.model != enabled.model;
+        if store.defaults.iter().any(stale) {
+            desk.choose(role, &enabled.connection, &enabled.model).map_err(|e| e.to_string())?;
+        }
+        if store.apps.get(&self.app).is_some_and(|app| app.overrides.iter().any(stale)) {
+            self.client.bind(role, &enabled.connection, &enabled.model).map_err(|e| e.to_string())?;
+        }
+        Ok(enabled)
+    }
+
+    /// Carries the art, text and compression-repair routes that version 0.2.1 and earlier registered under another
+    /// model's id (the General and web-photo models', whose networks they share) over to their own ids, with the same
+    /// files, and the tools' choices with them, so the shared request log names the model that runs. Such a route is
+    /// told by its engine, the old id and the route's own name; one whose file is gone is left as it is. Writes
+    /// nothing when there is nothing to carry over.
+    pub fn carry_over_model_ids(&self) -> Result<(), InferenceError> {
+        let setup = |e: String| InferenceError::Setup(e);
+        let store = SharedStore::new(&self.store).load().map_err(|e| setup(e.to_string()))?;
+        let earlier = [
+            (&self.art, art_feature(), repixel_upscale_burn::ENGINE, repixel_upscale_burn::MODEL_ID),
+            (&self.art, art_feature(), repixel_upscale_candle::ENGINE, repixel_upscale_candle::MODEL_ID),
+            (&self.text, text_feature(), repixel_upscale_burn::ENGINE, repixel_upscale_burn::WEB_PHOTO_MODEL_ID),
+            (&self.repair, repair_feature(), repixel_upscale_burn::ENGINE, repixel_upscale_burn::WEB_PHOTO_MODEL_ID),
+        ];
+        for (role, feature, engine, old) in earlier {
+            let feature = feature.map_err(setup)?;
+            let Some(route) = feature.engine_recipe(engine).and_then(|r| r.native.iter().find(|n| n.provider == engine)) else {
+                continue;
+            };
+            let file = store
+                .connections
+                .iter()
+                .filter(|c| c.provider == engine)
+                .flat_map(|c| &c.models)
+                .find(|m| m.id.as_str() == old && m.label == route.label)
+                .and_then(|m| m.local_file.as_deref())
+                .map(PathBuf::from)
+                .filter(|f| f.is_file());
+            if let Some(file) = file {
+                self.register(role, &feature, engine, &file).map_err(setup)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Makes `file` the upscale model: the publisher's `.pth` checkpoint (converted to safetensors in the models
     /// folder, without executing it) or an already converted `.safetensors`. Checks that it is the network before
     /// registering it with the shared client. The role is bound to it only if nothing else was chosen.
@@ -605,9 +663,6 @@ impl Inference {
             self.install_weak_denoise(file, &weights)?;
         }
         let feature = feature.map_err(install)?;
-        // A second client over the same store: the desk takes its client, and this one keeps serving.
-        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
-        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
         // Both routes read the same file. The preferred one is registered first, so it is the one bound when the tool
         // had no choice yet.
         let gpu = Inference::prefers_gpu();
@@ -619,7 +674,7 @@ impl Inference {
         let mut bound = false;
         let mut connections = Vec::new();
         for engine in engines {
-            let enabled = desk.enable_native_with(&feature, engine, &weights).map_err(|e| install(e.to_string()))?;
+            let enabled = self.register(self.role(which), &feature, engine, &weights).map_err(install)?;
             bound |= enabled.bound;
             connections.push((engine, enabled.connection, enabled.model));
         }
@@ -668,9 +723,7 @@ impl Inference {
         repixel_upscale_candle::face_pth_to_safetensors(file, &weights).map_err(|e| install(e.to_string()))?;
         repixel_upscale_burn::LoadedBurn::load_as(&weights, repixel_upscale_burn::Kind::RealPlksr).map_err(|e| install(e.to_string()))?;
         let feature = text_feature().map_err(install)?;
-        let desk_client = AiClient::new(self.app.clone(), SharedStore::new(&self.store), Arc::new(EnvStore::new()));
-        let desk = ToolDesk::new(desk_client, SharedStore::new(&self.store), None);
-        let enabled = desk.enable_native_with(&feature, repixel_upscale_burn::ENGINE, &weights).map_err(|e| install(e.to_string()))?;
+        let enabled = self.register(&self.text, &feature, repixel_upscale_burn::ENGINE, &weights).map_err(install)?;
         Ok(Installed { which: UpscaleModel::Text, model: TEXT_LABEL.to_owned(), weights, bound: enabled.bound })
     }
 
@@ -822,6 +875,33 @@ mod tests {
         match inference.upscale_status() {
             UpscaleStatus::Unavailable { reason } => assert!(!reason.is_empty()),
             ready => panic!("nothing is installed, got {ready:?}"),
+        }
+    }
+
+    /// Each tool's routes name a model of that tool alone, so the shared request log names the model that ran, and a
+    /// runner answers for every route (without one a route fails only when its model first runs).
+    #[test]
+    fn every_route_names_its_own_tools_model_and_a_runner_answers_for_it() {
+        let registry = engines();
+        let tools = [
+            upscale_feature(),
+            feature::photo_feature(),
+            feature::photo_fast_feature(),
+            web_photo_feature(),
+            art_feature(),
+            text_feature(),
+            repair_feature(),
+            fine_detail_feature(),
+            face_feature(),
+        ];
+        let mut tool_of = std::collections::HashMap::new();
+        for tool in tools {
+            let tool = tool.unwrap();
+            for route in tool.locals.iter().flat_map(|recipe| &recipe.native) {
+                assert!(registry.find(&route.provider, &route.model).is_some(), "no {} runner for {}'s {}", route.provider, tool.id, route.model);
+                let first = tool_of.entry(route.model.clone()).or_insert_with(|| tool.id.clone());
+                assert_eq!(*first, tool.id, "{first} and {} would both be logged as {}", tool.id, route.model);
+            }
         }
     }
 

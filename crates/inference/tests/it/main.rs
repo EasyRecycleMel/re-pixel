@@ -118,6 +118,55 @@ fn installing_again_moves_an_earlier_processor_choice_to_the_graphics_card() {
     assert_eq!(earlier.devices_label().as_deref(), Some("Metal GPU"), "installing again moves it to the card");
 }
 
+/// Version 0.2.1 and earlier registered the art, text and repair routes under the id of the model whose network they
+/// share, so the shared request log named that model. The carry-over gives each route its own id with the same file,
+/// and the tool's choices (the launcher's and RePixel's own) follow it, so the tool stays ready.
+#[test]
+fn routes_registered_under_another_models_id_are_carried_over_to_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("connections.json");
+    let shared = || craft_ai_native::shared::SharedStore::new(&store);
+    let app = craft_ai_core::AppId::new("repixel").unwrap();
+    let client = || craft_ai_client::AiClient::new(app.clone(), shared(), std::sync::Arc::new(craft_ai_native::secrets::EnvStore::new()));
+    let weights = dir.path().join("weights.safetensors");
+    std::fs::write(&weights, b"weights").unwrap();
+    let inference = Inference::with_store(&store).unwrap();
+    // As 0.2.1 left it: the text route under the web-photo model's id, the art routes under the General model's, and
+    // RePixel's own choice of the art tool's graphics-card route (made on a Mac).
+    let desk = craft_ai_client::ToolDesk::new(client(), shared(), None);
+    let mut text = repixel_inference::text_feature().unwrap();
+    text.locals[0].native[0].model = repixel_upscale_burn::WEB_PHOTO_MODEL_ID.to_owned();
+    desk.enable_native_with(&text, "burn", &weights).unwrap();
+    let mut art = repixel_inference::art_feature().unwrap();
+    for route in &mut art.locals[0].native {
+        route.model = repixel_upscale_burn::MODEL_ID.to_owned();
+    }
+    desk.enable_native_with(&art, "candle", &weights).unwrap();
+    let card = desk.enable_native_with(&art, "burn", &weights).unwrap();
+    let mut engines = craft_ai_client::EngineRegistry::new();
+    for runner in repixel_upscale_burn::runners() {
+        engines.register_arc(runner);
+    }
+    let mut factory = craft_ai_client::ProviderFactory::standard();
+    factory.register_engines(engines);
+    client().with_factory(factory).bind(inference.role(UpscaleModel::Art), &card.connection, &card.model).unwrap();
+    let model_of = |which| shared().load().unwrap().resolve(&app, inference.role(which)).unwrap().model.id.to_string();
+    assert_eq!(model_of(UpscaleModel::Text), repixel_upscale_burn::WEB_PHOTO_MODEL_ID, "set up as 0.2.1 left it");
+    assert_eq!(model_of(UpscaleModel::Art), repixel_upscale_burn::MODEL_ID, "set up as 0.2.1 left it");
+
+    inference.carry_over_model_ids().unwrap();
+    assert_eq!(model_of(UpscaleModel::Text), repixel_upscale_burn::TEXT_MODEL_ID);
+    assert_eq!(model_of(UpscaleModel::Art), repixel_upscale_candle::ART_MODEL_ID);
+    let launcher = shared().load().unwrap().defaults.into_iter().find(|b| b.role == inference.role(UpscaleModel::Art).id).unwrap();
+    assert_eq!(launcher.model.to_string(), repixel_upscale_candle::ART_MODEL_ID, "the launcher's choice follows too");
+    for which in [UpscaleModel::Text, UpscaleModel::Art] {
+        assert!(matches!(inference.status(which), UpscaleStatus::Ready { .. }), "{which:?}: {:?}", inference.status(which));
+    }
+    let carried = std::fs::read(&store).unwrap();
+    inference.carry_over_model_ids().unwrap();
+    assert_eq!(std::fs::read(&store).unwrap(), carried, "nothing is left to carry over, so nothing is written");
+}
+
 #[test]
 fn a_cancelled_tile_reports_cancelled_or_finishes_first() {
     let Some(pth) = checkpoint() else { return };
