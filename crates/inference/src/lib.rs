@@ -535,10 +535,11 @@ impl Inference {
         self.devices_for(UpscaleModel::General)
     }
 
-    /// Whether installs make the graphics-card route RePixel's choice: where it was measured (macOS) and a card
-    /// answers now. Elsewhere it is registered as a choice but not preferred until it is measured there.
+    /// Whether installs make the graphics-card route RePixel's choice: where it was measured (macOS, and Linux on one
+    /// NVIDIA RTX 3090) and a card answers now. Elsewhere it is registered as a choice but not preferred until it is
+    /// measured there.
     fn prefers_gpu() -> bool {
-        cfg!(target_os = "macos") && repixel_upscale_burn::graphics_card_answers()
+        cfg!(any(target_os = "macos", target_os = "linux")) && repixel_upscale_burn::graphics_card_answers()
     }
 
     /// How many pixels of real context a tile needs around the part it keeps, so tiles join without seams.

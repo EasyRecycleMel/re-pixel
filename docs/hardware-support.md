@@ -13,7 +13,7 @@ In the window, Photo, General with Faces and Fine detail have run
 ([2026-12-09](progress/2026-12-09-windows-card-memory-and-window.md),
 [2026-12-09](progress/2026-12-09-windows-every-model.md), [2026-12-09](progress/2026-12-09-fine-detail-on-pcs.md)).
 Fine detail is offered on Windows PCs with a graphics card with at least 8 GB of its own memory and at least 16 GB of
-memory ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb)). Nothing has run on Linux, where Fine detail is refused
+memory ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb)). On Linux only General has run, on one NVIDIA card ([2026-12-11](progress/2026-12-11-linux-graphics-card.md)); Fine detail is refused there
 before anything is downloaded.
 
 RePixel keeps two questions apart: what draws the window (the framework's wgpu renderer) and what runs a model
@@ -27,7 +27,7 @@ Desired targets:
 | Platform | Inference goal | Upstream engine facts (2026-11-24) |
 |---|---|---|
 | macOS Apple Silicon | Metal | **verified**: Burn on wgpu with Metal shaders (preferred); Candle Metal with the CPU (fallback) |
-| Windows / Linux NVIDIA | CUDA or wgpu | Windows, one RTX 3070 (2026-12-09): Photo, Web photo, Text, Compression repair, Faces and Fine detail ran through Burn on Vulkan (Fine detail measured below, the others not benchmarked); General and Art run on the processor there. Linux: not run. No CUDA build in any Craft engine |
+| Windows / Linux NVIDIA | CUDA or wgpu | Windows, one RTX 3070 (2026-12-09): Photo, Web photo, Text, Compression repair, Faces and Fine detail ran through Burn on Vulkan (Fine detail measured below, the others not benchmarked); General and Art run on the processor there. Linux, one RTX 3090 (2026-12-11): General ran through Burn on Vulkan, about 8× faster than the processor route ([2026-12-11](progress/2026-12-11-linux-graphics-card.md)); the other models not run. No CUDA build in any Craft engine |
 | Windows / Linux AMD, Intel | wgpu | RePixel's Burn route builds for wgpu (Vulkan/DX12) but has not run there |
 | Any | CPU baseline | Candle CPU (RePixel's runner, alone when there is no GPU; verified on macOS only); rten (SIMD), Burn ndarray |
 | FreeBSD | CPU | not built |
