@@ -466,6 +466,10 @@ fn services(ai_store: Option<&std::path::Path>) -> Result<Services, String> {
         None => Inference::standard(),
     }
     .map_err(|e| e.to_string())?;
+    // As the desktop app does: routes an earlier version registered under another model's id get their own.
+    if let Err(e) = inference.carry_over_model_ids() {
+        eprintln!("repixel-cli: {e}");
+    }
     Ok(Services::standard(Some(inference)))
 }
 

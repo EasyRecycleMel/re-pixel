@@ -33,6 +33,11 @@ pub const ENGINE: &str = "candle";
 pub const MODEL_ID: &str = "realesr-general-x4v3";
 /// The model's name for people.
 pub const MODEL_LABEL: &str = "Real-ESRGAN General v3 (4\u{d7})";
+/// The art model's id: Real-ESRGAN's anime video model v3, the same network as the General model with weights of its
+/// own. A runner of its own answers for it, so the shared request log names the model that ran.
+pub const ART_MODEL_ID: &str = "realesr-animevideov3";
+/// The art model's name for people.
+pub const ART_LABEL: &str = "Real-ESRGAN Anime v3 (4\u{d7})";
 /// How far an output pixel sees into the input: 34 stacked 3×3 convolutions reach 34 pixels.
 pub const RECEPTIVE_RADIUS: u32 = 34;
 /// The General model's file in the models folder, and its weak-denoise sibling's beside it (the denoise strength
@@ -45,5 +50,9 @@ pub const DENOISE_PARAM: &str = "denoise";
 
 /// The runners this crate offers, for an `EngineRegistry`.
 pub fn runners() -> Vec<Arc<dyn craft_ai_engine::ModelRunner>> {
-    SrvggRunner::new().map(|r| vec![Arc::new(r) as Arc<dyn craft_ai_engine::ModelRunner>]).unwrap_or_default()
+    [SrvggRunner::new(), SrvggRunner::named(ART_MODEL_ID, ART_LABEL)]
+        .into_iter()
+        .flatten()
+        .map(|r| Arc::new(r) as Arc<dyn craft_ai_engine::ModelRunner>)
+        .collect()
 }

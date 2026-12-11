@@ -17,17 +17,23 @@ const MAX_WEIGHTS_BYTES: u64 = 256 << 20;
 /// The largest input the runner takes in one request, in pixels: a tile, not a whole photo (RePixel tiles).
 pub const MAX_INPUT_PIXELS: u64 = 1024 * 1024;
 
-/// Real-ESRGAN General v3 on Candle.
+/// Real-ESRGAN's compact network (General v3, or another model of the same network) on Candle.
 pub struct SrvggRunner {
     info: ModelInfo,
 }
 
 impl SrvggRunner {
-    /// The runner: capability `image.upscale`, one `Source` picture in.
+    /// The General model's runner: capability `image.upscale`, one `Source` picture in.
     pub fn new() -> Result<Self, AiError> {
-        let id = ModelId::new(MODEL_ID).map_err(|e| AiError::invalid(e.to_string()))?;
+        SrvggRunner::named(MODEL_ID, MODEL_LABEL)
+    }
+
+    /// The runner of another model of the same network, under its own id and name, so each model is logged as
+    /// itself. The network's size is read from the weights file.
+    pub fn named(id: &str, label: &str) -> Result<Self, AiError> {
+        let id = ModelId::new(id).map_err(|e| AiError::invalid(e.to_string()))?;
         let capability = CapabilityId::parse("image.upscale").map_err(|e| AiError::invalid(e.to_string()))?;
-        let info = ModelInfo::new(id, MODEL_LABEL).with(CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source));
+        let info = ModelInfo::new(id, label).with(CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source));
         Ok(SrvggRunner { info })
     }
 }
